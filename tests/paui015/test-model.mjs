@@ -11,6 +11,14 @@ check('Missing attention is unknown, never marked read',()=>assert.equal(attenti
 check('Selecting/reading does not mutate attention',()=>{const before=JSON.stringify(rows);reviewCounts(rows);filterCases(rows,{review:'unread'});assert.equal(JSON.stringify(rows),before);});
 check('Year/type/state/current_step filters',()=>assert.equal(filterCases(rows,{year:'2026',type:'PA_EVENT',status:'needs_confirmation',step:'5'}).length,1));
 check('Saved formal authority projection only',()=>assert.equal(displayStatus(rows[1]),'formal_order_confirmed'));
+check('Legacy booking dates do not indicate formal customer acceptance',()=>{
+ const legacy={...rows[1],progress:{booking_confirmed_on:'2026-10-18',estimate_approved_on:'2026-10-17'}};
+ assert.equal(displayStatus(legacy),'legacy_order_review');
+ assert.equal(displayStatus({...legacy,status:'on_hold'}),'on_hold');
+ assert.equal(displayStatus({...legacy,status:'formal_order_confirmed',progress:{...legacy.progress,is_on_hold:true}}),'on_hold');
+ assert.equal(displayStatus({...legacy,status:'closed'}),'closed');
+ assert.equal(displayStatus({...legacy,progress:{...legacy.progress,formal_contract_id:'existing'}}),'formal_order_confirmed');
+});
 check('Terminal cases do not gain formal confirmation',()=>assert.equal(displayStatus({...rows[1],status:'cancelled'}),'cancelled'));
 check('URL expiry/revocation/answer states distinct',()=>{assert.equal(scheduleState({revoked_at:'2026-01-01'}),'失効');assert.equal(scheduleState({expires_at:'2026-01-01'},Date.parse('2026-10-12')),'期限切れ');assert.equal(scheduleState({answered_at:'2026-01-01',expires_at:'2027-01-01'},Date.parse('2026-10-12')),'回答済み');});
 check('Expired answered URL retains the answer and missing expiry does not imply active',()=>{

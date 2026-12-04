@@ -226,7 +226,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     const stale=await transact({...payload,operation_id:randomUUID(),due_date:'2026-12-11'});
     assert.equal((await stale.json()).code,'billing_revision_changed');
     const [dateAudit]=await rows("select details from pa_inquiry_audit where inquiry_id=$1 and action='billing_payment_dates_updated'",[caseId]);
-    assert.equal(dateAudit.details.previous.due_date,separateInvoice?null:'2026-11-30');
+    assert.equal(dateAudit.details.previous.due_date,'2026-11-30');
     assert.equal(dateAudit.details.requested.planned_date,'2026-12-08');
     assert.equal(dateAudit.details.requested.reason,'隔離検証の期日変更');
     const [actualDates]=await rows('select due_date::text,customer_planned_payment_on::text from pa_billings where inquiry_id=$1',[caseId]);
