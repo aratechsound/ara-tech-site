@@ -21,8 +21,11 @@ export function createAttemptStore(storage, storageKey=keyFor){
     verify(key){const rows=read(),row=rows.find(r=>r.key===key);if(!row||row.status!=='sent')throw Error('send_lock_unavailable');row.verified=true;write(rows);}
   };
 }
-export async function encodeAttachments(files){
+export function validateAttachmentSizes(files){
   if(files.length>10||files.some(f=>!f.size)||files.reduce((n,f)=>n+f.size,0)>3*1024*1024)throw Error('attachment_limit');
+}
+export async function encodeAttachments(files){
+  validateAttachmentSizes(files);
   return Promise.all(files.map(async file=>{
     const bytes=new Uint8Array(await file.arrayBuffer());let binary='';
     for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -10,6 +11,7 @@ const publicIntake = require('../../api/pa-inquiry.js');
 const paMail = require('../../api/pa-mail.js');
 const paGmail = require('../../api/pa-gmail.js');
 const { normalizeMessage } = require('../../api/_pa-gmail.cjs');
+const { decodedParameter } = require('../../api/_pa-filename.cjs');
 const { createReadHandler } = require('../../api/_pa-workspace-read.cjs');
 const { createProvider } = require('../../api/_pa-workspace-gmail.cjs');
 const { verifyIntakeThreadReply } = require('./paui098-thread-reply.cjs');
@@ -332,7 +334,7 @@ async function main() {
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: intakeReplyWidth || 1440, height: 900 } });
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({
@@ -369,6 +371,12 @@ async function main() {
     const [inquiry] = await rows('select id, email, case_type from pa_inquiries where inquiry_number=$1', [inquiryNumber]);
     assert.equal(inquiry.email, email);
     assert.equal(inquiry.case_type, 'PA_EVENT');
+    const readonlyFirst = await context.newPage();
+    await readonlyFirst.goto(origin + '/pa-admin.html?case=' + inquiry.id + '&tab=conversation&mail-view=readonly');
+    await readonlyFirst.locator('[data-mail-sync-state="readonly"]').waitFor();
+    assert.equal(await readonlyFirst.locator('[data-form-reply]').isDisabled(), true);
+    assert.equal(await readonlyFirst.locator('[data-intake-preview]').count(), 0);
+    await readonlyFirst.close();
     await page.goto(origin + '/pa-admin.html?case=' + inquiry.id + '&tab=conversation');
     const formCard = page.locator('[data-timeline-kind="form"]');
     await formCard.getByText(eventName, { exact: true }).waitFor();
@@ -376,25 +384,60 @@ async function main() {
     assert.equal(await formCard.locator('textarea[name=body]').inputValue(),'');
     const composer = page.locator('#intake-composer-host form');
     await composer.getByLabel('本文', { exact: true }).fill(replyBody);
+    const pdf = await PDFDocument.create();
+    pdf.addPage();
+    await pdf.attach(randomBytes(1024 * 1024), 'fixture.bin');
+    const pdfBytes = Buffer.from(await pdf.save());
+    const pdfName = 'お見積書（隔離検証）.pdf';
+    const fileInput = composer.locator('input[type=file]');
+    const secondBytes = Buffer.from('isolated additional attachment');
+    await fileInput.setInputFiles({ name: pdfName, mimeType: 'application/pdf', buffer: pdfBytes });
+    await fileInput.setInputFiles([
+      { name: '補足.txt', mimeType: 'text/plain', buffer: secondBytes },
+      { name: '外す.txt', mimeType: 'text/plain', buffer: Buffer.from('not sent') }
+    ]);
+    assert.equal(await composer.locator('[data-intake-files] li').count(), 3);
+    await composer.getByRole('button', { name: '外す.txt を外す' }).click();
+    assert.equal(await composer.locator('[data-intake-files] li').count(), 2);
+    assert.equal(await composer.evaluate(form => form.getBoundingClientRect().right <= innerWidth + 1), true);
     await composer.getByRole('button', { name: 'プレビュー' }).click();
     await composer.frameLocator('iframe').getByText(replyBody, { exact: true }).waitFor();
+    await composer.locator('[data-intake-preview-files]').getByText(pdfName, { exact: false }).waitFor();
+    assert.equal(await composer.locator('[data-intake-preview-files] li').count(), 2);
     assert.equal(await composer.locator('iframe').getAttribute('sandbox'), '');
     assert.equal(transport.sent.length, 2);
     await composer.getByRole('checkbox').check();
+    await composer.getByLabel('本文', { exact: true }).fill(replyBody + '（編集）');
+    assert.equal(await composer.locator('[data-intake-review]').isVisible(), false);
+    await composer.getByLabel('本文', { exact: true }).fill(replyBody);
+    await composer.getByRole('button', { name: 'プレビュー' }).click();
+    await composer.getByRole('checkbox').check();
+    await composer.getByRole('button', { name: '補足.txt を外す' }).click();
+    assert.equal(await composer.locator('[data-intake-review]').isVisible(), false);
+    await fileInput.setInputFiles({ name: '補足.txt', mimeType: 'text/plain', buffer: secondBytes });
+    await composer.getByRole('button', { name: 'プレビュー' }).click();
+    await composer.getByRole('checkbox').check();
     const sendResponse = page.waitForResponse(response => response.url() === origin + '/api/pa-mail'
       && response.request().postDataJSON().action === 'send_content_hearing');
-    await composer.getByRole('button', { name: '確認した内容で送信する' }).click();
+    await composer.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
     const sent = await sendResponse;
     assert.equal(sent.status(), 200, await sent.text());
     await composer.waitFor({ state: 'hidden' });
     await page.getByText('送信しました。', { exact: true }).waitFor();
     assert.equal(transport.sent.length, 3);
     const followUp = transport.sent.at(-1);
+    const attachmentParts = [...followUp.mime.matchAll(/Content-Disposition: attachment;\r\n ([^\r\n]+(?:\r\n[ \t][^\r\n]+)*)\r\n\r\n([A-Za-z0-9+/=\r\n]+)(?=\r\n--)/gu)];
+    assert.equal(attachmentParts.length, 2);
+    for (const [part, name, original] of [[attachmentParts[0], pdfName, pdfBytes], [attachmentParts[1], '補足.txt', secondBytes]]) {
+      assert.equal(decodedParameter('attachment; ' + part[1], 'filename'), name);
+      assert.ok(Buffer.from(part[2], 'base64').equals(original), 'decoded attachment matches original bytes');
+    }
     const [delivery] = await rows(
       "select * from pa_email_deliveries where inquiry_id=$1 and message_type='content_hearing_follow_up'",
       [inquiry.id]
     );
     assert.equal(delivery.gmail_message_id, followUp.id);
+    assert.equal(delivery.gmail_thread_id, followUp.threadId);
     assert.equal(delivery.body.split('\n')[0], replyBody);
     assert.match(delivery.body, /ARA-TECH/u);
     assert.equal((await rows('select status from pa_inquiries where id=$1', [inquiry.id]))[0].status, 'waiting_customer_reply');

@@ -723,7 +723,11 @@ const manualLink = async ({ inquiryId, gmailThreadId, conversationRole = "second
     return syncCase({ inquiryId, actorId }, fetchImpl);
 };
 
-const previewSecret = () => String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+const previewSecret = () => {
+    const secret = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+    if (!secret) throw new Error("supabase_not_configured");
+    return secret;
+};
 const EMPTY_REPLY_ATTACHMENTS_HASH = replyAttachmentsHash([]);
 const replyPreviewToken = ({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, body, mode, attachmentsHash, attachmentAuthorityHash, expiresAt }) => {
     const payload = JSON.stringify({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, bodyHash: crypto.createHash("sha256").update(body).digest("hex"), mode, attachmentsHash, attachmentAuthorityHash, expiresAt });
@@ -1158,3 +1162,5 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
 module.exports = { gmailJson, gmailMessage, getGlobalThreadLink, attachmentContentDisposition, caseReference, detectCandidatesFailIsolated, EMPTY_REPLY_ATTACHMENTS_HASH, findStandaloneDelivery, probeStandaloneDelivery, getAttachment, getAttachmentBinary, getBoundAttachmentVariantBinary, inspectExpiredEmptyStandalonePreview, linkIntakeFollowUp, managedReplyMetadata, manualLink, normalizeMessage, portalDocuments, productionE2eMessageId, reconcileEstimateSubmission, readIntakeReplyContext, replyContentPreview, replyContext, replyPreview, replyReferences, replySubject, restoreManagedOriginalFilenames, safeAttachmentFilename, sendReply, sendStandalone, standaloneContentPreview, standalonePreview, streamAttachmentResponse, syncCase, validGmailAttachmentReference, validGmailId };
 module.exports.mailboxProfile = mailboxProfile;
 module.exports.verifyReplyPreview = verifyReplyPreview;
+module.exports.replyPreviewToken = replyPreviewToken;
+module.exports.verifyPreviewToken = verifyPreviewToken;

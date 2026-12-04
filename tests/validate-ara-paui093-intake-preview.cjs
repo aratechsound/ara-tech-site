@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'isolated-intake-preview-key';
 const mail = require('../api/_pa-mail.cjs');
 const security = require('../api/_request-security.cjs');
 const id = '11111111-1111-4111-8111-111111111111';
@@ -15,7 +16,7 @@ mail.verifyAdmin = async token => {
 mail.getInquiry = async inquiryId => {
   caseReads++;
   assert.equal(inquiryId,id);
-  return {id,email:recipient,submission_source:'public_form'};
+  return {id,email:recipient,submission_source:'public_form',status:'follow_up_pending'};
 };
 security.checkRateLimit = async () => assert.fail('Preview must not update a rate-limit bucket');
 mail.sendContentHearingAndFinalize = async () => assert.fail('Preview must not send or write');

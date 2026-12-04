@@ -38,7 +38,9 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    if(payload.action==='preview_content_hearing'){
     assert.equal(payload.inquiry_id,B);
     if(payload.body==='Preview failure')return json({ok:false,code:'preview_unavailable'},503);
-    return json({ok:true,html:require('../../api/_pa-mail.cjs').buildCustomerHtml(payload.body)});
+    return json({ok:true,html:require('../../api/_pa-mail.cjs').buildCustomerHtml(payload.body),
+     recipient:payload.expected_recipient,subject:payload.subject,attachments:[],
+     confirmation_token:'fixture-preview-token',expires_at:new Date(Date.now()+600000).toISOString()});
    }
    intakePosts.push(payload);
    if(unknownFollowUp)return json({ok:false,code:'send_outcome_unknown'},502);
@@ -228,7 +230,8 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    });
    assert.equal(intakePosts.length,1);
    assert.deepEqual(intakePosts[0],{action:'send_content_hearing',inquiry_id:B,
-    expected_recipient:'other@example.invalid',subject:'お問い合わせについて｜PA-FIXTURE-B',body:'Edited fixture follow-up'});
+    expected_recipient:'other@example.invalid',subject:'お問い合わせについて｜PA-FIXTURE-B',body:'Edited fixture follow-up',
+    attachments:[],confirmation_token:'fixture-preview-token'});
    assert.equal(await page.locator('[data-timeline-kind="delivery"] [data-intake-reply]').count(),0);
    await page.getByText('内部通知・送信済み',{exact:false}).first().waitFor();
    await page.getByText('業務案内・配送・配送結果未確定',{exact:false}).first().waitFor();

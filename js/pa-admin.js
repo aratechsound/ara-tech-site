@@ -2333,6 +2333,11 @@ const renderResponse = () => {
 };
 
 const retryButton = (delivery) => {
+    if (delivery.error_summary === "content_hearing_attachments_unavailable") {
+        const note = document.createElement("span");
+        note.textContent = "元の添付ファイルを復元できないため再送できません。";
+        return note;
+    }
     const button = document.createElement("button");
     button.type = "button";
     button.className = "button button--secondary button--small";
@@ -2917,9 +2922,10 @@ const contentHearingTemplate = () => {
     };
 };
 
+let contentHearingConfirmation;
 const resetContentHearingConfirmation = () => {
     const button = $("#send-content-hearing");
-    delete button.dataset.confirmationKey;
+    contentHearingConfirmation = undefined;
     button.textContent = "この内容で送信";
 };
 
@@ -2967,18 +2973,38 @@ const sendContentHearingEmail = async () => {
         setMessage($("#content-hearing-message"), "宛先、件名、本文を確認してください。", "error");
         return;
     }
-    const confirmationKey = JSON.stringify([currentCase.id, currentCase.email, subject, body]);
+    const inquiry = currentCase;
+    const payload = {
+        inquiry_id: inquiry.id, expected_recipient: String(inquiry.email || "").trim(),
+        legacy: true, subject, body
+    };
+    const confirmationKey = JSON.stringify(payload);
     const sendButton = $("#send-content-hearing");
-    if (sendButton.dataset.confirmationKey !== confirmationKey) {
-        sendButton.dataset.confirmationKey = confirmationKey;
-        sendButton.textContent = "この宛先へ送信を確定";
-        setMessage(
-            $("#content-hearing-message"),
-            `${currentCase.email} へ内容確認・ヒアリングメールを送信します。宛先と内容を再確認し、もう一度ボタンを押してください。`,
-            "warning"
-        );
+    if (contentHearingConfirmation?.key !== confirmationKey || contentHearingConfirmation.expiresAt <= Date.now()) {
+        resetContentHearingConfirmation();
+        mailActionInProgress = true;
+        setMailButtonsDisabled(true);
+        try {
+            const result = await callMailApi({ action: "preview_content_hearing", ...payload });
+            if (currentCase !== inquiry || $("#content-hearing-subject").value.trim() !== subject ||
+                $("#content-hearing-body").value.trim() !== body) return;
+            if (result.recipient !== payload.expected_recipient || result.subject !== subject ||
+                !result.confirmation_token || !(Date.parse(result.expires_at) > Date.now())) throw new Error("invalid_confirmation");
+            contentHearingConfirmation = {
+                key: confirmationKey, token: result.confirmation_token, expiresAt: Date.parse(result.expires_at)
+            };
+            previewContentHearingEmail();
+            sendButton.textContent = "この宛先へ送信を確定";
+            setMessage($("#content-hearing-message"), "宛先と内容を再確認し、もう一度ボタンを押してください。", "warning");
+        } catch (error) {
+            if (currentCase === inquiry) setMessage($("#content-hearing-message"), mailErrorMessage(error.message), "error");
+        } finally {
+            mailActionInProgress = false;
+            setMailButtonsDisabled(false);
+        }
         return;
     }
+    const confirmationToken = contentHearingConfirmation.token;
     resetContentHearingConfirmation();
 
     mailActionInProgress = true;
@@ -2987,10 +3013,10 @@ const sendContentHearingEmail = async () => {
     try {
         const result = await callMailApi({
             action: "send_content_hearing",
-            inquiry_id: currentCase.id,
-            subject,
-            body
+            ...payload,
+            confirmation_token: confirmationToken
         });
+        if (currentCase !== inquiry) return;
         recordDeliveryResult(result.delivery);
         if (result.delivery.status === "sent" && result.case_state) {
             applyContentHearingCaseState(result.case_state);
@@ -3131,6 +3157,12 @@ const revokeToken = async () => {
 };
 
 const mailErrorMessage = (code) => {
+    if (code === "invalid_confirmation") return "送信内容の確認が必要です。もう一度プレビューしてください。";
+    if (code === "follow_up_recipient_changed") return "登録済みの宛先を再確認してください。";
+    if (code === "content_hearing_attachments_unavailable") return "元の添付ファイルを復元できないため、再送を停止しました。";
+    if (["send_outcome_unknown", "send_already_attempted", "retry_not_allowed"].includes(code)) {
+        return "送信を続行できません。再送せず配送記録とGmail履歴を確認してください。";
+    }
     if (code === "gmail_not_configured" || String(code).startsWith("gmail_oauth_")) {
         return "Gmail接続設定を確認してください。案件データは保持され、送信失敗として記録されます。";
     }
@@ -3168,7 +3200,9 @@ const callMailApi = async (payload) => {
         body: JSON.stringify(payload)
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok || !result.delivery) throw new Error(result.code || "mail_delivery_failed");
+    if (!response.ok || (payload.action === "preview_content_hearing" ? !result.html : !result.delivery)) {
+        throw new Error(result.code || "mail_delivery_failed");
+    }
     return result;
 };
 
@@ -4300,6 +4334,8 @@ if (!isSupabaseConfigured) {
     $("#preview-brand-mail-test").addEventListener("click", previewBrandMailTest);
     $("#send-brand-mail-test").addEventListener("click", sendBrandMailTest);
     $("#preview-content-hearing").addEventListener("click", previewContentHearingEmail);
+    $("#content-hearing-subject").addEventListener("input", resetContentHearingConfirmation);
+    $("#content-hearing-body").addEventListener("input", resetContentHearingConfirmation);
     $("#send-content-hearing").addEventListener("click", sendContentHearingEmail);
     $("#prepare-result-confirmed").addEventListener("click", () => prepareResultEmail("confirmed"));
     $("#prepare-result-unavailable").addEventListener("click", () => prepareResultEmail("unavailable"));

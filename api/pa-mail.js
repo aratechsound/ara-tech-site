@@ -8,6 +8,9 @@ const {
     finalizeContentHearingDelivery,
     finalizeScheduleResult,
     getInquiry,
+    normalizeCustomerBody,
+    normalizeReplyAttachments,
+    replyAttachmentsHash,
     resultForMessageType,
     retryDelivery,
     safeErrorCode,
@@ -15,6 +18,7 @@ const {
     sendContentHearingAndFinalize,
     verifyAdmin
 } = require("./_pa-mail.cjs");
+const { replyPreviewToken, verifyPreviewToken } = require("./_pa-gmail.cjs");
 const {
     applyOriginPolicy,
     checkRateLimit,
@@ -24,6 +28,10 @@ const {
 const commercialHandler = require("./_pa-commercial-handler.cjs");
 
 const MAX_BODY_BYTES = 32_000;
+// 3 MiB becomes at most 4,194,317 base64url bytes across ten files.
+// Reserve space for UTF-8 JSON and stay below Vercel's 4.5 MB request limit.
+const MAX_INTAKE_BODY_BYTES = 4_400_000;
+const INTAKE_PREVIEW_TTL_MS = 10 * 60 * 1000;
 const RATE_LIMIT_POLICY_BY_ACTION = Object.freeze({
     send_content_hearing: "PA_MAIL_SEND_CONTENT_HEARING",
     send_schedule: "PA_MAIL_SEND_SCHEDULE",
@@ -37,17 +45,47 @@ const requestOriginMatchesHost = (request, response) => (
 
 const parseBody = (request) => {
     let input;
+    let bodyBytes;
     try {
-        input = request.body && typeof request.body === "object" && !Buffer.isBuffer(request.body)
-            ? request.body
-            : JSON.parse(String(request.body || ""));
+        if (request.body && typeof request.body === "object" && !Buffer.isBuffer(request.body)) {
+            input = request.body;
+            bodyBytes = Buffer.byteLength(JSON.stringify(input), "utf8");
+        } else {
+            const raw = String(request.body || "");
+            bodyBytes = Buffer.byteLength(raw, "utf8");
+            if (bodyBytes > MAX_INTAKE_BODY_BYTES) throw new Error("invalid_input");
+            input = JSON.parse(raw);
+        }
     } catch {
         throw new Error("invalid_input");
     }
-    if (!input || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input), "utf8") > MAX_BODY_BYTES) {
+    const intake = ["preview_content_hearing", "send_content_hearing"].includes(input?.action);
+    if (!input || typeof input !== "object" || Array.isArray(input)
+        || bodyBytes > (intake ? MAX_INTAKE_BODY_BYTES : MAX_BODY_BYTES)) {
         throw new Error("invalid_input");
     }
     return input;
+};
+
+const contentHearingConfirmation = (input, inquiry, actorId) => {
+    const legacy = input.legacy === true;
+    const recipient = String(inquiry.email || "").trim();
+    if (inquiry.id !== input.inquiry_id || (!legacy && inquiry.submission_source !== "public_form")
+        || !recipient || input.expected_recipient !== recipient) {
+        throw new Error("follow_up_recipient_changed");
+    }
+    cleanHeader(recipient);
+    const subject = cleanHeader(input.subject, 240);
+    const body = cleanBody(input.body);
+    assertContentHearingMessage(subject, body);
+    const attachments = normalizeReplyAttachments(input.attachments);
+    if (legacy && attachments.length) throw new Error("invalid_reply_attachment");
+    const fields = {
+        inquiryId: inquiry.id, actorId, threadId: null, replySourceMessageId: null,
+        mode: legacy ? "legacy_content_hearing" : CONTENT_HEARING_TYPE,
+        recipient, subject, body: normalizeCustomerBody(body), attachmentsHash: replyAttachmentsHash(attachments)
+    };
+    return { fields, body, attachments };
 };
 
 const bearerToken = (request) => {
@@ -78,14 +116,14 @@ const paMailHandler = async (request, response) => {
         const input = parseBody(request);
         if (input.action === "preview_content_hearing") {
             const inquiry = await getInquiry(input.inquiry_id);
-            if (inquiry.id !== input.inquiry_id || inquiry.submission_source !== "public_form" ||
-                !input.expected_recipient || input.expected_recipient !== String(inquiry.email || "").trim()) {
-                throw new Error("follow_up_recipient_changed");
-            }
-            const subject = cleanHeader(input.subject, 240);
-            const body = cleanBody(input.body);
-            assertContentHearingMessage(subject, body);
-            return sendJson(response, 200, { ok: true, html: buildCustomerHtml(body) });
+            const { fields, attachments } = contentHearingConfirmation(input, inquiry, user.id);
+            const expiresAt = Date.now() + INTAKE_PREVIEW_TTL_MS;
+            return sendJson(response, 200, {
+                ok: true, html: buildCustomerHtml(fields.body), recipient: fields.recipient, subject: fields.subject,
+                attachments: attachments.map(({ filename, mime_type, size }) => ({ filename, mime_type, size })),
+                confirmation_token: replyPreviewToken({ ...fields, expiresAt }),
+                expires_at: new Date(expiresAt).toISOString()
+            });
         }
         const rateLimitPolicy = RATE_LIMIT_POLICY_BY_ACTION[input.action];
         if (!rateLimitPolicy) throw new Error("invalid_action");
@@ -102,17 +140,13 @@ const paMailHandler = async (request, response) => {
         let delivery;
         let caseState = null;
         if (input.action === "send_content_hearing") {
-            if (Object.hasOwn(input, "expected_recipient") &&
-                (inquiry.submission_source !== "public_form" ||
-                    typeof input.expected_recipient !== "string" ||
-                    !input.expected_recipient ||
-                    input.expected_recipient !== String(inquiry.email || "").trim())) {
-                throw new Error("follow_up_recipient_changed");
-            }
+            const { fields, body, attachments } = contentHearingConfirmation(input, inquiry, user.id);
+            verifyPreviewToken(input.confirmation_token, fields);
             const outcome = await sendContentHearingAndFinalize({
                 inquiry,
-                subject: input.subject,
-                body: input.body,
+                subject: fields.subject,
+                body,
+                attachments,
                 actorUserId: user.id
             });
             delivery = outcome.delivery;
@@ -180,12 +214,18 @@ const paMailHandler = async (request, response) => {
     } catch (error) {
         const code = String(error?.message || "");
         if (code === "not_authorized") return sendJson(response, 401, { ok: false, code });
+        if (code === "send_already_attempted") return sendJson(response, 409, { ok: false, code });
         if (code === "schedule_token_not_available") return sendJson(response, 409, { ok: false, code });
         if ([
             "invalid_input",
             "invalid_action",
             "invalid_inquiry",
             "invalid_delivery",
+            "invalid_header",
+            "invalid_body",
+            "invalid_confirmation",
+            "invalid_reply_attachment",
+            "reply_attachments_too_large",
             "invalid_operation",
             "content_hearing_not_allowed",
             "follow_up_recipient_changed",

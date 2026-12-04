@@ -604,9 +604,11 @@ const getGmailAccessToken = async (config = mailConfig(), fetchImpl = fetch) => 
     return payload.access_token;
 };
 
-const sendGmail = async ({ to, subject, body, messageType }, fetchImpl = fetch) => {
+const sendGmail = async ({ to, subject, body, messageType, attachments, deliveryTrace }, fetchImpl = fetch) => {
     const config = mailConfig();
     const accessToken = await getGmailAccessToken(config, fetchImpl);
+    const raw = buildRawMessage({ to, subject, body, messageType, attachments, config });
+    if (deliveryTrace) deliveryTrace.providerStarted = true;
     const response = await fetchImpl("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
         method: "POST",
         headers: {
@@ -614,7 +616,7 @@ const sendGmail = async ({ to, subject, body, messageType }, fetchImpl = fetch) 
             "content-type": "application/json",
             accept: "application/json"
         },
-        body: JSON.stringify({ raw: buildRawMessage({ to, subject, body, messageType, config }) })
+        body: JSON.stringify({ raw })
     });
     if (!response.ok) throw new Error(`gmail_send_${response.status}`);
     const payload = await response.json();
@@ -666,27 +668,29 @@ const safeErrorCode = (error) => {
     return "mail_delivery_failed";
 };
 
-const deliver = async (row, fetchImpl = fetch) => {
+const deliver = async (row, fetchImpl = fetch, attachments = []) => {
+    const intake = row.message_type === CONTENT_HEARING_TYPE;
+    const deliveryTrace = { providerStarted: false };
+    let gmail;
     try {
-        const gmail = await sendGmail({
+        gmail = await sendGmail({
             to: row.recipient,
             subject: row.subject,
             body: row.body,
-            messageType: row.message_type
+            messageType: row.message_type,
+            attachments,
+            deliveryTrace
         }, fetchImpl);
-        return updateDelivery(row.id, {
-            status: "sent",
-            sent_at: new Date().toISOString(),
-            failed_at: null,
-            gmail_message_id: gmail.id,
-            gmail_thread_id: gmail.threadId,
-            error_summary: null
-        }, fetchImpl);
+        if (intake && ![gmail.id, gmail.threadId].every(id => /^[A-Za-z0-9_-]{1,200}$/u.test(id || ""))) {
+            throw new Error("gmail_send_invalid");
+        }
     } catch (error) {
-        const code = safeErrorCode(error);
+        const unknown = intake && deliveryTrace.providerStarted;
+        const code = unknown ? "send_outcome_unknown"
+            : attachments.length ? "content_hearing_attachments_unavailable" : safeErrorCode(error);
         try {
             return await updateDelivery(row.id, {
-                status: "failed",
+                status: unknown ? "unknown" : "failed",
                 failed_at: new Date().toISOString(),
                 gmail_message_id: null,
                 gmail_thread_id: null,
@@ -698,9 +702,19 @@ const deliver = async (row, fetchImpl = fetch) => {
             throw wrapped;
         }
     }
+    // A failed receipt write leaves the sending row in place. It must not
+    // become eligible for another provider request.
+    return updateDelivery(row.id, {
+        status: "sent",
+        sent_at: new Date().toISOString(),
+        failed_at: null,
+        gmail_message_id: gmail.id,
+        gmail_thread_id: gmail.threadId,
+        error_summary: null
+    }, fetchImpl);
 };
 
-const createAndDeliver = async (delivery, fetchImpl = fetch) => {
+const createAndDeliver = async (delivery, fetchImpl = fetch, attachments = []) => {
     const body = isCustomerMessageType(delivery.message_type)
         ? normalizeCustomerBody(delivery.body)
         : cleanBody(delivery.body);
@@ -712,8 +726,11 @@ const createAndDeliver = async (delivery, fetchImpl = fetch) => {
         status: "sending",
         requested_at: new Date().toISOString()
     }, fetchImpl);
-    if (!result.created) return result.row;
-    return deliver(result.row, fetchImpl);
+    if (!result.created) {
+        if (delivery.message_type === CONTENT_HEARING_TYPE && !delivery.is_retry) throw new Error("send_already_attempted");
+        return result.row;
+    }
+    return deliver(result.row, fetchImpl, attachments);
 };
 
 const customerReceiptTemplate = (inquiry) => ({
@@ -1112,6 +1129,7 @@ const createContentHearingDelivery = async ({
     inquiry,
     subject,
     body,
+    attachments = [],
     actorUserId
 }, fetchImpl = fetch) => {
     if (!isUuid(actorUserId)) throw new Error("invalid_operation");
@@ -1133,7 +1151,7 @@ const createContentHearingDelivery = async ({
         subject: safeSubject,
         body: safeBody,
         created_by: actorUserId
-    }, fetchImpl);
+    }, fetchImpl, normalizeReplyAttachments(attachments));
 };
 
 const finalizeContentHearingDelivery = async ({ inquiryId, delivery }, fetchImpl = fetch) => {
@@ -1155,12 +1173,14 @@ const sendContentHearingAndFinalize = async ({
     inquiry,
     subject,
     body,
+    attachments,
     actorUserId
 }, fetchImpl = fetch) => {
     const delivery = await createContentHearingDelivery({
         inquiry,
         subject,
         body,
+        attachments,
         actorUserId
     }, fetchImpl);
     const caseState = delivery.status === "sent"
@@ -1276,6 +1296,12 @@ const retryDelivery = async ({ deliveryId, inquiry, actorUserId }, fetchImpl = f
     if (!isUuid(actorUserId)) throw new Error("invalid_operation");
     const previous = await getDelivery(deliveryId, fetchImpl);
     if (previous.inquiry_id !== inquiry.id || previous.status !== "failed") throw new Error("retry_not_allowed");
+    // Historical first replies have no stored manifest. Retry only an
+    // attachment-free attempt proven to have stopped before Gmail dispatch.
+    if (previous.message_type === CONTENT_HEARING_TYPE && (
+        !/^(gmail_not_configured|gmail_oauth_(?:\d{3}|invalid))$/u.test(previous.error_summary || "") ||
+        cleanHeader(inquiry.email) !== previous.recipient
+    )) throw new Error("retry_not_allowed");
     if (previous.message_type === "schedule_request") {
         if (cleanHeader(inquiry.email).toLowerCase() !== previous.recipient.toLowerCase()) throw new Error("retry_not_allowed");
         await requireOpenScheduleToken(inquiry.id, scheduleUrlInMessage(previous.body), fetchImpl);

@@ -386,19 +386,20 @@ function openIntakeComposer() {
   const owner = session?.user?.id;
   const epoch = selectionEpoch;
   const isCurrent = () => epoch===selectionEpoch && selected===inquiry.id;
-  const form = createIntakeComposer({inquiry, requestPreview:({recipient,subject,body})=>
+  const form = createIntakeComposer({inquiry, requestPreview:({recipient,subject,body,attachments})=>
     authenticatedMailRequest({
-      action:'preview_content_hearing', inquiry_id:inquiry.id, expected_recipient:recipient, subject, body
+      action:'preview_content_hearing', inquiry_id:inquiry.id, expected_recipient:recipient, subject, body, attachments
     }, ()=>isCurrent() && tab==='conversation', {endpoint:'/api/pa-mail'}), close:()=>{
     delete detail.intakeComposer;
     render();
     central.querySelector('[data-intake-reply]')?.focus();
-  }, send:async ({recipient,subject,body})=>{
+  }, send:async ({recipient,subject,body,attachments,confirmationToken})=>{
     const key = inquiry.id;
     intakeAttempts.begin(key,inquiry.id);
     try {
       const result = await authenticatedMailRequest({
-        action:'send_content_hearing', inquiry_id:inquiry.id, expected_recipient:recipient, subject, body
+        action:'send_content_hearing', inquiry_id:inquiry.id, expected_recipient:recipient, subject, body,
+        attachments, confirmation_token:confirmationToken
       }, ()=>isCurrent() && tab==='conversation', {endpoint:'/api/pa-mail', track:replyRequests, timeout:65000});
       if (result.delivery?.message_type!==followUpType ||
           result.delivery.recipient?.trim()!==recipient || result.delivery.subject!==subject) {
@@ -417,7 +418,7 @@ function openIntakeComposer() {
       if (selected===key) void refreshIntakeDelivery(key);
       return result;
     } catch (error) {
-      if (error.message==='follow_up_recipient_changed') intakeAttempts.release(key);
+      if (['follow_up_recipient_changed','invalid_confirmation'].includes(error.message)) intakeAttempts.release(key);
       else intakeAttempts.finish(key,'unknown');
       throw error;
     }
