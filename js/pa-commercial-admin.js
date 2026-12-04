@@ -93,9 +93,11 @@ const formDialog = (title, fields, confirmLabel = "確認して実行", context,
             amountInputs.push(control);
         } else if (field.value != null) control.value = field.value;
         if (field.min != null) control.min = field.min;
+        if (field.maxLength != null) control.maxLength = field.maxLength;
         if (field.type === "select") field.options.forEach(([value, label]) => control.append(new Option(label, value)));
         controls[field.name] = control;
         wrap.append(control);
+        if(field.hint)wrap.append(element("small","hint",field.hint));
         form.append(wrap);
     });
     const actions = element("div", "actions actions--compact");
@@ -222,13 +224,14 @@ async function openPdfMail(context, { state, current, accepted, invoice = false,
 }
 
 let recoveryOpening = false;
-const openRecovery = async (context, state, trigger) => {
+const openRecovery = async (context, state, trigger, {allowCurrent=true}={}) => {
     if (recoveryOpening) return;
     recoveryOpening = true;
     const triggerLabel = trigger?.textContent || "送信済みメールから登録";
     if (trigger) { trigger.disabled = true; trigger.textContent = "検索中…"; }
 
     const dialog = element("dialog", "pa-commercial-dialog pa-recovery-dialog");
+    dialog.setAttribute("aria-label", "送信済みメールから見積を登録");
     const form = document.createElement("form");
     form.append(element("h3", "", "送信済みメールから見積を登録"));
     const status = element("div", "pa-recovery-dialog__status", "検索中…\n送信済みメールと添付を確認しています");
@@ -246,7 +249,10 @@ const openRecovery = async (context, state, trigger) => {
     form.append(actions);
     dialog.append(form);
     document.body.append(dialog);
+    const abort=()=>{if(dialog.open)dialog.close("cancel");};
+    context.signal?.addEventListener("abort",abort,{once:true});
     dialog.addEventListener("close", () => {
+        context.signal?.removeEventListener("abort",abort);
         recoveryOpening = false;
         if (trigger?.isConnected) { trigger.disabled = false; trigger.textContent = triggerLabel; }
         dialog.remove();
@@ -255,6 +261,7 @@ const openRecovery = async (context, state, trigger) => {
 
     try {
         const candidates = await api(context, "recovery_candidates");
+        if(!dialog.open||context.signal?.aborted)return;
         if (!candidates.length) {
             status.textContent = "この案件に復旧可能な送信済みPDFはありません。";
             cancel.textContent = "閉じる";
@@ -299,7 +306,9 @@ const openRecovery = async (context, state, trigger) => {
         const mode = document.createElement("fieldset");
         mode.className = "pa-recovery-dialog__mode";
         mode.append(element("legend", "", "登録方法"));
-        [["current", "現在の見積として登録"], ["historical", "過去の見積として取り込む"]].forEach(([value, label], index) => {
+        const modes=allowCurrent?[["current","現在の見積として登録"],["historical","過去の見積として取り込む"]]:
+            [["historical","過去の見積として取り込む"]];
+        modes.forEach(([value, label], index) => {
             const option = element("label", "pa-recovery-dialog__radio");
             const radio = document.createElement("input");
             radio.type = "radio";
@@ -337,7 +346,7 @@ const openRecovery = async (context, state, trigger) => {
                 filename.textContent = loaded.original_filename;
                 candidateSelect.options[Number(candidateSelect.value)].textContent = `${selected.source_sent_at || "送信日時不明"} / ${loaded.original_filename}${selected.existing ? "（登録済み）" : ""}`;
                 if (loaded.amount_extraction?.status === "HIGH_CONFIDENCE") {
-                    amount.textContent = money(loaded.amount_extraction.amount_minor, "JPY");
+                    amount.textContent = (context.privacy?.money||money)(loaded.amount_extraction.amount_minor, "JPY");
                     sourceBadge.classList.remove("hidden");
                 } else {
                     amount.textContent = "自動取得できませんでした";
@@ -378,7 +387,9 @@ const openRecovery = async (context, state, trigger) => {
                 dialog.close("registered");
                 await context.refreshCommercial();
             } catch (error) {
-                status.textContent = error.message === "amount_extraction_mismatch"
+                status.textContent = error.message === "confirmation_already_active"
+                    ? "有効な確認があります。過去の見積として登録するか、確認の状態を見直してください。"
+                    : error.message === "amount_extraction_mismatch"
                     ? "PDFから再確認した金額と一致しません。もう一度選択してください。"
                     : "登録できませんでした。状態を更新して再確認してください。";
                 status.classList.remove("hidden");
@@ -620,16 +631,18 @@ export async function renderDeskConfirmationActions(root, context) {
         const current = data.estimates.find(estimate => estimate.id === data.state.current_estimate_revision_id);
         const unresolved = data.confirmation_preflight?.delivery_outcome_unresolved;
         status.textContent = confirmationDisplayState(confirmation).label;
-        if (accepted) {
-            const agreed = data.summary.accepted_estimate_version;
-            appendLine(root, "同意した見積", agreed ? `第${agreed}版` : "版情報未取得");
-            return;
-        }
-        if (readback !== "complete") return;
         if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
             status.textContent = "終了・保留中の案件では正式受注確認を操作できません。";
             return;
         }
+        const recover=(event)=>openRecovery(context,data.state,event.currentTarget,{allowCurrent:!accepted&&!active});
+        if (accepted) {
+            const agreed = data.summary.accepted_estimate_version;
+            appendLine(root, "同意した見積", agreed ? `第${agreed}版` : "版情報未取得");
+            root.append(button("送信済み見積を履歴に登録",recover,"action quiet"));
+            return;
+        }
+        if (readback !== "complete") return;
         if (typeof unresolved !== "boolean") {
             status.textContent = "正式受注確認の操作可否を取得できません。状態を再取得してください。";
             return;
@@ -640,6 +653,7 @@ export async function renderDeskConfirmationActions(root, context) {
         }
         const actions = element("div", "inlinebtns");
         const action = (label, run) => actions.append(button(label, run, "action blue"));
+        actions.append(button("送信済みメールから見積を登録",recover,"action quiet"));
         let estimateBusy = false;
         const estimateAction = registerOnly => async () => {
             if (estimateBusy) return;
@@ -683,6 +697,20 @@ export async function renderDeskConfirmationActions(root, context) {
                 action("この確認を失効して再発行準備", () => openConfirmationPreview(context, null, {
                     offer_id: active.id, version: active.version
                 }));
+                action("確認を失効して見積を改訂", async () => {
+                    const values=await formDialog("正式受注確認の失効と見積改訂",[
+                        {name:"reason",label:"改訂理由",type:"textarea",required:true,maxLength:2000,
+                            hint:`見積 第${current.revision_number}版の正式受注確認 第${active.version}版のURLを失効します。`}
+                    ],"確認を失効して改訂を開始",context);
+                    if(!values)return;
+                    try{
+                        await api(context,"begin_revision",{expected_revision:data.state.revision,
+                            operation_id:crypto.randomUUID(),reason:values.reason});
+                        await context.refreshCommercial();
+                    }catch{
+                        if(!context.signal.aborted)status.textContent="見積の改訂を開始できません。最新の確認状態を取得してください。";
+                    }
+                });
             }
         }
         if (actions.childElementCount) root.append(actions);

@@ -124,6 +124,66 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   await review.getByLabel('上記の内容を確認しました。').check();
   await click('この内容で正式受注確認を発行する（送信しない）', review);
   await click('正式受注確認を発行する（送信しない）', page.locator('.pa-confirmation-final-dialog'));
+  if(process.argv.includes('--paui114-estimates')){
+    await page.getByRole('button',{name:'正式受注確認を送る',exact:true}).waitFor();
+    const active=await getCase();
+    const previous=active.summary.current_estimate_revision_id;
+    const issue=await transact({action:'issue_estimate',case_id:caseId,expected_revision:active.state.revision,
+      expected_current:previous,operation_id:randomUUID(),document_id:randomUUID(),filename:'承認前の変更.pdf',
+      content_base64:quote.toString('base64'),sha256:sha(quote),amount_minor:110000,currency:'JPY',
+      tax_basis:'tax_included',conditions:{test:'candidate'},source_kind:'managed_send',confirmation_mode:'DIRECT_CONFIRM_WITH_ESTIMATE',
+      body:'検証用の登録',cc_addresses:[]});
+    assert.equal((await issue.json()).code,'confirmation_already_active');
+    const candidates=await (await transact({action:'recovery_candidates',case_id:caseId})).json();
+    const source=candidates.result.find(item=>item.filename==='隔離見積書 日本語.pdf');
+    assert(source,'The fixture indexes the exact original from the estimate delivery');
+    const recovery=await transact({action:'recover_estimate',case_id:caseId,expected_revision:active.state.revision,
+      expected_current:previous,operation_id:randomUUID(),document_id:randomUUID(),mode:'current',
+      amount_minor:110000,currency:'JPY',tax_basis:'tax_included',conditions:{test:'alternative'},
+      gmail_message_id:source.gmail_message_id,gmail_attachment_id:source.gmail_attachment_id});
+    assert.equal((await recovery.json()).code,'confirmation_already_active');
+    assert.equal((await getCase()).summary.active_offer_id,active.summary.active_offer_id);
+    await click('送信済みメールから見積を登録');
+    const recoveryDialog=page.getByRole('dialog',{name:'送信済みメールから見積を登録'});
+    await recoveryDialog.getByRole('combobox',{name:'送信済みPDF'}).waitFor();
+    const sourceIndex=candidates.result.findIndex(item=>item===source);
+    await recoveryDialog.getByRole('combobox',{name:'送信済みPDF'}).selectOption(String(sourceIndex));
+    assert.equal(await recoveryDialog.getByRole('radio',{name:'現在の見積として登録'}).count(),0);
+    const manualAmount=recoveryDialog.getByLabel('見積金額（円）',{exact:false});
+    await page.waitForFunction(()=>!document.querySelector('.pa-recovery-dialog button[type=submit]')?.disabled||
+      !document.querySelector('.pa-recovery-dialog input[name=amount]')?.disabled);
+    if(await manualAmount.isVisible())await manualAmount.fill('110000');
+    await click('再送せず登録',recoveryDialog);
+    await recoveryDialog.waitFor({state:'hidden'});
+    await click('確認を失効して見積を改訂');
+    const revision=page.getByRole('dialog',{name:'正式受注確認の失効と見積改訂'});
+    await revision.getByLabel('改訂理由',{exact:false}).fill('隔離検証で顧客との条件を見直す');
+    await click('確認を失効して改訂を開始',revision);
+    await page.getByRole('button',{name:'見積原本を登録（送信しない）',exact:true}).waitFor();
+    const draft=await getCase();
+    assert.equal(draft.summary.active_offer_id,null);
+    assert.equal(draft.state.estimate_change_state,'reconfirming');
+    assert.equal(draft.summary.current_estimate_revision_id,previous);
+    assert.equal(draft.offers.find(offer=>offer.id===active.summary.active_offer_id).state,'revoked');
+    assert.equal(sent.length,4);
+    const evidence=await rows('select registration_mode from pa_estimate_delivery_evidence where inquiry_id=$1',[caseId]);
+    assert.deepEqual(evidence,[{registration_mode:'historical'}]);
+    await click('見積原本を登録（送信しない）');
+    const registration=page.getByRole('dialog',{name:'見積原本を登録',exact:true});
+    await click('金額を表示・入力',registration);
+    await registration.getByLabel('税込金額（円）').fill('110000');
+    await registration.locator('input[type=file]').setInputFiles({name:'隔離改訂見積.pdf',mimeType:'application/pdf',buffer:quote});
+    const readback=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>data.result.summary.current_estimate_revision_id!==previous));
+    await click('原本を登録（メールは送信しない）',registration);
+    await readback;
+    const next=await getCase();
+    assert(next.summary.current_estimate_version>active.summary.current_estimate_version);
+    assert.equal(next.estimates.find(estimate=>estimate.id===next.summary.current_estimate_revision_id).delivery,null);
+    assert.equal(next.estimates.find(estimate=>estimate.id===previous).delivery.state,'sent');
+    assert.equal(sent.length,4);
+    return {activeProtected:true,legacyPdfRecoveredAsHistory:true,explicitRevision:true,simulatedSends:sent.length};
+  }
   await click('正式受注確認を送る');
   assert.equal(sent.length, 4);
   review = page.locator('.pa-confirmation-preview-dialog');
