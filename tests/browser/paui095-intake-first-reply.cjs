@@ -265,7 +265,10 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
 
   await page.reload();
   await listCase.getByText('見積 第1版 / 同意 第1版',{exact:true}).waitFor();
-  await page.locator('#inspector').getByText('顧客同意済み / 見積 第1版',{exact:true}).waitFor();
+  const acceptedLabel='顧客同意済み / 見積 第1版';
+  await page.locator('#estimate-commercial').getByText(acceptedLabel,{exact:true}).waitFor();
+  const inspector=page.locator('#inspector');
+  if(await inspector.isVisible())await inspector.getByText(acceptedLabel,{exact:true}).waitFor();
   const accepted=await getCase();
   assert.equal(accepted.summary.accepted_contract_id,accepted.offers.find(offer=>offer.state==='accepted').id);
   assert.equal(accepted.summary.accepted_estimate_revision_id,accepted.summary.current_estimate_revision_id);
@@ -742,7 +745,7 @@ async function main() {
           for await (const chunk of request) chunks.push(chunk);
           request.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         }
-        if(intakeHistoryWidth&&request.headers.authorization==='Bearer '+readonlyToken){
+        if(handler===commercial&&request.method==='GET'&&request.headers.authorization==='Bearer '+readonlyToken){
           request.headers.authorization='Bearer fixture-admin';
         }
         if (handler === paGmail) syncCalls.push(request.body);

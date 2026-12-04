@@ -59,9 +59,16 @@ async function run() {
           return route.abort();
         }
         const name = url.searchParams.get('path');
-        if (name === '/data/commercial/' + A) {
+        if (name === '/data/desk-commercial-case/' + A) {
           await commercial;
           if (mobile) return route.fulfill({ status: 503, json: { ok: false } });
+        }
+        for (const id of [A, B]) {
+          if (name === '/data/desk-commercial-case/' + id) return route.fulfill({ json: { ok: true, result: {
+            ...values['/data/commercial/' + id],
+            state: { inquiry_id: id },
+            summary: { inquiry_id: id, confirmation_readback: 'complete' }
+          } } });
         }
         if (name === originalPath) {
           ++originalReads;
@@ -130,7 +137,7 @@ async function run() {
         assert.equal(await page.locator('.globalnav button.active').getAttribute('data-top'), 'cases');
         assert.equal(new URL(page.url()).searchParams.get('tab'), null);
         await page.locator('[data-tab="estimate"]').click();
-        await page.getByText('保存済み見積なし', { exact: true }).waitFor();
+        await page.locator('#estimate-commercial').getByRole('cell', { name: '保存済み見積なし', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: '見積書_Gmail.pdf の拡大プレビュー' }).count(), 0);
 
         if (!mobile) {
