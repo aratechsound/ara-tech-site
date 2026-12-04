@@ -158,7 +158,7 @@
     "scope": "読取専用のため更新・送信・発行・共有・削除等は無効。元機能sourceを保持。",
     "target": "schedule",
     "source": "js/pa-admin.js:2962",
-    "api": "/api/pa-mail send_content_hearing / pa_email_deliveries; pa_inquiries; pa_inquiry_audit",
+    "api": "/api/pa-mail preview_content_hearing, send_content_hearing_confirmed / pa_email_deliveries; pa_inquiries; pa_inquiry_audit",
     "validation": "ローカル表示/閉鎖境界の検証と実環境認証/ACLを別記録。全機能E2EのPASSを意味しない。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
     "integration_verification": "source preserved; business E2E NOT_RUN"

@@ -3007,7 +3007,7 @@ const sendContentHearingEmail = async () => {
     clearMessage($("#content-hearing-message"));
     try {
         const result = await callMailApi({
-            action: "send_content_hearing",
+            action: "send_content_hearing_confirmed",
             ...payload,
             confirmation_token: confirmationToken
         });

@@ -229,7 +229,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
     return box && box.top>=0 && box.top<innerHeight;
    });
    assert.equal(intakePosts.length,1);
-   assert.deepEqual(intakePosts[0],{action:'send_content_hearing',inquiry_id:B,
+   assert.deepEqual(intakePosts[0],{action:'send_content_hearing_confirmed',inquiry_id:B,
     expected_recipient:'other@example.invalid',subject:'お問い合わせについて｜PA-FIXTURE-B',body:'Edited fixture follow-up',
     attachments:[],confirmation_token:'fixture-preview-token'});
    assert.equal(await page.locator('[data-timeline-kind="delivery"] [data-intake-reply]').count(),0);

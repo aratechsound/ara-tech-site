@@ -424,7 +424,7 @@ async function main() {
     await composer.getByRole('button', { name: 'プレビュー' }).click();
     await composer.getByRole('checkbox').check();
     const preparationFailure = page.waitForResponse(response => response.url() === origin + '/api/pa-mail'
-      && response.request().postDataJSON().action === 'send_content_hearing');
+      && response.request().postDataJSON().action === 'send_content_hearing_confirmed');
     failOAuth = true;
     await composer.getByRole('button', { name: '確認した内容で送信する' }).click();
     assert.equal((await preparationFailure).status(), 503);
@@ -435,7 +435,7 @@ async function main() {
     await composer.getByRole('button', { name: 'プレビュー' }).click();
     await composer.getByRole('checkbox').check();
     const sendResponse = page.waitForResponse(response => response.url() === origin + '/api/pa-mail'
-      && response.request().postDataJSON().action === 'send_content_hearing');
+      && response.request().postDataJSON().action === 'send_content_hearing_confirmed');
     await composer.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
     const sent = await sendResponse;
     assert.equal(sent.status(), 200, await sent.text());

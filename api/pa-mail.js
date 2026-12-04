@@ -32,8 +32,12 @@ const MAX_BODY_BYTES = 32_000;
 // Reserve space for UTF-8 JSON and stay below Vercel's 4.5 MB request limit.
 const MAX_INTAKE_BODY_BYTES = 4_400_000;
 const INTAKE_PREVIEW_TTL_MS = 10 * 60 * 1000;
+// Older deployments ignore attachments on send_content_hearing. They reject
+// the new action, so a cached Composer cannot dispatch an incomplete reply.
+const CONFIRMED_INTAKE_SEND = "send_content_hearing_confirmed";
 const RATE_LIMIT_POLICY_BY_ACTION = Object.freeze({
     send_content_hearing: "PA_MAIL_SEND_CONTENT_HEARING",
+    [CONFIRMED_INTAKE_SEND]: "PA_MAIL_SEND_CONTENT_HEARING",
     send_schedule: "PA_MAIL_SEND_SCHEDULE",
     send_result: "PA_MAIL_SEND_RESULT",
     retry: "PA_MAIL_RETRY"
@@ -59,7 +63,7 @@ const parseBody = (request) => {
     } catch {
         throw new Error("invalid_input");
     }
-    const intake = ["preview_content_hearing", "send_content_hearing"].includes(input?.action);
+    const intake = ["preview_content_hearing", CONFIRMED_INTAKE_SEND].includes(input?.action);
     if (!input || typeof input !== "object" || Array.isArray(input)
         || bodyBytes > (intake ? MAX_INTAKE_BODY_BYTES : MAX_BODY_BYTES)) {
         throw new Error("invalid_input");
@@ -139,8 +143,11 @@ const paMailHandler = async (request, response) => {
         const inquiry = await getInquiry(input.inquiry_id);
         let delivery;
         let caseState = null;
-        if (input.action === "send_content_hearing") {
+        if (input.action === CONFIRMED_INTAKE_SEND || input.action === "send_content_hearing") {
             const { fields, body, attachments } = contentHearingConfirmation(input, inquiry, user.id);
+            if (attachments.length && input.action !== CONFIRMED_INTAKE_SEND) {
+                throw new Error("invalid_reply_attachment");
+            }
             verifyPreviewToken(input.confirmation_token, fields);
             const outcome = await sendContentHearingAndFinalize({
                 inquiry,

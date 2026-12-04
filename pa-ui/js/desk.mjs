@@ -398,7 +398,7 @@ function openIntakeComposer() {
     intakeAttempts.begin(key,inquiry.id);
     try {
       const result = await authenticatedMailRequest({
-        action:'send_content_hearing', inquiry_id:inquiry.id, expected_recipient:recipient, subject, body,
+        action:'send_content_hearing_confirmed', inquiry_id:inquiry.id, expected_recipient:recipient, subject, body,
         attachments, confirmation_token:confirmationToken
       }, ()=>isCurrent() && tab==='conversation', {endpoint:'/api/pa-mail', track:replyRequests, timeout:65000});
       if (result.delivery?.message_type!==followUpType ||
@@ -418,7 +418,7 @@ function openIntakeComposer() {
       if (selected===key) void refreshIntakeDelivery(key);
       return result;
     } catch (error) {
-      if (['follow_up_recipient_changed','invalid_confirmation','content_hearing_prepare_failed'].includes(error.message)) intakeAttempts.release(key);
+      if (['follow_up_recipient_changed','invalid_confirmation','content_hearing_prepare_failed','invalid_action','invalid_input'].includes(error.message)) intakeAttempts.release(key);
       else intakeAttempts.finish(key,'unknown');
       throw error;
     }

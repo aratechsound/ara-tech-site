@@ -140,6 +140,8 @@ export function createIntakeComposer({inquiry, requestPreview, send, close}) {
     } catch (error) {
       if (error.message === 'follow_up_recipient_changed') {
         message('登録済みの宛先が変わりました。画面を再読み込みして確認してください。');
+      } else if (['invalid_action','invalid_input'].includes(error.message)) {
+        message('送信要求が受け付けられませんでした。画面を開き直してから確認してください。');
       } else if (['invalid_confirmation','content_hearing_prepare_failed'].includes(error.message)) {
         for (const control of form.elements) control.disabled = false;
         submit.disabled = true;

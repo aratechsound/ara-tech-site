@@ -4,6 +4,7 @@ const { createFixture } = require('./helpers/ara-case-fixture.cjs');
 const mail = require('../api/pa-mail.js');
 
 const recipient = 'fixture@example.invalid';
+const confirmedAction = 'send_content_hearing_confirmed';
 const attachment = (size, filename = '見積.pdf') => ({
   filename, mime_type: 'application/pdf', data: Buffer.alloc(size, 0x41).toString('base64url')
 });
@@ -54,7 +55,7 @@ async function main() {
   const confirm = async draft => {
     const response = await request({ ...draft, action:'preview_content_hearing' });
     assert.equal(response.status, 200, response.data.code);
-    return { ...draft, action:'send_content_hearing', confirmation_token:response.data.confirmation_token };
+    return { ...draft, action:confirmedAction, confirmation_token:response.data.confirmation_token };
   };
   const assertRejected = async (payload, code, options) => {
     const response = await request(payload, options);
@@ -72,7 +73,9 @@ async function main() {
     assert.equal(preview.status, 200);
     assert.deepEqual(preview.data.attachments, [{ filename:valid.filename, mime_type:'application/pdf', size:1024 * 1024 }]);
     assert.equal(await rowFor(a), undefined);
-    const send = { ...draft, action:'send_content_hearing', confirmation_token:preview.data.confirmation_token };
+    const send = { ...draft, action:confirmedAction, confirmation_token:preview.data.confirmation_token };
+    const smallAttachedSend = await confirm({ ...a, attachments:[attachment(8)] });
+    await assertRejected({ ...smallAttachedSend, action:'send_content_hearing' }, 'invalid_reply_attachment');
 
     await assertRejected({ ...send, attachments:undefined }, 'invalid_confirmation');
     await assertRejected({ ...send, attachments:[{ ...valid, data:'QQ' }] }, 'invalid_confirmation');

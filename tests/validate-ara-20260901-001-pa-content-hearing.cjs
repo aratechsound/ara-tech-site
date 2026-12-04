@@ -148,7 +148,7 @@ mail.sendContentHearingAndFinalize({
     assert.match(adminHtml, /id="preview-content-hearing"/u);
     assert.match(adminHtml, /この内容で送信/u);
     assert.match(adminJs, /お客様へ内容確認メールを送る/u);
-    assert.match(adminJs, /action: "send_content_hearing"/u);
+    assert.match(adminJs, /action: "send_content_hearing_confirmed"/u);
     assert.match(adminJs, /日程確保フォームは、調整が必要と判断した後にのみ発行/u);
 
     console.log("ARA-20260901-001 content-hearing follow-up validation passed (mocked Gmail only; no email sent)");
