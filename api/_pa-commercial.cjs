@@ -474,16 +474,76 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }
   }
 
+  async function confirmationRows(table, caseId, select) {
+    const all = [];
+    let beforeVersion = Infinity;
+    try {
+      for (;;) {
+        const page = await rows(table, {
+          inquiry_id: 'eq.' + caseId, select, order: 'version.desc', limit:'50',
+          ...(Number.isFinite(beforeVersion) && {version:'lt.' + beforeVersion})
+        });
+        if (!Array.isArray(page)) throw Error('confirmation_read_unavailable');
+        if (!page.length) return {rows:all,readback:'complete'};
+        for (const item of page) {
+          if (item.inquiry_id !== caseId || !mail.isUuid(item.id)
+            || !Number.isSafeInteger(item.version) || item.version < 1 || item.version >= beforeVersion) {
+            throw Error('confirmation_read_unavailable');
+          }
+          beforeVersion = item.version;
+        }
+        all.push(...page);
+      }
+    } catch {
+      return {rows:all,readback:'unavailable'};
+    }
+  }
+
+  async function confirmationHistory(caseId) {
+    const [offerHistory, contractHistory] = await Promise.all([
+      confirmationRows('pa_contract_offers',caseId,'id,inquiry_id,version,issued_at,expires_at,snapshot,estimate_revision_id'),
+      confirmationRows('pa_contracts',caseId,'id,inquiry_id,version,confirmed_at')
+    ]);
+    const contracts = new Map(contractHistory.rows.map(contract=>[contract.id,contract]));
+    const tokens = new Map();
+    let readback = offerHistory.readback==='complete'&&contractHistory.readback==='complete'?'complete':'unavailable';
+    for (let offset = 0; offset < offerHistory.rows.length; offset += 50) {
+      const ids = offerHistory.rows.slice(offset,offset+50).map(offer=>offer.id);
+      try {
+        const page = await rows('pa_contract_tokens',{
+          offer_id:`in.(${ids.join(',')})`,select:'offer_id,state',limit:String(ids.length)
+        });
+        if (!Array.isArray(page) || new Set(page.map(row=>row.offer_id)).size!==page.length
+          || page.some(row=>!ids.includes(row.offer_id)||!['active','revoked','accepted'].includes(row.state))) {
+          throw Error('confirmation_read_unavailable');
+        }
+        for (const row of page) tokens.set(row.offer_id,row.state);
+        if (page.length !== ids.length && readback==='complete') readback='incomplete';
+      } catch {
+        readback='unavailable';
+      }
+    }
+    const offers = offerHistory.rows.map(offer => {
+      const contract=contracts.get(offer.id);
+      const state=tokens.get(offer.id);
+      if (!contract && state === 'accepted' && readback==='complete') readback='incomplete';
+      return {...offer,state:contract?'accepted':state==='accepted'?'unknown':state||'unknown',
+        confirmed_at:contract?.confirmed_at||null};
+    });
+    if (contractHistory.rows.some(contract=>!offers.some(offer=>offer.id===contract.id))&&readback==='complete'){
+      readback='incomplete';
+    }
+    return {offers,readback};
+  }
+
   async function snapshot(caseId) {
     uuid(caseId);
     const inquiry = await mail.getInquiry(caseId, fetchImpl);
-    const [state, estimates, documents, offers, tokens, contracts, outbox, billings, payments, adjustments, changeOrders, deliveryEvidence, importCorrections, gmailMessages, portal, primaryThread, productionE2e] = await Promise.all([
+    const [state, estimates, documents, confirmation, outbox, billings, payments, adjustments, changeOrders, deliveryEvidence, importCorrections, gmailMessages, portal, primaryThread, productionE2e] = await Promise.all([
       one('pa_case_commercial_state', { inquiry_id: 'eq.' + caseId, select: '*' }),
       rows('pa_estimate_revisions', { inquiry_id: 'eq.' + caseId, select: '*', order: 'issued_at.desc', limit: '100' }),
       rows('pa_commercial_documents', { inquiry_id: 'eq.' + caseId, select: 'id,inquiry_id,document_kind,source_kind,gmail_message_id,gmail_attachment_id,original_filename,mime_type,sha256,metadata,created_at', order: 'created_at.desc', limit: '200' }),
-      rows('pa_contract_offers', { inquiry_id: 'eq.' + caseId, select: 'id,version,issued_at,expires_at,snapshot,estimate_revision_id', order: 'version.desc', limit: '100' }),
-      rows('pa_contract_tokens', { select: 'offer_id,state', limit: '200' }),
-      rows('pa_contracts', { inquiry_id: 'eq.' + caseId, select: 'id,version,confirmed_at,snapshot', order: 'version.desc', limit: '100' }),
+      confirmationHistory(caseId),
       rows('pa_commercial_outbox', { inquiry_id: 'eq.' + caseId, select: '*', order: 'created_at.desc', limit: '200' }),
       rows('pa_billings', { inquiry_id: 'eq.' + caseId, select: '*', order: 'billing_number.desc', limit: '100' }),
       rows('pa_payment_records', { inquiry_id: 'eq.' + caseId, select: '*', order: 'confirmed_at.desc', limit: '200' }),
@@ -503,16 +563,13 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       rows('pa_portal_photo_items', { portal_id: 'eq.' + portal.id, archived_at: 'is.null', select: 'id,portal_id,source_type,source_ref,display_filename,mime_type,caption,contributor_kind,owner_kind,source_created_at,sort_order,created_at,archived_at,canonical_attachment_key' })
     ]) : [[], []];
     const effectiveState = state || { inquiry_id: caseId, revision: 0, estimate_change_state: 'ready', fulfillment_state: 'not_confirmed', settlement_state: 'unsettled', unresolved_changes: false };
-    const contractIds = new Set(contracts.map((item) => item.id));
+    const {offers,readback}=confirmation;
     const safeOutbox = outbox.map(({ body_text: _bodyText, secret_envelope: _secretEnvelope, ...item }) => item);
     return {
       case_status: inquiry.status,
       state: effectiveState,
-      estimates: estimates.map((estimate) => ({ ...estimate, delivery: estimateDelivery(estimate, safeOutbox, offers, deliveryEvidence, gmailMessages) })), documents, offers: offers.map((offer) => ({
-        ...offer,
-        state: contractIds.has(offer.id) ? 'accepted' : tokens.find((token) => token.offer_id === offer.id)?.state || 'unknown',
-        confirmed_at: contracts.find((contract) => contract.id === offer.id)?.confirmed_at || null
-      })),
+      estimates: estimates.map((estimate) => ({ ...estimate, delivery: estimateDelivery(estimate, safeOutbox, offers, deliveryEvidence, gmailMessages) })),
+      documents, offers, confirmation_readback:readback,
       outbox: safeOutbox, billings, payments: payments.map((item) => ({ ...item, amount_minor: Number(item.amount) })), adjustments, change_orders: changeOrders,
       estimate_delivery_evidence: deliveryEvidence, estimate_import_corrections: importCorrections,
       confirmation_preflight: {

@@ -21,7 +21,7 @@ const newestOffer = (offers, state) => [...(offers || [])]
 
 export const effectiveDeliveryState = (delivery) => String(delivery?.delivery_state || delivery?.state || "unknown");
 
-export const selectConfirmationContext = ({ offers = [], outbox = [] } = {}) => {
+export const selectConfirmationContext = ({ offers = [], outbox = [], confirmation_readback } = {}) => {
     const accepted = newestOffer(offers, "accepted");
     const active = newestOffer(offers, "active");
     const current = accepted || active;
@@ -31,7 +31,8 @@ export const selectConfirmationContext = ({ offers = [], outbox = [] } = {}) => 
     const receiptDelivery = accepted
         ? newest(outbox.filter((item) => item.job_kind === "accept_receipt" && item.aggregate_id === accepted.id))
         : null;
-    return { accepted, active, current, delivery, receiptDelivery };
+    const readback=confirmation_readback||(offers.some(offer=>offer.state==='unknown')?'incomplete':'complete');
+    return { accepted, active, current, delivery, receiptDelivery, readback };
 };
 
 export const classifyDeliveryScope = ({ item, offers = [], estimates = [], billings = [], currentEstimate, billing, accepted, active } = {}) => {
@@ -85,8 +86,10 @@ export const selectHistoricalConfirmationIssues = (input = {}) => {
         .map((item) => ({ ...item, confirmation_version: versions.get(item.aggregate_id) }));
 };
 
-export const confirmationDisplayState = ({ accepted, active, delivery } = {}) => {
+export const confirmationDisplayState = ({ accepted, active, delivery, readback = 'complete' } = {}) => {
     if (accepted) return { key: "accepted", label: "正式受注済み", tone: "ok" };
+    if (!active && readback === 'unavailable') return { key:"unavailable",label:"確認状態を取得できません",tone:"wait" };
+    if (!active && readback !== 'complete') return { key:"incomplete",label:"正式受注確認の状態を照合中",tone:"wait" };
     if (!active) return { key: "not_issued", label: "未発行", tone: "wait" };
 
     const deliveryState = effectiveDeliveryState(delivery);
@@ -99,9 +102,10 @@ export const confirmationDisplayState = ({ accepted, active, delivery } = {}) =>
     return { key: "delivery_ambiguous", label: "送信結果確認中", tone: "wait" };
 };
 
-export const confirmationNextAction = ({ accepted, active, delivery } = {}) => {
-    const display = confirmationDisplayState({ accepted, active, delivery });
+export const confirmationNextAction = ({ accepted, active, delivery, readback } = {}) => {
+    const display = confirmationDisplayState({ accepted, active, delivery, readback });
     if (display.key === "accepted") return null;
+    if (display.key === "unavailable" || display.key === "incomplete") return "正式受注確認の状態を再取得し、履歴を確認してください。";
     if (display.key === "not_issued") return "顧客了承の根拠を確認し、正式受注確認を準備してください。";
     if (display.key === "waiting_for_customer") return "お客様の正式回答を待っています。";
     if (display.key === "delivery_ambiguous") return "現在の正式受注確認の送信結果を照合してください。盲目的な再送・再発行はできません。";

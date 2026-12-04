@@ -62,20 +62,25 @@ async function createFixture() {
     values.push('verified');
     where.push(`${key}<>$${values.length}`);
    }
+   else if(['pa_contract_offers','pa_contracts'].includes(table)&&key==='version'&&/^lt\.\d+$/.test(value)){
+    values.push(Number(value.slice(3)));
+    where.push(`version<$${values.length}`);
+   }
    else if(value.startsWith('in.')){
     const match=/^in\.\(([A-Za-z0-9_-]{1,200}(?:,[A-Za-z0-9_-]{1,200}){0,99})\)$/.exec(value);
     const messageFilter = table === 'pa_gmail_message_index' && key === 'gmail_message_id';
     const portalFilter = table === 'pa_portal_document_versions' && key === 'card_id';
-    if ((!messageFilter && !portalFilter) || (options.method || 'GET') !== 'GET' || !match) {
+    const confirmationFilter = table === 'pa_contract_tokens' && key === 'offer_id';
+    if ((!messageFilter && !portalFilter && !confirmationFilter) || (options.method || 'GET') !== 'GET' || !match) {
      throw Error('Invalid fixture ID filter');
     }
     const ids=match[1].split(',');
     if (new Set(ids).size !== ids.length) throw Error('Invalid fixture ID filter');
-    if (portalFilter && ids.some(id => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(id))) {
-     throw Error('Invalid fixture portal card ID');
+    if ((portalFilter||confirmationFilter) && ids.some(id => !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(id))) {
+     throw Error('Invalid fixture UUID');
     }
     values.push(ids);
-    where.push(`${key}=ANY($${values.length}::${portalFilter ? 'uuid' : 'text'}[])`);
+    where.push(`${key}=ANY($${values.length}::${portalFilter||confirmationFilter ? 'uuid' : 'text'}[])`);
    }else throw Error('Unexpected fixture filter '+key);
   }
   const suffix=where.length?' where '+where.join(' and '):'';

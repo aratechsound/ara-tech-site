@@ -608,11 +608,13 @@ export async function renderDeskConfirmationActions(root, context) {
         const data = await api(context, "snapshot");
         if (context.signal.aborted) return;
         if (data.state?.inquiry_id !== context.case.id) throw Error("case_changed");
-        const { accepted, active, delivery } = selectConfirmationContext(data);
+        const confirmation = selectConfirmationContext(data);
+        const { accepted, active, delivery, readback } = confirmation;
         const current = data.estimates.find(estimate => estimate.id === data.state.current_estimate_revision_id);
         const unresolved = data.confirmation_preflight?.delivery_outcome_unresolved;
-        status.textContent = confirmationDisplayState({ accepted, active, delivery }).label;
+        status.textContent = confirmationDisplayState(confirmation).label;
         if (accepted) return;
+        if (readback !== "complete") return;
         if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
             status.textContent = "終了・保留中の案件では正式受注確認を操作できません。";
             return;
@@ -1028,7 +1030,7 @@ const render = async (context, data, epoch) => {
     const current = estimates.find((item) => item.id === state.current_estimate_revision_id);
     const billing = (data.billings || []).find((item) => item.state === "open") || data.billings?.[0];
     const confirmation = selectConfirmationContext(data);
-    const { accepted, active, delivery: activeDelivery, receiptDelivery: acceptedReceiptDelivery } = confirmation;
+    const { accepted, active, delivery: activeDelivery, receiptDelivery: acceptedReceiptDelivery, readback } = confirmation;
     const change = data.change_orders?.[0];
     const currentDeliveryIssues = selectCurrentDeliveryIssues({
         outbox: data.outbox,
@@ -1133,7 +1135,7 @@ const render = async (context, data, epoch) => {
     const contractRoot = byId("pa-contract-v5-summary");
     contractRoot.replaceChildren();
     const deliveryUnresolved = data.confirmation_preflight?.delivery_outcome_unresolved === true;
-    const confirmationStatus = confirmationDisplayState({ accepted, active, delivery: activeDelivery });
+    const confirmationStatus = confirmationDisplayState(confirmation);
     contractRoot.append(element("span", `pa-commercial__status pa-commercial__status--${confirmationStatus.tone}`, `現在：${confirmationStatus.label}`));
     appendLine(contractRoot, "対象", accepted ? `見積 第${accepted.snapshot?.estimate_revision_number || "?"}版／正式受注確認 #${accepted.version}` : active ? `見積 第${active.snapshot?.estimate_revision_number || "?"}版／正式受注確認 #${active.version}` : current ? `見積 第${current.revision_number}版` : "見積なし");
     if (accepted) appendLine(contractRoot, "成立", dateTime(accepted.confirmed_at));
@@ -1151,7 +1153,7 @@ const render = async (context, data, epoch) => {
         appendLine(contractRoot, "宛先", preflight.recipient || "未取得");
         appendLine(contractRoot, "Gmail thread", preflight.gmail_thread_id || "未結線");
     }
-    if (active) {
+    if (active && readback === "complete") {
         appendLine(contractRoot, "期限", dateTime(active.expires_at));
         const actions = element("div", "pa-commercial__compact-actions");
         actions.append(button("案内内容を確認", () => context.openFileSearch()));
@@ -1190,7 +1192,7 @@ const render = async (context, data, epoch) => {
         }));
         contractRoot.append(actions);
     }
-    if (!active && !accepted && !deliveryUnresolved && current) {
+    if (!active && !accepted && readback === "complete" && !deliveryUnresolved && current) {
         contractRoot.append(button("正式受注確認を発行準備", () => openConfirmationPreview(context), "button button--small"));
         contractRoot.append(button("正式受注確認として送信", () => openConfirmationPreview(context, null, null, DIRECT_CONFIRM_WITH_ESTIMATE), "button button--small"));
     }
@@ -1234,7 +1236,7 @@ const render = async (context, data, epoch) => {
     const next = data.case_status === "closed" ? "案件は完了済みです。必要な場合だけ、理由を記録して再開してください。"
         : state.estimate_change_state === "reconfirming" ? "条件再確認中です。新しい見積を作成してください。"
             : !current ? "最初の見積PDF・金額・条件を確認してください。"
-                : !accepted ? confirmationNextAction({ accepted, active, delivery: activeDelivery })
+                : !accepted ? confirmationNextAction(confirmation)
                     : state.fulfillment_state !== "confirmed" ? "開催終了後、実施・追加費用を人が確認してください。"
                         : state.settlement_state !== "confirmed" ? "最終精算額と未処理変更を確認してください。"
                             : !billing ? "請求書を別途発行するか、既存書類を使用するか選択してください。"
