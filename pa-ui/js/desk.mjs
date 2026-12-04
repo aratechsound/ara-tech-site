@@ -411,6 +411,13 @@ function openIntakeComposer() {
       if (session?.user?.id!==owner) return result;
       intakeCompletions.set(key,{delivery:result.delivery,phase:'pending'});
       delete caseDetail.intakeComposer;
+      if(isCurrent()&&result.delivery.body&&Array.isArray(result.delivery.attachments)){
+        const rows=getRows('deliveries')||[];
+        if(!rows.some(row=>row.id===result.delivery.id)){
+          detail.deliveries={state:'ready',value:[...rows,{...result.delivery,inquiry_id:key,
+            attachment_manifest:{files:result.delivery.attachments}}]};
+        }
+      }
       if (result.case_state?.result_status==='waiting_customer_reply') {
         cases = cases.map(row=>row.id===key ? {...row,status:'waiting_customer_reply'} : row);
         renderList();
@@ -447,6 +454,14 @@ async function refreshIntakeDelivery(id) {
       throw Error('delivery_readback_unverified');
     }
     detail.deliveries = {state:'ready',value:rows};
+    const [links,messages] = await Promise.allSettled([api('/data/case/'+id+'/links'),api('/data/mail/'+id)]);
+    if (epoch!==selectionEpoch) return;
+    if(links.status==='fulfilled'&&Array.isArray(links.value)&&links.value.every(link=>link.inquiry_id===id)){
+      detail.links={state:'ready',value:links.value};
+    }
+    if(messages.status==='fulfilled'&&Array.isArray(messages.value)&&messages.value.every(message=>message.inquiry_id===id)){
+      applyIndexedMail(messages.value);
+    }
     completion.phase = 'ready';
   } catch {
     // Keep the confirmed send separate from history availability.
@@ -487,11 +502,93 @@ function mailCardText({entry,dir,label,badges='',from,to,cc,subject,attachments,
 }
 const followUpBody = entry => entry.deliveries.find(row=>row.message_type===followUpType && row.status==='sent')?.body;
 
+function intakeAttachmentSummary(row) {
+  const files=row?.attachment_manifest?.files;
+  if(row?.message_type!==followUpType||row.status!=='sent'||!Array.isArray(files))return null;
+  const status={
+    pending:'送信時に記録済み。Gmail原本を照合待ち',
+    verified:'Gmail原本と照合済み',
+    fetch_failed:'送信時に記録済み。Gmail原本の取得・照合に失敗'
+  }[row.attachment_readback_state];
+  const repair=row.attachment_readback_state!=='verified'&&!passiveMail
+    ? '<button type="button" class="lightbtn" data-intake-repair="'+escape(row.id)+'" '+
+      (detail.intakeAttachmentRepair==='pending'?'disabled':'')+'>Gmail原本を再確認</button>'
+    : '';
+  return {
+    count:files.length?files.length+'件':'なし',
+    content:'<p class="hint" data-intake-attachment-state>'+escape(status||'送信時の添付を記録済み')+'</p>'+
+      (files.length?'<ul>'+files.map((file,index)=>'<li>'+escape(file.filename)+'（'+escape(file.size)+' bytes）'+
+        (row.attachment_readback_state==='verified'&&row.attachment_matches?.[index]
+          ? ' <button type="button" class="lightbtn" data-intake-download="'+escape(row.id)+'" data-attachment-position="'+index+
+            '" aria-label="'+escape(file.filename)+'を保存">保存</button>':'')+'</li>').join('')+'</ul>':'')+
+      repair+(repair&&detail.intakeAttachmentRepair==='error'?'<p class="hint" role="status">Gmail原本を確認できませんでした。</p>':'')
+  };
+}
+
+function conversationAttachments(entry){
+  const items=mailAttachments(entry.message);
+  const delivery=entry.deliveries.find(row=>row.message_type===followUpType&&row.status==='sent'&&row.attachment_manifest);
+  if(!delivery)return items;
+  if(delivery.attachment_readback_state!=='verified'||!Array.isArray(delivery.attachment_matches))return [];
+  return items.flatMap(item=>{
+    const position=delivery.attachment_matches.indexOf(item.asset_id);
+    if(position<0)return [];
+    return [{...item,intakePreview:'/data/mail-intake-attachment/'+delivery.inquiry_id+'/'+
+      encodeURIComponent(delivery.id)+'/'+position+'/preview'}];
+  });
+}
+
+async function downloadIntakeAttachment(button){
+  const id=selected,epoch=selectionEpoch,deliveryId=button.dataset.intakeDownload,position=button.dataset.attachmentPosition;
+  const row=getRows('deliveries')?.find(item=>item.id===deliveryId&&item.inquiry_id===id&&item.attachment_readback_state==='verified');
+  const file=row?.attachment_manifest?.files?.[Number(position)];
+  if(!file)return;
+  button.disabled=true;
+  try{
+    const blob=await api('/data/mail-intake-attachment/'+id+'/'+encodeURIComponent(deliveryId)+'/'+position,{blob:true});
+    if(epoch!==selectionEpoch||selected!==id)return;
+    const objectUrl=URL.createObjectURL(blob), link=document.createElement('a');
+    link.href=objectUrl;link.download=file.filename;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(objectUrl),1000);
+  }catch(error){
+    if(epoch===selectionEpoch&&selected===id)openInfo('添付原本',errorBlock(error,'添付原本'));
+  }finally{
+    button.disabled=false;
+  }
+}
+
+async function repairIntakeHistory(deliveryId){
+  const id=selected,epoch=selectionEpoch;
+  const row=getRows('deliveries')?.find(item=>item.id===deliveryId&&item.inquiry_id===id&&item.message_type===followUpType&&item.status==='sent');
+  if(passiveMail||!row||detail.intakeAttachmentRepair==='pending')return;
+  const sameCase=()=>id===selected&&epoch===selectionEpoch;
+  detail.intakeAttachmentRepair='pending';render();
+  try{
+    const {result}=await authenticatedMailRequest({action:'reconcile_content_hearing',inquiry_id:id,delivery_id:row.id},
+      sameCase,{endpoint:'/api/pa-mail',track:replyRequests,timeout:65000});
+    if(!sameCase())return;
+    if(result?.link?.inquiry_id!==id||result.link.gmail_thread_id!==row.gmail_thread_id)throw Error('mail_link_conflict');
+    if(result.caseState?.result_status==='waiting_customer_reply'){
+      cases=cases.map(item=>item.id===id?{...item,status:'waiting_customer_reply'}:item);
+      renderList();
+    }
+    const loads=[['deliveries','/data/case/'+id+'/deliveries'],['links','/data/case/'+id+'/links'],['messages','/data/mail/'+id]];
+    await Promise.all(loads.map(([name,url])=>loadSurface(name,url,epoch)));
+    if(sameCase())delete detail.intakeAttachmentRepair;
+  }catch{
+    if(sameCase())detail.intakeAttachmentRepair='error';
+  }finally{
+    if(sameCase())render();
+  }
+}
+
 function deliveryEntry(entry) {
   const row = entry.deliveries[0];
+  const evidence=intakeAttachmentSummary(row);
   const content = mailCardText({entry,dir:'sent',label:deliveryLabel(row)+'・'+deliveryOutcome(row),
-    from:'ARA-TECH',to:row.recipient||'未取得',subject:row.subject||'件名未取得',attachments:'未取得',
-    body:tx(row.body||''),controls:deliveredHtml(row)?historyHtmlButton:''});
+    from:'ARA-TECH',to:row.recipient||'未取得',subject:row.subject||'件名未取得',attachments:evidence?.count||'未取得',
+    body:tx(row.body||''),controls:(deliveredHtml(row)?historyHtmlButton:'')+(evidence?.content||'')});
   return `<article class="mail-row no-attachments sent" data-timeline-kind="delivery" data-delivery-id="${escape(row.id)}"><div class="mail-text">${content}</div>${deliveryAttempts(entry.deliveries)}</article>`;
 }
 
@@ -521,7 +618,8 @@ function renderTimelineMail(entry, isNew) {
   const delivery = entry.deliveries[0];
   const label = delivery ? deliveryLabel(delivery) + '・' + deliveryOutcome(delivery)
     : inbound ? 'お客様からのメール' : dir === 'sent' ? 'ARA-TECHからの送信' : '方向未取得';
-  const atts = mailAttachments(r);
+  const atts = conversationAttachments(entry);
+  const evidence=intakeAttachmentSummary(delivery);
   const badges = (isNew?'<span class="tiny new">NEW・要確認</span>':'')+
     (r.index_state==='not_indexed'?'<span class="tiny warning">索引未保存・確認状態未取得</span>':'');
   const inquiry=current();
@@ -534,8 +632,8 @@ function renderTimelineMail(entry, isNew) {
     : '';
   const content = mailCardText({entry,dir,label,badges,from:r.from_address||'未取得',to:addresses(r.to_addresses),
     cc:r.cc_addresses?.length?addresses(r.cc_addresses):'',subject:r.subject||'件名未提供',
-    attachments:Array.isArray(r.attachment_metadata)?atts.length+'件':'未取得',
-    body:escape(savedExcerpt({body_text:followUpBody(entry)})||savedExcerpt(r)),controls:(dir==='sent'?historyHtmlButton:'')+reply});
+    attachments:evidence?.count||(Array.isArray(r.attachment_metadata)?atts.length+'件':'未取得'),
+    body:escape(savedExcerpt({body_text:followUpBody(entry)})||savedExcerpt(r)),controls:(dir==='sent'?historyHtmlButton:'')+reply+(evidence?.content||'')});
   return `<article class="mail-row ${dir} ${atts.length?'has-attachments':'no-attachments'}" data-message="${escape(r.gmail_message_id)}" style="--attachment-slots:${Math.min(atts.length,4)}"><div class="mail-layout"><div class="mail-text">${content}</div>${atts.length?'<aside class="mail-attachments" aria-label="このメールの添付資料"><div class="mail-attachments-title"><strong>添付 '+atts.length+'件</strong>'+(atts.length>4?'<span class="carousel-arrows"><button type="button" class="carousel-arrow" data-carousel-left aria-label="添付を左へ" title="続きの添付を表示">‹</button><button type="button" class="carousel-arrow" data-carousel-right aria-label="添付を右へ" title="先頭の添付へ戻る">›</button></span>':'')+'</div><div class="attachment-strip" data-attachments="'+escape(r.gmail_message_id)+'"></div></aside>':''}</div>${deliveryAttempts(entry.deliveries)}</article>`;
 }
 function commercialControls(c,label){
@@ -718,9 +816,12 @@ function renderMailPreviews(){
     }
     const container=containers.get(row.gmail_message_id);
     if(!container)continue;
-    const items=mailAttachments(row),strip=container.querySelector('[data-attachments]');
+    const items=conversationAttachments(entry),strip=container.querySelector('[data-attachments]');
     if(strip){
-      const g=createMailAttachmentCarousel({isCurrent:()=>selected===id&&selectionEpoch===epoch&&tab==='conversation',requestBlob:item=>api(item.read_route==='live'?'/data/mail-live-attachment/'+id+'/'+encodeURIComponent(item.gmail_thread_id)+'/'+encodeURIComponent(item.message_id)+'/'+encodeURIComponent(item.asset_id):'/data/mail-attachment/'+id+'/'+encodeURIComponent(item.message_id)+'/'+encodeURIComponent(item.asset_id),{blob:true})});
+      const g=createMailAttachmentCarousel({isCurrent:()=>selected===id&&selectionEpoch===epoch&&tab==='conversation',requestBlob:item=>{
+        const attachmentPath=item.read_route==='live'?'/data/mail-live-attachment/'+id+'/'+encodeURIComponent(item.gmail_thread_id)+'/'+encodeURIComponent(item.message_id)+'/'+encodeURIComponent(item.asset_id):'/data/mail-attachment/'+id+'/'+encodeURIComponent(item.message_id)+'/'+encodeURIComponent(item.asset_id);
+        return api(item.intakePreview||attachmentPath,{blob:true});
+      }});
       mailGalleries.push(g);g.mount(strip,items);
     }
     bodyView.mount(container,id,row,valid,{fallback:followUpBody(entry)});
@@ -984,6 +1085,10 @@ $('login-form').addEventListener('submit',async e=>{
 document.addEventListener('click',e=>{
   if(e.target.closest('[data-action="case-basics"]')){openCaseBasics();return;}
   if(e.target.closest('[data-intake-recheck]')){void refreshIntakeDelivery(selected);return;}
+  const intakeRepair=e.target.closest('[data-intake-repair]:not(:disabled)');
+  if(intakeRepair){void repairIntakeHistory(intakeRepair.dataset.intakeRepair);return;}
+  const intakeDownload=e.target.closest('[data-intake-download]:not(:disabled)');
+  if(intakeDownload){void downloadIntakeAttachment(intakeDownload);return;}
   if(e.target.closest('[data-form-reply]:not(:disabled)')){
     const option=formReplyOption(current());
     const notice=$('form-reply-editing');

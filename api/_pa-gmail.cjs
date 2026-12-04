@@ -6,6 +6,7 @@ const {
     buildCustomerHtml,
     cleanBody,
     cleanHeader,
+    finalizeContentHearingDelivery,
     getGmailAccessToken,
     getInquiry,
     isUuid,
@@ -157,7 +158,7 @@ const collectParts = (part, result = { plain: "", html: "", attachments: [] }) =
             ...(contentDisposition ? { content_disposition: contentDisposition } : {})
         });
     }
-    if (part.body?.data) {
+    if (part.body?.data && !originalFilename && !/^attachment(?:;|$)/iu.test(String(partHeaders["content-disposition"] || "").trim())) {
         if (mime === "text/plain") result.plain += decodeBase64Url(part.body.data);
         if (mime === "text/html") result.html += decodeBase64Url(part.body.data);
     }
@@ -347,7 +348,7 @@ const readIntakeFollowUp = async ({ inquiry, deliveryId, readRows, readMessage }
     const [deliveries, progress] = await Promise.all([
         readRows("pa_email_deliveries", new URLSearchParams({
             inquiry_id: `eq.${inquiryId}`, message_type: "eq.content_hearing_follow_up", status: "eq.sent", limit: "2",
-            select: "id,inquiry_id,recipient,subject,sent_at,gmail_message_id,gmail_thread_id,error_summary,message_type,status"
+            select: "id,inquiry_id,recipient,subject,sent_at,gmail_message_id,gmail_thread_id,error_summary,message_type,status,attachment_manifest,attachment_readback_state"
         })),
         readRows("pa_case_progress", replyProgressQuery(inquiryId))
     ]);
@@ -407,6 +408,68 @@ const linkIntakeFollowUp = async ({ inquiryId, deliveryId, actorId }, fetchImpl 
     if (inquiry.id !== inquiryId) throw new Error("intake_follow_up_not_linkable");
     const {source} = await intakeFollowUpProof({inquiry,deliveryId},fetchImpl);
     return bindIntakeFollowUp({inquiryId,source,actorId},fetchImpl);
+};
+
+const writeIntakeAttachmentReadback = async ({ inquiryId, deliveryId, messageId, threadId, matches }, fetchImpl) => {
+    const state = matches ? "verified" : "fetch_failed";
+    const query = new URLSearchParams({
+        id: `eq.${deliveryId}`, inquiry_id: `eq.${inquiryId}`,
+        gmail_message_id: `eq.${messageId}`, gmail_thread_id: `eq.${threadId}`,
+        status: "eq.sent", message_type: "eq.content_hearing_follow_up",
+        attachment_readback_state: "neq.verified", select: "attachment_readback_state"
+    });
+    const updated = await supabaseRequest(`/rest/v1/pa_email_deliveries?${query}`, {
+        method: "PATCH", prefer: "return=representation", body: JSON.stringify({
+            attachment_readback_state: state,
+            attachment_matches: matches || null
+        })
+    }, fetchImpl);
+    if (updated?.length === 1 && updated[0].attachment_readback_state === state) return state;
+    query.set("attachment_readback_state", "eq.verified");
+    const concurrent = await selectRows("pa_email_deliveries", query, fetchImpl);
+    if (concurrent?.length === 1 && concurrent[0].attachment_readback_state === "verified") return "verified";
+    throw new Error("mail_attachment_readback_unavailable");
+};
+
+const reconcileIntakeFollowUp = async ({ inquiryId, deliveryId, actorId }, fetchImpl = fetch) => {
+    if (![inquiryId, deliveryId, actorId].every(isUuid)) throw new Error("invalid_input");
+    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    if (inquiry.id !== inquiryId) throw new Error("intake_follow_up_not_linkable");
+    const { source, delivery } = await intakeFollowUpProof({ inquiry, deliveryId }, fetchImpl);
+    const link = await bindIntakeFollowUp({ inquiryId, source, actorId }, fetchImpl);
+    const manifest = delivery.attachment_manifest;
+    const names = Array.isArray(manifest?.files) ? manifest.files.map(file => file.filename) : null;
+    const indexed = await indexThread({ inquiry, inquiryId, threadId: source.thread_id,
+        managedMetadata: new Map([[source.id, names]]) }, fetchImpl);
+    if (!indexed.messages.some(message => message.id === source.id && message.direction === "outbound")) {
+        throw new Error("mail_index_pending");
+    }
+    let attachmentState = delivery.attachment_readback_state;
+    if (manifest && attachmentState !== "verified") {
+        const binding = { inquiryId, deliveryId, messageId: source.id, threadId: source.thread_id };
+        try {
+            if (!names || manifest.files.length !== source.attachments.length) throw new Error("mail_attachment_mismatch");
+            const matches = await Promise.all(source.attachments.map(async (attachment, index) => {
+                const file = manifest.files[index];
+                if (attachment.filename !== file.filename || attachment.mime_type !== file.mime_type
+                    || attachment.size !== file.size) throw new Error("mail_attachment_mismatch");
+                const original = await getAttachmentBinary({ inquiryId, gmailMessageId: source.id,
+                    gmailAttachmentId: attachment.id }, fetchImpl);
+                if (original.size !== file.size || original.mime_type !== file.mime_type
+                    || crypto.createHash("sha256").update(original.bytes).digest("hex") !== file.sha256) {
+                    throw new Error("mail_attachment_mismatch");
+                }
+                return attachment.id;
+            }));
+            attachmentState = await writeIntakeAttachmentReadback({ ...binding, matches }, fetchImpl);
+        } catch {
+            attachmentState = await writeIntakeAttachmentReadback(binding, fetchImpl);
+        }
+    }
+    const caseState = ["new", "new_inquiry", "follow_up_pending"].includes(inquiry.status)
+        ? await finalizeContentHearingDelivery({ inquiryId, delivery }, fetchImpl)
+        : null;
+    return { link, caseState, attachment_readback_state: attachmentState };
 };
 const fallbackCandidates = async (inquiry, delivery, fetchImpl) => {
     if (!delivery || !caseReference(inquiry.inquiry_number)) return [];
@@ -499,17 +562,22 @@ const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata }, fe
         if (!bounded) return true;
         try { guardReplySource(inquiry, message); return true; } catch { return false; }
     });
+    const previouslyManaged = new Set();
     // Check global ownership before an upsert can overwrite another case.
     for (let offset = 0; offset < messages.length; offset += 100) {
         const ids = new Map(messages.slice(offset, offset + 100).map(message => [message.id, message.thread_id]));
         const rows = await selectRows('pa_gmail_message_index', new URLSearchParams({
-            gmail_message_id: `in.(${[...ids.keys()].join(',')})`, select: 'gmail_message_id,gmail_thread_id,inquiry_id', limit: '101'
+            gmail_message_id: `in.(${[...ids.keys()].join(',')})`, select: 'gmail_message_id,gmail_thread_id,inquiry_id,message_source', limit: '101'
         }), fetchImpl);
         if (!Array.isArray(rows) || rows.some(row => !ids.has(row.gmail_message_id) || row.inquiry_id !== inquiryId || row.gmail_thread_id !== ids.get(row.gmail_message_id))) throw new Error('mail_link_conflict');
+        for (const row of rows) {
+            if (row.message_source === 'pa_case_manager') previouslyManaged.add(row.gmail_message_id);
+        }
     }
     for (let index = 0; index < messages.length; index += 1) {
         let message = messages[index];
-        const source = message.direction === "inbound" ? "gmail_received" : managedMetadata?.has(message.id) ? "pa_case_manager" : "gmail_direct";
+        const managed = managedMetadata?.has(message.id) || previouslyManaged.has(message.id);
+        const source = message.direction === "inbound" ? "gmail_received" : managed ? "pa_case_manager" : "gmail_direct";
         if (source === "pa_case_manager") message = restoreManagedOriginalFilenames(message, managedMetadata.get(message.id));
         messages[index] = message;
         await writeRow("pa_gmail_message_index", {
@@ -1228,3 +1296,4 @@ module.exports.verifyReplyPreview = verifyReplyPreview;
 module.exports.replyPreviewToken = replyPreviewToken;
 module.exports.verifyPreviewToken = verifyPreviewToken;
 module.exports.reconcileReply = reconcileReply;
+module.exports.reconcileIntakeFollowUp = reconcileIntakeFollowUp;

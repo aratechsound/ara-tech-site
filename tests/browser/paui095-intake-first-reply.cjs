@@ -24,6 +24,7 @@ const { sha } = require('../../api/_pa-contract-pdf.cjs');
 const root = path.resolve(__dirname, '../..');
 const email = 'public-customer@example.invalid';
 const intakeReplyWidth = Number(process.argv.find(arg=>arg.startsWith('--paui098='))?.split('=')[1]||0);
+const intakeHistoryWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114='))?.split('=')[1]||0);
 const readonlyToken = 'fixture-admin-workspace-proof';
 const eventName = 'ブラウザ総合検証の合成イベント';
 const replyBody = 'お問い合わせありがとうございます。会場について確認します。';
@@ -217,8 +218,13 @@ async function main() {
   const transport = caseTransport(fixture);
   const oldFetch = global.fetch;
   let failOAuth = false;
+  let failFollowUpRead = false;
   global.fetch = (target, options) => {
-    if (failOAuth && new URL(target).hostname === 'oauth2.googleapis.com') {
+    const url = new URL(target);
+    if (failOAuth && url.hostname === 'oauth2.googleapis.com') {
+      return Promise.resolve({ ok:false, status:503, json:async () => ({}) });
+    }
+    if (failFollowUpRead && url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/messages/fixture_sent_3')) {
       return Promise.resolve({ ok:false, status:503, json:async () => ({}) });
     }
     return transport.fetchImpl(target, options);
@@ -230,7 +236,7 @@ async function main() {
       const source=new URL(target);
       assert.equal(source.origin,'https://kogbnremsouajxxsgxro.supabase.co');
       assert.equal(options.method,'GET');
-      assert.equal(options.headers.authorization,'Bearer '+readonlyToken);
+      assert(['Bearer '+readonlyToken,'Bearer fixture-admin'].includes(options.headers.authorization));
       return fixture.fetchImpl('https://fixture.invalid'+source.pathname+source.search,{
         ...options,headers:{...options.headers,authorization:'Bearer fixture-admin'}
       });
@@ -305,16 +311,21 @@ async function main() {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
         request.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if(intakeHistoryWidth&&request.headers.authorization==='Bearer '+readonlyToken){
+          request.headers.authorization='Bearer fixture-admin';
+        }
         if (handler === paGmail) syncCalls.push(request.body);
         return await handler(request, jsonAdapter(response));
       }
       if (url.pathname === '/api/pa-workspace-read') {
         assert.equal(request.method, 'GET');
-        if(intakeReplyWidth&&url.searchParams.get('path')?.startsWith('/data/mail-intake-reply/')){
+        const workspacePath=url.searchParams.get('path');
+        if(intakeReplyWidth&&workspacePath?.startsWith('/data/mail-intake-reply/')
+          ||intakeHistoryWidth&&/^\/data\/mail-(?:intake-)?attachment\//.test(workspacePath||'')){
           return readonlyHandler(request,response);
         }
         const auth=request.headers.authorization;
-        assert(auth==='Bearer fixture-admin'||intakeReplyWidth&&auth==='Bearer '+readonlyToken);
+        assert(auth==='Bearer fixture-admin'||(intakeReplyWidth||intakeHistoryWidth)&&auth==='Bearer '+readonlyToken);
         return jsonAdapter(response).json({ ok: true, result: await readProjection(url.searchParams.get('path')) });
       }
       const file = path.resolve(root, '.' + decodeURIComponent(url.pathname));
@@ -340,14 +351,14 @@ async function main() {
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
-    const context = await browser.newContext({ viewport: { width: intakeReplyWidth || 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: intakeHistoryWidth || intakeReplyWidth || 1440, height: 900 } });
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({
       contentType: 'text/javascript',
       body: `
         const readonly=${Boolean(intakeReplyWidth)}&&new URL(location.href).searchParams.get('mail-view')==='readonly';
-        const session={user:{id:${JSON.stringify(actor)}},access_token:readonly?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
+        const session={user:{id:${JSON.stringify(actor)}},access_token:readonly||${Boolean(intakeHistoryWidth)}?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
         export const workspaceAuth={restore:async()=>session,current:async()=>session};
         export const readUrl=p=>'/api/pa-workspace-read?path='+encodeURIComponent(p);
         export const legacyUrl=id=>'/pa-admin-legacy.html?case='+encodeURIComponent(id);
@@ -355,6 +366,12 @@ async function main() {
     }));
     const page = await context.newPage();
     const pageErrors = [];
+    const attachmentReadErrors = [];
+    page.on('response',async response=>{
+      if(intakeHistoryWidth&&response.status()>=400&&/mail-(?:intake-)?attachment/.test(response.url())){
+        attachmentReadErrors.push({status:response.status(),code:(await response.json().catch(()=>null))?.code});
+      }
+    });
     page.on('pageerror', error => pageErrors.push(error.message));
     page.on('response', async response => {
       if (response.status() < 400 || !response.url().includes('surface=commercial')) return;
@@ -436,8 +453,12 @@ async function main() {
     await composer.getByRole('checkbox').check();
     const sendResponse = page.waitForResponse(response => response.url() === origin + '/api/pa-mail'
       && response.request().postDataJSON().action === 'send_content_hearing_confirmed');
+    // The existing PAUI-095/098 cases exercise recovery when Gmail is
+    // unavailable at first and the sent message has no attached thread yet.
+    failFollowUpRead = !intakeHistoryWidth;
     await composer.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
     const sent = await sendResponse;
+    failFollowUpRead = false;
     assert.equal(sent.status(), 200, await sent.text());
     await composer.waitFor({ state: 'hidden' });
     await page.getByText('送信しました。', { exact: true }).waitFor();
@@ -458,6 +479,55 @@ async function main() {
     assert.equal(delivery.body.split('\n')[0], replyBody);
     assert.match(delivery.body, /ARA-TECH/u);
     assert.equal((await rows('select status from pa_inquiries where id=$1', [inquiry.id]))[0].status, 'waiting_customer_reply');
+
+    if(intakeHistoryWidth){
+      const card=page.locator('[data-message="' + followUp.id + '"]');
+      assert.deepEqual(delivery.attachment_manifest.files.map(({filename,size,sha256})=>({filename,size,sha256})),[
+        {filename:pdfName,size:pdfBytes.length,sha256:sha(pdfBytes)},
+        {filename:'補足.txt',size:secondBytes.length,sha256:sha(secondBytes)}
+      ]);
+      assert.equal(delivery.attachment_readback_state,'verified');
+      assert.deepEqual(delivery.attachment_matches,['1','2']);
+      const linked = await rows('select gmail_thread_id from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]);
+      assert.deepEqual(linked,[{gmail_thread_id:followUp.threadId}]);
+      const verifiedCard=()=>page.waitForFunction(({messageId,deliveryId})=>{
+        const cards=[...document.querySelectorAll('[data-message]')].filter(node=>node.dataset.message===messageId);
+        return cards.length===1&&cards[0].querySelector('[data-intake-attachment-state]')?.textContent==='Gmail原本と照合済み'
+          &&![...document.querySelectorAll('[data-delivery-id]')].some(node=>node.dataset.deliveryId===deliveryId);
+      },{messageId:followUp.id,deliveryId:delivery.id}).catch(async error=>{
+        error.message+=' '+JSON.stringify({attachmentReadErrors,pageErrors,serverErrors,
+          intakeState:await page.locator('[data-intake-attachment-state]').allTextContents(),
+          mailCards:await page.locator('[data-message]').count()});
+        throw error;
+      });
+      await verifiedCard();
+      await page.reload();
+      await verifiedCard();
+      await card.getByRole('button',{name:pdfName+' の拡大プレビュー'}).click();
+      const pdfDialog=page.locator('dialog').filter({hasText:pdfName});
+      await pdfDialog.locator('canvas[aria-label="PDF 1ページ"]').waitFor();
+      await pdfDialog.getByRole('button',{name:'閉じる'}).click();
+      for(const [filename,bytes] of [[pdfName,pdfBytes],['補足.txt',secondBytes]]){
+        const downloadEvent=page.waitForEvent('download');
+        await card.getByRole('button',{name:filename+'を保存',exact:true}).click();
+        const download=await downloadEvent;
+        assert.equal(download.suggestedFilename(),filename);
+        assert.ok(fs.readFileSync(await download.path()).equals(bytes));
+      }
+      const changedPart=state.messages.get(followUp.id).payload.parts.find(part=>part.partId==='2');
+      changedPart.body.data=Buffer.alloc(secondBytes.length,0x41).toString('base64url');
+      const changed=await context.request.get(origin+'/api/pa-workspace-read?path='+encodeURIComponent('/data/mail-intake-attachment/'+inquiry.id+'/'+delivery.id+'/1'),{
+        headers:{authorization:'Bearer '+readonlyToken}
+      });
+      assert.equal(changed.status(),409);
+      assert.equal(transport.sent.length,3);
+      assert.equal(syncCalls.some(call=>call.action==='link_intake_follow_up'),false);
+      assert.deepEqual(serverErrors,[]);
+      assert.deepEqual(pageErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INTAKE_HISTORY',width:intakeHistoryWidth,
+        files:2,verifiedAfterReload:true,pdfPreview:true,originalDownloads:2,changedBytesRejected:true,manualLinks:0,realSends:0}));
+      return;
+    }
     await page.locator('[data-delivery-id="' + delivery.id + '"]').getByText(replyBody, { exact: false }).waitFor();
 
     if(intakeReplyWidth){

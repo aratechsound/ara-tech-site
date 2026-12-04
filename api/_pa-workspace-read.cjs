@@ -14,7 +14,7 @@ const BASIC = Object.freeze({
   tokens: ['pa_schedule_tokens','id,issued_at,expires_at,revoked_at,answered_at','issued_at.desc'],
   responses: ['pa_schedule_responses','*',null],
   audit: ['pa_inquiry_audit','occurred_at,action,details','occurred_at.desc'],
-  deliveries: ['pa_email_deliveries','id,inquiry_id,message_type,recipient,subject,body,status,requested_at,sent_at,failed_at,gmail_message_id,gmail_thread_id,error_summary,is_retry,attempt_number,retry_of','requested_at.desc,id.asc'],
+  deliveries: ['pa_email_deliveries','id,inquiry_id,message_type,recipient,subject,body,status,requested_at,sent_at,failed_at,gmail_message_id,gmail_thread_id,error_summary,is_retry,attempt_number,retry_of,attachment_manifest,attachment_readback_state,attachment_matches','requested_at.desc,id.asc'],
   payments: ['pa_payment_records','*','confirmed_at.desc'],
   links: ['pa_gmail_thread_links','*',null],
   attention: ['pa_case_mail_attention','*',null]
@@ -250,7 +250,7 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     // Some deployments do not store bodies in the index. Read the complete row
     // only for the requested body; attachment reads need just the binding and metadata.
     const matches=await rows('pa_gmail_message_index',{gmail_message_id:'eq.'+messageId,
-      select:includeBody?'*':'gmail_message_id,inquiry_id,gmail_thread_id,attachment_metadata',limit:2},token);
+      select:includeBody?'*':'gmail_message_id,inquiry_id,gmail_thread_id,direction,attachment_metadata',limit:2},token);
     const message=matches[0];
     if(matches.length!==1||message.gmail_message_id!==messageId||message.inquiry_id!==id
       ||!MAIL_ID.test(message.gmail_thread_id||''))throw new ReadError('mail_binding_mismatch',403);
@@ -329,6 +329,25 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     if(contentType(item.mime)!==mime||!validMagic(bytes,mime)||metadata.size!==undefined&&Number(metadata.size)!==bytes.length)throw new ReadError('asset_identity_mismatch',409);
     if(portalAsset?.source_content_sha256!=null&&crypto.createHash('sha256').update(bytes).digest('hex')!==portalAsset.source_content_sha256)throw new ReadError('asset_identity_mismatch',409);
     return {bytes,mime};
+  }
+  async function verifiedIntakeAttachment(id,deliveryId,partIndex,token){
+    if(!/^[0-9]$/.test(partIndex))throw new ReadError('invalid_attachment_identity',400);
+    await readableCase(id,token);
+    const found=await rows('pa_email_deliveries',{id:'eq.'+assertId(deliveryId),inquiry_id:'eq.'+id,
+      message_type:'eq.content_hearing_follow_up',status:'eq.sent',attachment_readback_state:'eq.verified',
+      select:'id,inquiry_id,gmail_message_id,gmail_thread_id,attachment_manifest,attachment_matches',limit:2},token);
+    const row=found[0],expected=row?.attachment_manifest?.files?.[Number(partIndex)],ref=row?.attachment_matches?.[Number(partIndex)];
+    if(found.length!==1||row.id!==deliveryId||row.inquiry_id!==id||!expected||!ATTACH_ID.test(ref||''))throw new ReadError('attachment_mail_mismatch',403);
+    const message=await mailMessage(id,row.gmail_message_id,token);
+    if(message.gmail_thread_id!==row.gmail_thread_id||message.direction!=='outbound')throw new ReadError('attachment_mail_mismatch',403);
+    const metadata=(message.attachment_metadata||[]).filter(item=>item.id===ref);
+    if(metadata.length!==1||metadata[0].mime_type!==expected.mime_type||Number(metadata[0].size)!==expected.size){
+      throw new ReadError('asset_identity_mismatch',409);
+    }
+    const original=await providerRead(async()=>provider.attachment({messageId:row.gmail_message_id,metadata:metadata[0],raw:await boundProviderMessage(message)}));
+    if(!Buffer.isBuffer(original.bytes)||original.bytes.length!==expected.size||original.mime!==expected.mime_type
+      ||crypto.createHash('sha256').update(original.bytes).digest('hex')!==expected.sha256)throw new ReadError('asset_identity_mismatch',409);
+    return original;
   }
   async function commercial(id,token){
     await readableCase(id,token);
@@ -451,6 +470,16 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
         else if(segments.length===5&&segments[1]==='mail-attachment'){
           const item=await mailAttachment(assertId(segments[2]),segments[3],segments[4],token);
           res.setHeader('Content-Type',item.mime);return res.end(item.bytes);
+        }
+        else if((segments.length===5||segments.length===6&&segments[5]==='preview')&&segments[1]==='mail-intake-attachment'){
+          const {bytes,mime}=await verifiedIntakeAttachment(assertId(segments[2]),segments[3],segments[4],token);
+          if(segments.length===6){
+            if(!MIME.has(mime)||!validMagic(bytes,mime))throw new ReadError('preview_type_refused',415);
+            res.setHeader('Content-Type',mime);
+          }else{
+            res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment');
+          }
+          return res.end(bytes);
         }
         else if(segments.length===4&&segments[1]==='case'&&BASIC[segments[3]]){
           const id=assertId(segments[2]),[table,select,order]=BASIC[segments[3]];

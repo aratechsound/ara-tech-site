@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const {
     CONTENT_HEARING_TYPE,
     assertContentHearingMessage,
@@ -18,7 +19,7 @@ const {
     sendContentHearingAndFinalize,
     verifyAdmin
 } = require("./_pa-mail.cjs");
-const { replyPreviewToken, verifyPreviewToken } = require("./_pa-gmail.cjs");
+const { reconcileIntakeFollowUp, replyPreviewToken, verifyPreviewToken } = require("./_pa-gmail.cjs");
 const {
     applyOriginPolicy,
     checkRateLimit,
@@ -38,6 +39,7 @@ const CONFIRMED_INTAKE_SEND = "send_content_hearing_confirmed";
 const RATE_LIMIT_POLICY_BY_ACTION = Object.freeze({
     send_content_hearing: "PA_MAIL_SEND_CONTENT_HEARING",
     [CONFIRMED_INTAKE_SEND]: "PA_MAIL_SEND_CONTENT_HEARING",
+    reconcile_content_hearing: "PA_GMAIL_MANUAL_LINK",
     send_schedule: "PA_MAIL_SEND_SCHEDULE",
     send_result: "PA_MAIL_SEND_RESULT",
     retry: "PA_MAIL_RETRY"
@@ -143,6 +145,12 @@ const paMailHandler = async (request, response) => {
         const inquiry = await getInquiry(input.inquiry_id);
         let delivery;
         let caseState = null;
+        let readbackPending = false;
+        if (input.action === "reconcile_content_hearing") {
+            const result = await reconcileIntakeFollowUp({ inquiryId: input.inquiry_id,
+                deliveryId: input.delivery_id, actorId: user.id });
+            return sendJson(response, 200, { ok: true, result });
+        }
         if (input.action === CONFIRMED_INTAKE_SEND || input.action === "send_content_hearing") {
             const { fields, body, attachments } = contentHearingConfirmation(input, inquiry, user.id);
             if (attachments.length && input.action !== CONFIRMED_INTAKE_SEND) {
@@ -154,10 +162,23 @@ const paMailHandler = async (request, response) => {
                 subject: fields.subject,
                 body,
                 attachments,
+                ...(input.action === CONFIRMED_INTAKE_SEND && {
+                    confirmationFingerprint: createHash("sha256").update(input.confirmation_token).digest("hex")
+                }),
                 actorUserId: user.id
             });
             delivery = outcome.delivery;
             caseState = outcome.caseState;
+            if (input.action === CONFIRMED_INTAKE_SEND && delivery.status === "sent") {
+                try {
+                    const recovered = await reconcileIntakeFollowUp({ inquiryId: inquiry.id,
+                        deliveryId: delivery.id, actorId: user.id });
+                    caseState ||= recovered.caseState;
+                    delivery.attachment_readback_state = recovered.attachment_readback_state;
+                } catch {
+                    readbackPending = true;
+                }
+            }
         } else if (input.action === "send_schedule") {
             delivery = await createScheduleDelivery({
                 inquiry,
@@ -212,9 +233,16 @@ const paMailHandler = async (request, response) => {
                 sent_at: delivery.sent_at,
                 failed_at: delivery.failed_at,
                 gmail_message_id: delivery.gmail_message_id,
+                gmail_thread_id: delivery.gmail_thread_id,
                 error_summary: delivery.error_summary,
                 is_retry: delivery.is_retry,
-                attempt_number: delivery.attempt_number
+                attempt_number: delivery.attempt_number,
+                ...(delivery.attachment_manifest && {
+                    body: delivery.body,
+                    attachments: delivery.attachment_manifest.files.map(({ filename, mime_type, size }) => ({ filename, mime_type, size })),
+                    attachment_readback_state: delivery.attachment_readback_state,
+                    readback_pending: readbackPending
+                })
             },
             case_state: caseState
         });
