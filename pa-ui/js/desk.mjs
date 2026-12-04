@@ -1023,7 +1023,7 @@ function materialIndexStatus(){
 }
 function documents(c){
   const management=passiveMail?'':`<a class="action quiet" href="/pa/cases/${encodeURIComponent(c.id)}/portal" target="_blank" rel="noopener noreferrer">資料の登録・版と共有を管理 ↗</a>`;
-  return `<div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><span class="file-count" id="file-count"></span>${management}</div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
+  return `<h2 class="sectiontitle">資料</h2><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><span class="file-count" id="file-count"></span>${management}</div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
 }
 function renderMailPreviews(){
   const id=selected,epoch=selectionEpoch;
