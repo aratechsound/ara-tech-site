@@ -1296,9 +1296,12 @@ async function main() {
     await outboundCard.getByRole('button',{name:pdfName+' の拡大プレビュー'}).click();
     const legacyPdf=page.getByRole('dialog');
     await legacyPdf.locator('canvas').waitFor();
-    const oldPdfDownload=page.waitForEvent('download');
-    await legacyPdf.getByRole('button',{name:'原本をダウンロード'}).click();
-    assert.ok(fs.readFileSync(await (await oldPdfDownload).path()).equals(pdfBytes));
+    const [oldPdfDownload]=await Promise.all([
+      page.waitForEvent('download'),
+      legacyPdf.getByRole('link',{name:'原本をダウンロード'}).click()
+    ]);
+    assert.equal(oldPdfDownload.suggestedFilename(),pdfName);
+    assert.ok(fs.readFileSync(await oldPdfDownload.path()).equals(pdfBytes));
     await legacyPdf.getByRole('button',{name:'閉じる',exact:true}).click();
     const actualSyncs = syncCalls.filter(call => call.action === 'sync');
     assert(actualSyncs.length > 0);
