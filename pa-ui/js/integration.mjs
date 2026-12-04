@@ -15,5 +15,11 @@ export async function requestManualIntake(input){
   if(session?.user?.id!==input.ownerId)throw Error('login_required');
   return manualIntakeRequest(client,input);
 }
-export function readUrl(path){if(!path.startsWith('/data/'))throw Error('read_route_refused');return '/api/pa-workspace-read?path='+encodeURIComponent(path);}
+export function readUrl(path){
+  if(path==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
+  const caseId=/^\/data\/desk-commercial-case\/([a-f0-9-]{36})$/iu.exec(path)?.[1];
+  if(caseId)return '/api/pa-mail?'+new URLSearchParams({surface:'commercial',view:'case',case_id:caseId});
+  if(!path.startsWith('/data/'))throw Error('read_route_refused');
+  return '/api/pa-workspace-read?path='+encodeURIComponent(path);
+}
 export function legacyUrl(caseId){if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(caseId||''))throw Error('invalid_case');return '/pa-admin-legacy.html?case='+encodeURIComponent(caseId);}

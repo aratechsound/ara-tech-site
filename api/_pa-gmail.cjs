@@ -134,18 +134,21 @@ const decodeAttachmentData = (value) => {
     return bytes.length ? bytes : null;
 };
 const attachmentReference = (part) => String(part?.body?.attachmentId || part?.partId || "");
-const collectParts = (part, result = { plain: "", html: "", attachments: [] }) => {
-    if (!part || typeof part !== "object") return result;
+const MAIL_BODY_PREVIEW_LIMIT = 50_000;
+const boundedBodyText = (body) => body.slice(0, MAIL_BODY_PREVIEW_LIMIT).replace(/[\uD800-\uDBFF]$/u, "");
+const collectParts = (part, attachments, bodyAllowed = true, missing = new Set()) => {
+    if (!part || typeof part !== "object") return { plain: "", html: "" };
     const mime = String(part.mimeType || "").toLowerCase();
     const partHeaders = Object.fromEntries((part.headers || []).map((header) => [String(header.name || "").toLowerCase(), String(header.value || "")]));
     const reference = attachmentReference(part);
     const originalFilename = originalFilenameFromPart(part);
+    const contentId = String(partHeaders["content-id"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
+    const contentDisposition = String(partHeaders["content-disposition"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
+    const attached = Boolean(originalFilename) || /^attachment(?:;|$)/iu.test(contentDisposition) || mime === "message/rfc822";
+    const inline = /^inline(?:;|$)/iu.test(contentDisposition) || Boolean(contentId);
     if (originalFilename && part.body && validGmailAttachmentReference(reference)
-        && (part.body.attachmentId || part.body.data) && !result.attachments.some((attachment) => attachment.id === reference)) {
-        const contentId = String(partHeaders["content-id"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
-        const contentDisposition = String(partHeaders["content-disposition"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
-        const inline = /^inline(?:;|$)/iu.test(contentDisposition) || Boolean(contentId);
-        result.attachments.push({
+        && (part.body.attachmentId || part.body.data) && !attachments.some((attachment) => attachment.id === reference)) {
+        attachments.push({
             id: reference,
             gmail_attachment_id: String(part.body.attachmentId || ""),
             part_id: String(part.partId || ""),
@@ -158,12 +161,30 @@ const collectParts = (part, result = { plain: "", html: "", attachments: [] }) =
             ...(contentDisposition ? { content_disposition: contentDisposition } : {})
         });
     }
-    if (part.body?.data && !originalFilename && !/^attachment(?:;|$)/iu.test(String(partHeaders["content-disposition"] || "").trim())) {
-        if (mime === "text/plain") result.plain += decodeBase64Url(part.body.data);
-        if (mime === "text/html") result.html += decodeBase64Url(part.body.data);
+    const body = { plain: "", html: "" };
+    if(attached)return body;
+    if (bodyAllowed && part.body?.data) {
+        if (mime === "text/plain") body.plain = decodeBase64Url(part.body.data);
+        if (mime === "text/html") body.html = decodeBase64Url(part.body.data);
     }
-    (part.parts || []).forEach((child) => collectParts(child, result));
-    return result;
+    if (bodyAllowed && part.body?.attachmentId && !part.body.data && ["text/plain","text/html"].includes(mime)) {
+        missing.add(mime);
+    }
+    const children = part.parts || [];
+    const related = mime === "multipart/related";
+    const alternative = mime === "multipart/alternative";
+    const relatedStart = partHeaders["content-type"]?.match(/;\s*start\s*=\s*"?([^";\s]+)"?/iu)?.[1];
+    const rootIndex = relatedStart ? children.findIndex(child => (child.headers || []).some(header =>
+        String(header.name).toLowerCase() === "content-id" && String(header.value).trim() === relatedStart)) : 0;
+    children.forEach((child,index)=>{
+        const useBody = bodyAllowed && (!related || index === rootIndex);
+        const childBody = collectParts(child,attachments,useBody,missing);
+        for(const format of ["plain","html"]){
+            if(!childBody[format])continue;
+            body[format] = alternative || !body[format] ? childBody[format] : body[format] + "\n" + childBody[format];
+        }
+    });
+    return body;
 };
 
 const attachmentPart = (part, attachmentId) => {
@@ -182,7 +203,10 @@ const attachmentPart = (part, attachmentId) => {
 
 const normalizeMessage = (message) => {
     const headers = headerMap(message);
-    const parts = collectParts(message?.payload);
+    const attachments = [];
+    const missing = new Set();
+    const parts = collectParts(message?.payload, attachments, true, missing);
+    const plain = parts.plain || htmlToText(parts.html);
     const from = safeAddress(headers.from);
     const sender = from.toLowerCase();
     const official = OFFICIAL_EMAIL.toLowerCase();
@@ -203,11 +227,14 @@ const normalizeMessage = (message) => {
         }),
         subject: String(headers.subject || "").replace(/[\r\n]/gu, " ").slice(0, 500),
         occurred_at: occurredAt,
-        body_text: String(parts.plain || htmlToText(parts.html)).slice(0, 50_000),
+        body_text: boundedBodyText(plain),
         // Gmail remains the message authority.  The client receives the HTML only
         // for its allowlist-based renderer; it must never insert this value directly.
-        body_html: String(parts.html || "").slice(0, 50_000),
-        attachments: parts.attachments.slice(0, 100),
+        body_html: boundedBodyText(parts.html),
+        has_plain_body: Boolean(parts.plain),
+        body_text_truncated: plain.length > MAIL_BODY_PREVIEW_LIMIT || missing.has("text/plain"),
+        body_html_truncated: parts.html.length > MAIL_BODY_PREVIEW_LIMIT || missing.has("text/html"),
+        attachments: attachments.slice(0, 100),
         rfc_message_id: String(headers["message-id"] || "").trim(),
         references: String(headers.references || "").replace(/[\r\n]/gu, " ").trim().slice(0, 998)
     };
@@ -1298,6 +1325,7 @@ const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fet
 
 module.exports = { gmailJson, gmailMessage, getGlobalThreadLink, attachmentContentDisposition, caseReference, detectCandidatesFailIsolated, EMPTY_REPLY_ATTACHMENTS_HASH, findStandaloneDelivery, probeStandaloneDelivery, getAttachment, getAttachmentBinary, getBoundAttachmentVariantBinary, inspectExpiredEmptyStandalonePreview, linkIntakeFollowUp, managedReplyMetadata, manualLink, normalizeMessage, portalDocuments, productionE2eMessageId, reconcileEstimateSubmission, readIntakeReplyContext, replyContentPreview, replyContext, replyPreview, replyReferences, replySubject, restoreManagedOriginalFilenames, safeAttachmentFilename, sendReply, sendStandalone, standaloneContentPreview, standalonePreview, streamAttachmentResponse, syncCase, validGmailAttachmentReference, validGmailId };
 module.exports.mailboxProfile = mailboxProfile;
+module.exports.MAIL_BODY_PREVIEW_LIMIT = MAIL_BODY_PREVIEW_LIMIT;
 module.exports.verifyReplyPreview = verifyReplyPreview;
 module.exports.replyPreviewToken = replyPreviewToken;
 module.exports.verifyPreviewToken = verifyPreviewToken;

@@ -474,7 +474,11 @@ async function main() {
         const readonly=${Boolean(intakeReplyWidth)}&&new URL(location.href).searchParams.get('mail-view')==='readonly';
         const session={user:{id:${JSON.stringify(actor)}},access_token:readonly||${Boolean(intakeHistoryWidth)}?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
         export const workspaceAuth={restore:async()=>session,current:async()=>session};
-        export const readUrl=p=>'/api/pa-workspace-read?path='+encodeURIComponent(p);
+        export function readUrl(p){
+          if(p==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
+          if(p.startsWith('/data/desk-commercial-case/'))return '/api/pa-mail?surface=commercial&view=case&case_id='+p.split('/').at(-1);
+          return '/api/pa-workspace-read?path='+encodeURIComponent(p);
+        }
         export const legacyUrl=id=>'/pa-admin-legacy.html?case='+encodeURIComponent(id);
       `
     }));

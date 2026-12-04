@@ -5,10 +5,12 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { canonicalAssetKey } = require('./_pa-portal-candidates.cjs');
+const { MAIL_BODY_PREVIEW_LIMIT } = require('./_pa-gmail.cjs');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SUPABASE = 'https://kogbnremsouajxxsgxro.supabase.co';
 
 const MAX_BYTES = 20 * 1024 * 1024;
+const MAX_ORIGINAL_MAIL_BYTES = 4 * 1024 * 1024;
 const MIME = new Set(['application/pdf','image/png','image/jpeg','image/webp']);
 const BASIC = Object.freeze({
   tokens: ['pa_schedule_tokens','id,issued_at,expires_at,revoked_at,answered_at','issued_at.desc'],
@@ -24,6 +26,13 @@ class ReadError extends Error {
 }
 function assertId(value){if(!UUID.test(value||''))throw new ReadError('invalid_identity',400);return value;}
 function contentType(mime){return String(mime||'').split(';')[0].trim().toLowerCase();}
+function mailBodyProjection(message,{stored=false}={}){
+  const body_text=message.body_text||'',body_html=message.body_html||'';
+  const body_text_truncated=message.body_text_truncated??(stored&&body_text.length>=MAIL_BODY_PREVIEW_LIMIT-1);
+  const body_html_truncated=message.body_html_truncated??(stored&&body_html.length>=MAIL_BODY_PREVIEW_LIMIT-1);
+  return {body_text,body_html,body_text_truncated,body_html_truncated,
+    body_state:body_text_truncated||body_html_truncated?'partial':body_text||body_html?'ready':'empty'};
+}
 function validMagic(bytes,mime){
   if(mime==='application/pdf')return bytes.subarray(0,5).toString()==='%PDF-';
   if(mime==='image/png')return bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
@@ -144,12 +153,15 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     const owners=await allRows('pa_gmail_thread_links',{gmail_thread_id:'eq.'+threadId,select:'inquiry_id,gmail_thread_id'},token);
     if(!owners.length||owners.some(l=>l.inquiry_id!==id||l.gmail_thread_id!==threadId))throw new ReadError('mail_binding_mismatch',403);
   }
-  async function liveMessage(id,threadId,messageId,token){
+  async function liveMessageBinding(id,threadId,messageId,token){
     if(!MAIL_ID.test(messageId||''))throw new ReadError('invalid_mail_identity',400);
     await approvedThread(id,threadId,token);
     const indexes=await rows('pa_gmail_message_index',{gmail_message_id:'eq.'+messageId,select:'inquiry_id,gmail_thread_id,gmail_message_id',limit:2},token);
     if(indexes.length>1||indexes.some(m=>m.inquiry_id!==id||m.gmail_thread_id!==threadId||m.gmail_message_id!==messageId))throw new ReadError('mail_binding_mismatch',403);
-    const raw=await boundProviderMessage({gmail_message_id:messageId,gmail_thread_id:threadId});
+    return {gmail_message_id:messageId,gmail_thread_id:threadId};
+  }
+  async function liveMessage(id,threadId,messageId,token){
+    const raw=await boundProviderMessage(await liveMessageBinding(id,threadId,messageId,token));
     return {raw,fresh:provider.normalize(raw)};
   }
   async function liveMail(id,token){
@@ -273,6 +285,20 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     const raw=await providerRead(()=>provider.message(message.gmail_message_id));
     if(raw.id!==message.gmail_message_id||raw.threadId!==message.gmail_thread_id)throw new ReadError('mail_binding_mismatch',403);
     return raw;
+  }
+  async function mailOriginal(message,res){
+    const original=await providerRead(()=>provider.original(message.gmail_message_id));
+    if(original.id!==message.gmail_message_id||original.threadId!==message.gmail_thread_id)
+      throw new ReadError('mail_binding_mismatch',403);
+    if(typeof original.raw!=='string'||!original.raw)throw new ReadError('invalid_read_response',503);
+    if(original.raw.length>Math.ceil(MAX_ORIGINAL_MAIL_BYTES*4/3)+4)throw new ReadError('file_too_large',413);
+    if(!/^[A-Za-z0-9_-]+={0,2}$/u.test(original.raw))throw new ReadError('invalid_read_response',503);
+    const bytes=Buffer.from(original.raw,'base64url');
+    if(bytes.length>MAX_ORIGINAL_MAIL_BYTES)throw new ReadError('file_too_large',413);
+    if(!bytes.length||bytes.toString('base64url')!==original.raw.replace(/=+$/u,''))throw new ReadError('invalid_read_response',503);
+    res.setHeader('Content-Type','application/octet-stream');
+    res.setHeader('Content-Disposition','attachment; filename="gmail-original.eml"');
+    return res.end(bytes);
   }
   async function sentEstimates(id,token){
     await readableCase(id,token);
@@ -403,8 +429,12 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
         else if(segments.length===4&&segments[1]==='mail-thread-preview')result=await threadPreview(assertId(segments[2]),segments[3],token);
         else if(segments.length===5&&segments[1]==='mail-live-body'){
           const {fresh}=await liveMessage(assertId(segments[2]),segments[3],segments[4],token);
-          result={gmail_message_id:segments[4],inquiry_id:segments[2],body_text:fresh.body_text,body_html:fresh.body_html,body_state:fresh.body_text||fresh.body_html?'ready':'empty',source:'gmail'};
+          result={gmail_message_id:segments[4],inquiry_id:segments[2],...mailBodyProjection(fresh),source:'gmail'};
         }
+        else if(segments.length===5&&segments[1]==='mail-live-original')
+          return await mailOriginal(await liveMessageBinding(assertId(segments[2]),segments[3],segments[4],token),res);
+        else if(segments.length===4&&segments[1]==='mail-original')
+          return await mailOriginal(await mailMessage(assertId(segments[2]),segments[3],token),res);
         else if(segments.length===6&&segments[1]==='mail-live-attachment'){
           if(!ATTACH_ID.test(segments[5]||''))throw new ReadError('invalid_attachment_identity',400);
           const {raw,fresh}=await liveMessage(assertId(segments[2]),segments[3],segments[4],token);
@@ -415,11 +445,17 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
         }
         else if(segments.length===4&&segments[1]==='mail-body'){
           const message=await mailMessage(assertId(segments[2]),segments[3],token,{includeBody:true});
-          if(message.body_text||message.body_html){
-            result={gmail_message_id:message.gmail_message_id,body_text:message.body_text||'',body_html:message.body_html||'',body_state:message.body_text||message.body_html?'ready':'empty',source:'saved'};
+          const saved=mailBodyProjection(message,{stored:true});
+          if(saved.body_state==='ready'){
+            result={gmail_message_id:message.gmail_message_id,...saved,source:'saved'};
           }else{
-            const fresh=provider.normalize(await boundProviderMessage(message));
-            result={gmail_message_id:message.gmail_message_id,body_text:fresh.body_text,body_html:fresh.body_html,body_state:fresh.body_text||fresh.body_html?'ready':'empty',source:'gmail'};
+            try {
+              const fresh=provider.normalize(await boundProviderMessage(message));
+              result={gmail_message_id:message.gmail_message_id,...mailBodyProjection(fresh),source:'gmail'};
+            }catch(error){
+              if(saved.body_state!=='partial'||error.status===403)throw error;
+              result={gmail_message_id:message.gmail_message_id,...saved,source:'saved'};
+            }
           }
         }
         else if(segments.length===4&&segments[1]==='mail-intake-reply'){

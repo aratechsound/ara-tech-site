@@ -47,12 +47,16 @@ const root=path.resolve(__dirname,'..');
  else if(p.startsWith('/data/materials/'))value={cards:[],photos:[]};
  else if(p==='/data/mail/'+C)value=Array.from({length:18},(_,i)=>({gmail_message_id:'m'+i,inquiry_id:C,direction:'inbound',subject:'Fixture '+i,snippet:i===0?'保存済み抜粋':null,attachment_metadata:[]}));
  else if(p==='/data/mail/'+D)value=[{gmail_message_id:'other',inquiry_id:D,subject:'別案件fixture',body_text:'別案件本文',attachment_metadata:[]}];
+ else if(p==='/data/mail-original/'+C+'/m2'){
+  await r.fulfill({contentType:'application/octet-stream',body:Buffer.from('Subject: fixture\r\n\r\n省略後の末尾')});return;
+ }
  else if(p.startsWith('/data/mail-body/')){
  const id=p.split('/').pop();counts[id]=(counts[id]||0)+1;active++;maxActive=Math.max(maxActive,active);
  await new Promise(resolve=>setTimeout(resolve,id==='m6'?1200:100));active--;
  if(id==='m3'&&!retry){await r.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,code:'provider_failed'})});return;}
  if(id==='m4'){await r.fulfill({status:403,contentType:'application/json',body:JSON.stringify({ok:false,code:'mail_binding_mismatch'})});return;}
  value={gmail_message_id:id,inquiry_id:C,body_text:id==='m5'?'':('本文 '+id+'\n').repeat(400)+'\n> 引用履歴 '+id};
+ if(id==='m2')Object.assign(value,{body_text:'長い本文'.repeat(12500),body_text_truncated:true,body_state:'partial'});
  }
  try{await r.fulfill({contentType:'application/json',body:JSON.stringify({ok:true,result:value})});}catch{}
  });
@@ -86,6 +90,29 @@ const root=path.resolve(__dirname,'..');
  const before=counts.m0;await card(0).getByRole('button',{name:'全文を表示',exact:true}).click();await card(0).getByRole('button',{name:'閉じる',exact:true}).click();assert.equal(counts.m0,before);
  assert.equal(await card(1).getByRole('button',{name:'全文を表示',exact:true}).count(),1);
  await page.getByRole('button',{name:'概要',exact:true}).click();await page.getByRole('button',{name:'やり取り',exact:true}).click();assert.equal(counts.m0,before);
+ await card(2).scrollIntoViewIfNeeded();
+ await card(2).getByText('本文の一部を省略しています。',{exact:true}).waitFor();
+ await card(2).getByRole('button',{name:'本文の表示範囲を開く'}).click();
+ assert.doesNotMatch(await card(2).locator('.mail-excerpt').innerText(),/省略後の末尾/u);
+ const original=page.waitForEvent('download');
+ await card(2).getByRole('button',{name:'Gmail原本を保存（.eml）'}).click();
+ const downloaded=await original;
+ assert.equal(downloaded.suggestedFilename(),'gmail-original.eml');
+ assert.match(fs.readFileSync(await downloaded.path(),'utf8'),/省略後の末尾$/u);
+ await card(2).getByRole('button',{name:'閉じる',exact:true}).click();
+ await page.evaluate(async()=>{
+  const {createMailHtmlView}=await import('/pa-ui/js/mail-html-view.mjs');
+  await createMailHtmlView().open({isCurrent:()=>true,downloadOriginal:async()=>{},
+   request:async()=>({body_html:'<p>架空HTML本文</p><script>globalThis.runDangerousFixture=1</script>'+
+     '<img src="https://fixture.invalid/track"><a href="https://fixture.invalid/action">リンクの文字</a>',body_html_truncated:true})});
+ });
+ const html=page.getByRole('dialog',{name:'送信メールのHTML本文'});
+ await html.getByText('HTML本文の一部を省略しています。原本をご確認ください。').waitFor();
+ await html.getByRole('button',{name:'HTML本文・金額を表示'}).click();
+ const htmlFrame=html.locator('iframe');
+ assert.equal(await htmlFrame.getAttribute('sandbox'),'');
+ assert.doesNotMatch(await htmlFrame.getAttribute('srcdoc'),/runDangerousFixture|fixture\.invalid/u);
+ await html.getByRole('button',{name:'閉じる',exact:true}).click();
  await card(3).scrollIntoViewIfNeeded();await card(3).getByRole('button',{name:'本文を再取得',exact:true}).waitFor();assert.equal(counts.m3,1);retry=true;await card(3).getByRole('button',{name:'本文を再取得',exact:true}).click();await card(3).getByRole('button',{name:'全文を表示',exact:true}).waitFor();assert.equal(counts.m3,2);
  await card(4).scrollIntoViewIfNeeded();await card(4).getByText('認証・ACL拒否 / 403 / 本文を取得できません',{exact:true}).waitFor();assert.equal(counts.m4,1);
  await card(5).scrollIntoViewIfNeeded();await card(5).getByText('取得成功 / 空本文',{exact:true}).waitFor();

@@ -48,7 +48,7 @@ function acceptActiveSession(next,epoch){
   session=next;
   return true;
 }
-async function readResource(url,{blob=false,track=requests}={}){
+async function api(url,{blob=false,track=requests}={}){
   if(!session)throw new ReadFailure('login_required',401);
   const epoch=authEpoch;
   if(session.expires_at&&session.expires_at*1000<=Date.now()){
@@ -58,18 +58,15 @@ async function readResource(url,{blob=false,track=requests}={}){
   const requestToken=session.access_token,controller=new AbortController();track.add(controller);
   let timer=setTimeout(()=>controller.abort(),25000);
   try{
-    const response=await fetch(url,{method:'GET',cache:'no-store',headers:{authorization:'Bearer '+session.access_token},signal:controller.signal});
+    const response=await fetch(readUrl(url),{method:'GET',cache:'no-store',headers:{authorization:'Bearer '+session.access_token},signal:controller.signal});
     if(!response.ok){let data;try{data=await response.json();}catch{}const code=data?.code||'read_unavailable';if(epoch===authEpoch&&session?.access_token===requestToken&&requiresReauthentication(code,response.status))signOut(false);throw new ReadFailure(code,response.status);}
     if(blob)return response.blob();
     const data=await response.json();if(data.ok!==true)throw new ReadFailure('invalid_read_response',503);return data.result;
   }catch(error){if(error.name==='AbortError')throw new ReadFailure('read_timeout_or_cancelled',503);throw error;}
   finally{clearTimeout(timer);track.delete(controller);}
 }
-const api=(url,options)=>readResource(readUrl(url),options);
 function commercialRead(view,caseId,options){
-  const query=new URLSearchParams({surface:'commercial',view});
-  if(caseId)query.set('case_id',caseId);
-  return readResource('/api/pa-mail?'+query,options);
+  return api(view==='case'?'/data/desk-commercial-case/'+caseId:'/data/desk-commercial-summary',options);
 }
 function current(){return cases.find(c=>c.id===selected)||null;}
 function getRows(surface){const state=detail[surface];return state?.state==='ready'?state.value:null;}
@@ -86,7 +83,18 @@ function rowsHtml(rows,{title,body,time,kind,formatTime=date}={}){
 function fact(label,value){return `<div class="fact"><span>${escape(label)}</span><b>${tx(value||'未提供')}</b></div>`;}
 function pair(label,value){return `<div class="label-pair"><span>${escape(label)}</span><b>${tx(value||'未提供')}</b></div>`;}
 const requestMailBody=(id,row)=>api(row.read_route==='live'?'/data/mail-live-body/'+id+'/'+encodeURIComponent(row.gmail_thread_id)+'/'+encodeURIComponent(row.gmail_message_id):'/data/mail-body/'+id+'/'+encodeURIComponent(row.gmail_message_id));
-const bodyView=createMailBodyView({request:requestMailBody,isAuthenticated:()=>!!session});
+async function downloadMailOriginal(id,row,valid){
+  const message=encodeURIComponent(row.gmail_message_id);
+  const path=row.read_route==='live'?'/data/mail-live-original/'+id+'/'+encodeURIComponent(row.gmail_thread_id)+'/'+message:
+    '/data/mail-original/'+id+'/'+message;
+  const blob=await api(path,{blob:true});
+  if(!valid())return;
+  if(blob.type!=='application/octet-stream'||!blob.size)throw new ReadFailure('invalid_mail_original',503);
+  const url=URL.createObjectURL(blob),link=document.createElement('a');
+  link.href=url;link.download='gmail-original.eml';link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+}
+const bodyView=createMailBodyView({request:requestMailBody,downloadOriginal:downloadMailOriginal,isAuthenticated:()=>!!session});
 const htmlView=createMailHtmlView();
 const caseBasicsEditor=createCaseBasicsEditor();
 const manualIntake=createManualIntake();
@@ -304,6 +312,7 @@ function openHistoryMailHtml(button) {
   const delivery=entry.deliveries.find(deliveredHtml);
   if(!message&&!delivery)return;
   return htmlView.open({
+    downloadOriginal:message?valid=>downloadMailOriginal(inquiry.id,message,valid):null,
     isCurrent:()=>epoch===selectionEpoch&&selected===inquiry.id&&tab==='conversation'&&session?.user?.id===owner,
     request:async()=>{
       if(message){
@@ -311,7 +320,7 @@ function openHistoryMailHtml(button) {
         if(original.gmail_message_id!==message.gmail_message_id||(original.inquiry_id&&original.inquiry_id!==inquiry.id)){
           throw Error('mail_binding_mismatch');
         }
-        if(original.body_html||!delivery)return original;
+        if(original.body_html||original.body_html_truncated||!delivery)return original;
       }
       const result=await api('/data/mail-delivery-html/'+inquiry.id+'/'+encodeURIComponent(delivery.id));
       if(result.inquiry_id!==inquiry.id||result.delivery_id!==delivery.id||result.source!=='delivery_template'){

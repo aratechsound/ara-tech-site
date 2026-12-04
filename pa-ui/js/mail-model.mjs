@@ -56,5 +56,8 @@ export function fullBody(row){
   const text=String(row.body_text||htmlText(row.body_html||'',globalThis.document,true)||'').replace(/\r\n?/g,'\n');
   const lines=text.split('\n');
   const at=lines.findIndex(line=>/^\s*>|^On .{0,250}wrote:|^[-_]{3,}\s*(Original Message|Forwarded|元のメッセージ)|^Begin forwarded message:|^転送されたメッセージ|^\d{4}[年/.-].{0,160}(書きました|wrote):?\s*$|^(差出人|From):\s*.+/iu.test(line.trim()));
-  return {text:at<0?text:lines.slice(0,at).join('\n'),quoted:at<0?'':lines.slice(at).join('\n'),empty:!text.trim()};
+  const plainLimited=row.body_text_truncated??String(row.body_text||'').length>=49999;
+  const htmlLimited=row.body_html_truncated??String(row.body_html||'').length>=49999;
+  return {text:at<0?text:lines.slice(0,at).join('\n'),quoted:at<0?'':lines.slice(at).join('\n'),empty:!text.trim(),
+    partial:plainLimited||(!row.body_text&&htmlLimited)};
 }

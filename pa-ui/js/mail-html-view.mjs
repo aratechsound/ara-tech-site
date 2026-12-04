@@ -18,14 +18,16 @@ function safeBrandImage(value, origin) {
   return '';
 }
 
-export function historyHtmlDocument(html, document = globalThis.document) {
+export function historyHtmlDocument(html, document = globalThis.document, onTruncate = () => {}) {
   const origin = document.location.origin;
   const template = document.createElement('template');
-  template.innerHTML = String(html || '').slice(0, 100000);
+  const source=String(html||'');
+  if(source.length>100000)onTruncate();
+  template.innerHTML = source.slice(0, 100000);
   const rendered = document.createElement('template');
   const inert = rendered.content.ownerDocument;
   function copy(node, parent, depth = 0) {
-    if (depth > 80) return;
+    if (depth > 80) {onTruncate();return;}
     if (node.nodeType === 3) {
       parent.append(document.createTextNode(node.data));
       return;
@@ -82,7 +84,7 @@ export function createMailHtmlView() {
   }
   return {
     close,
-    async open({request, isCurrent}) {
+    async open({request, isCurrent, downloadOriginal}) {
       if (!isCurrent()) return;
       close();
       const dialog = document.createElement('dialog');
@@ -91,6 +93,7 @@ export function createMailHtmlView() {
       const frame = document.createElement('iframe');
       const reveal = document.createElement('button');
       const dismiss = document.createElement('button');
+      const original = document.createElement('button');
       dialog.className = 'mail-html-dialog';
       dialog.setAttribute('aria-label', '送信メールのHTML本文');
       title.textContent = '送信メールのHTML本文';
@@ -98,30 +101,44 @@ export function createMailHtmlView() {
       status.textContent = '本文を読み込んでいます…';
       frame.setAttribute('sandbox', '');
       frame.hidden = true;
-      reveal.type = dismiss.type = 'button';
-      reveal.className = dismiss.className = 'lightbtn';
+      reveal.type = dismiss.type = original.type = 'button';
+      reveal.className = dismiss.className = original.className = 'lightbtn';
       reveal.dataset.moneyToggle = '';
       reveal.disabled = true;
       reveal.textContent = 'HTML本文・金額を表示';
       dismiss.textContent = '閉じる';
+      original.textContent = 'Gmail原本を保存（.eml）';
+      original.hidden = true;
+      const valid=()=>active?.dialog===dialog&&isCurrent();
+      original.onclick=async()=>{
+        if(!valid()||!downloadOriginal)return;
+        original.disabled=true;
+        try{await downloadOriginal(valid);}
+        catch(error){if(valid())status.textContent=error.status===413?'原本が保存上限を超えています。Gmailで確認してください。':
+          '原本を取得できませんでした。再試行できます。';}
+        finally{if(valid())original.disabled=false;}
+      };
       dismiss.addEventListener('click', close);
       dialog.addEventListener('close', () => { if (active?.dialog === dialog) close(); });
-      dialog.append(title, status, reveal, dismiss, frame);
+      dialog.append(title, status, reveal, original, dismiss, frame);
       active = {dialog, frame};
       document.body.append(dialog);
       dialog.showModal();
       try {
         const result = await request();
         if (active?.dialog !== dialog || !isCurrent()) return;
-        const srcdoc = historyHtmlDocument(result.body_html);
+        let partial=Boolean(result.body_html_truncated);
+        const srcdoc = historyHtmlDocument(result.body_html,document,()=>{partial=true;});
+        original.hidden=!(partial&&downloadOriginal);
         if (!srcdoc) {
-          status.textContent = 'HTML本文を取得できません。履歴のテキストをご確認ください。';
+          status.textContent = partial?'HTML本文の全部または一部を省略しました。原本をご確認ください。':
+            'HTML本文を取得できません。履歴のテキストをご確認ください。';
           return;
         }
         privateFrame(frame, 'srcdoc', srcdoc);
         frame.title = '送信メールのHTML本文';
         reveal.disabled = false;
-        status.textContent = result.source === 'delivery_template'
+        status.textContent = partial?'HTML本文の一部を省略しています。原本をご確認ください。':result.source === 'delivery_template'
           ? '保存済みの送信本文を共通テンプレートで再構成しています。'
           : 'Gmail原本の書式を表示します。外部画像とリンクは無効です。';
       } catch {

@@ -7,10 +7,13 @@ const {createHash}=require('node:crypto');
 const C='11111111-1111-4111-8111-111111111111',OTHER='22222222-2222-4222-8222-222222222222';
 const PORTAL='33333333-3333-4333-8333-333333333333',CARD='44444444-4444-4444-8444-444444444444',ASSET='55555555-5555-4555-8555-555555555555';
 const bytes=Buffer.from('%PDF-1.4\nfixture\n%%EOF'),token='Bearer '+'fixture-only-'.repeat(4);
+const originalBytes=Buffer.from('Subject: fixture\r\n\r\n'+ '文'.repeat(50010));
 let mode='',calls=[],providerCalls=0,providerPart;
 const attachment={id:'attachment+=',part_id:'1',filename:'見積書 日本語.pdf',mime_type:'application/pdf',size:bytes.length};
 function raw(){return {id:'mail1',threadId:mode==='provider-thread'?'foreign':'thread1',labelIds:mode==='not-sent'?[]:['SENT'],internalDate:'1791500000000',payload:{headers:[{name:'From',value:'aratechsound@gmail.com'},{name:'To',value:'fixture@example.invalid'},{name:'Subject',value:'見積履歴'}],parts:[{mimeType:'text/plain',body:{data:Buffer.from(mode==='empty'?'':'新規本文\n> 引用').toString('base64url')}},{mimeType:'application/pdf',filename:'見積書 日本語.pdf',partId:'1',body:{attachmentId:'attachment+=',size:bytes.length}}]}};}
 const provider={normalize:normalizeMessage,message:async()=>{providerCalls++;if(mode==='provider-denied')throw Error('gmail_read_403');if(mode==='provider-missing')throw Error('gmail_read_404');return raw();},thread:async()=>{providerCalls++;return {id:'thread1',messages:[raw()]};},attachment:async({partId})=>{providerCalls++;providerPart=partId;return {bytes:mode==='bad-file'?Buffer.from('bad'):bytes,mime:'application/pdf'};}};
+provider.original=async()=>{providerCalls++;return {id:'mail1',threadId:mode==='provider-thread'?'foreign':'thread1',
+  raw:(mode==='original-large'?Buffer.alloc(4*1024*1024+1):originalBytes).toString('base64url')};};
 async function fetchImpl(url,options){calls.push({url,options});const q=new URL(url),table=q.pathname.split('/').at(-1);let data=[];
  if(q.pathname==='/auth/v1/user')data={id:C};
  else if(table==='work_admins')data=mode==='no-admin'?[]:[{user_id:C}];
@@ -18,6 +21,7 @@ async function fetchImpl(url,options){calls.push({url,options});const q=new URL(
  else if(table==='pa_gmail_thread_links')data=[{inquiry_id:mode==='ambiguous'&&q.searchParams.has('gmail_thread_id')?OTHER:C,gmail_thread_id:'thread1'}];
  else if(table==='pa_gmail_message_index'){
   const row={inquiry_id:mode==='index-conflict'?OTHER:C,gmail_message_id:'mail1',gmail_thread_id:'thread1',snippet:'抜粋のみ',attachment_metadata:mode==='no-attachments'?[]:mode==='duplicate-part'?[attachment,{...attachment,id:'other-token'}]:[attachment]};
+  if(mode==='old-preview')row.body_text='文'.repeat(50000);
   data=mode==='unindexed'?[]:mode==='duplicate-message'?[row,{...row,inquiry_id:OTHER}]:[row];
   if(mode==='busy-case'&&q.searchParams.has('inquiry_id'))data.push(...Array.from({length:36},(_,i)=>({...row,gmail_message_id:'unrelated'+i})));
  }
@@ -42,10 +46,26 @@ async function check(name,fn){mode='';const before=providerCalls;await fn(before
  await check('Revoked Owner has no Provider reads',async before=>{mode='no-admin';assert.equal((await read('/data/mail-body/'+C+'/mail1')).statusCode,403);assert.equal(providerCalls,before);});
  await check('Ambiguous thread denied before Provider',async before=>{mode='ambiguous';assert.equal((await read('/data/mail-body/'+C+'/mail1')).statusCode,403);assert.equal(providerCalls,before);});
  await check('Fresh message/thread mismatch denied',async()=>{mode='provider-thread';assert.equal((await read('/data/mail-body/'+C+'/mail1')).statusCode,403);});
+ await check('Legacy body at the old cap is read again from Gmail',async()=>{
+  mode='old-preview';const r=await read('/data/mail-body/'+C+'/mail1');
+  assert.equal(JSON.parse(r.body).result.source,'gmail');
+  assert.equal(JSON.parse(r.body).result.body_state,'ready');
+ });
+ await check('EML is an exact attachment download and retains the thread binding',async()=>{
+  const r=await read('/data/mail-original/'+C+'/mail1');
+  assert.equal(r.statusCode,200);assert.deepEqual(r.body,originalBytes);
+  assert.equal(r.headers['Content-Type'],'application/octet-stream');
+  assert.match(r.headers['Content-Disposition'],/^attachment;/);
+  mode='provider-thread';assert.equal((await read('/data/mail-original/'+C+'/mail1')).statusCode,403);
+  mode='original-large';assert.equal((await read('/data/mail-original/'+C+'/mail1')).statusCode,413);
+ });
+ await check('Original EML refuses another case before Gmail',async before=>{
+  assert.equal((await read('/data/mail-original/'+OTHER+'/mail1')).statusCode,403);assert.equal(providerCalls,before);
+ });
  await check('Opaque attachment ID and Japanese filename retained',async()=>{const r=await read('/data/mail-attachment/'+C+'/mail1/attachment%2B%3D');assert.equal(r.statusCode,200);assert(r.body.equals(bytes));});
  await check('Single body and attachment do not fetch the case mail list',async()=>{
   mode='busy-case';
-  for(const [route,select] of [['/data/mail-body/'+C+'/mail1','*'],['/data/mail-attachment/'+C+'/mail1/attachment%2B%3D','gmail_message_id,inquiry_id,gmail_thread_id,attachment_metadata']]){
+  for(const [route,select] of [['/data/mail-body/'+C+'/mail1','*'],['/data/mail-attachment/'+C+'/mail1/attachment%2B%3D','gmail_message_id,inquiry_id,gmail_thread_id,direction,attachment_metadata']]){
    const start=calls.length;
    assert.equal((await read(route)).statusCode,200);
    const requests=calls.slice(start).map(c=>new URL(c.url));
