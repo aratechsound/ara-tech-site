@@ -57,7 +57,7 @@ async function readMailAttempt({ inquiryId, actorId, outboxId, lookupKey, operat
         throw Error('invalid_mail_attempt');
     }
     const q = new URLSearchParams({ inquiry_id: 'eq.' + inquiryId,
-        select: 'operation_key,rfc_message_id,envelope_hash,thread_id,started_at', limit: '2' });
+        select: 'operation_key,inquiry_id,actor_id,rfc_message_id,envelope_hash,thread_id,started_at', limit: '2' });
     if (outboxId) q.set('outbox_id', 'eq.' + outboxId);
     else {
         q.set('actor_id', 'eq.' + actorId);

@@ -1070,6 +1070,25 @@ const verifyReplyPreview = ({ confirmationToken, preview, actorId, attachments }
     });
 };
 
+// The provider receipt is durable before these independently retryable
+// projections. Neither this helper nor its callers dispatch another email.
+const finishAcceptedReply = async (attempt, receipt, fetchImpl) => {
+    try {
+        const audited = await supabaseRequest("/rest/v1/rpc/paui114_record_reply_audit", {
+            method: "POST", body: JSON.stringify({ p_operation_key: attempt.operation_key })
+        }, fetchImpl);
+        if (audited !== true) throw Error("mail_audit_unavailable");
+        const synced = await syncCase({ inquiryId: attempt.inquiry_id, actorId: attempt.actor_id, linkedOnly: true }, fetchImpl);
+        if (!synced.messages.some(message => message.id === receipt.gmail_message_id
+            && message.thread_id === receipt.gmail_thread_id && message.direction === "outbound")) {
+            throw Error("mail_index_pending");
+        }
+        return { ...receipt, ...synced, readback_pending: false };
+    } catch {
+        return { ...receipt, readback_pending: true };
+    }
+};
+
 const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, confirmationToken, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, deliveryTrace, verifyDispatchActor, deliveryOperation }, fetchImpl = fetch) => {
     updateDeliveryTrace(deliveryTrace, { phase: "preview_validation" });
     const normalizedAttachments = normalizeReplyAttachments(attachments);
@@ -1140,6 +1159,14 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     const attempt = deliveryOperation && mailAttempt({
         inquiryId, actorId, lookupKey: deliveryOperation.lookupKey, preview, attachments: normalizedAttachments
     });
+    const auditDetails = {
+        reply_mode: normalizedMode,
+        communication_kind: normalizedMode === "estimate_submission" ? "estimate_submission" : "reply",
+        reply_source_message_id: preview.reply_source_message_id,
+        attachment_count: normalizedAttachments.length,
+        cc_count: preview.cc_addresses.length,
+        attachment_filenames: normalizedAttachments.map((attachment) => attachment.filename)
+    };
     const raw = buildRawMessage({
         to: preview.recipient,
         cc: preview.cc_addresses,
@@ -1152,12 +1179,13 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
         config
     });
     if (attempt) {
+        attempt.reply_audit_details = auditDetails;
         updateDeliveryTrace(deliveryTrace, { operation_reserved_or_pending: true });
         const reservation = await reserveMailAttempt(attempt, fetchImpl);
         if (!reservation.created) {
             const result = await readMailResult(reservation.row, fetchImpl);
             if (!result) throw Error("mail_outcome_unknown");
-            return { ...result, readback_pending: true };
+            return finishAcceptedReply(reservation.row, result, fetchImpl);
         }
     }
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_api_request", provider_request_started: true });
@@ -1172,25 +1200,10 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_response_validation" });
     if (!validGmailId(sent?.id) || ((original || attempt) && sent.threadId!==preview.gmail_thread_id)) throw new Error("gmail_send_invalid");
     const receipt = { gmail_message_id: sent.id, gmail_thread_id: preview.gmail_thread_id };
-    if (attempt) await recordAcceptedMail(attempt, receipt, fetchImpl);
-    const auditDetails = {
-        reply_mode: normalizedMode,
-        communication_kind: normalizedMode === "estimate_submission" ? "estimate_submission" : "reply",
-        gmail_thread_id: preview.gmail_thread_id,
-        reply_source_message_id: preview.reply_source_message_id,
-        gmail_message_id: sent.id,
-        attachment_count: normalizedAttachments.length,
-        cc_count: preview.cc_addresses.length,
-        attachment_filenames: normalizedAttachments.map((attachment) => attachment.filename)
-    };
-    try {
-        await audit(inquiryId, actorId, "gmail_case_reply_sent", auditDetails, fetchImpl);
-        const synced = await syncCase({ inquiryId, actorId, linkedOnly:Boolean(original) }, fetchImpl);
-        return { ...receipt, ...synced };
-    } catch (error) {
-        if (!attempt) throw error;
-        return { ...receipt, readback_pending: true };
-    }
+    if (attempt) return finishAcceptedReply(attempt, await recordAcceptedMail(attempt, receipt, fetchImpl), fetchImpl);
+    await audit(inquiryId, actorId, "gmail_case_reply_sent", { ...auditDetails, ...receipt }, fetchImpl);
+    const synced = await syncCase({ inquiryId, actorId, linkedOnly:Boolean(original) }, fetchImpl);
+    return { ...receipt, ...synced };
 };
 
 const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fetch) => {
@@ -1198,13 +1211,15 @@ const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fet
     const attempt = await readMailAttempt({ inquiryId, actorId, lookupKey }, fetchImpl);
     if (!attempt) return { state: "unknown" };
     const stored = await readMailResult(attempt, fetchImpl);
-    if (stored) return stored;
+    if (stored) return finishAcceptedReply(attempt, stored, fetchImpl);
     const proof = await matchSentAttempt(attempt, {
         list: messageId => gmailJson("/messages?" + new URLSearchParams({ q: "in:sent rfc822msgid:" + messageId, maxResults: "2" }), {}, fetchImpl),
         read: id => gmailMessage(id, fetchImpl),
         normalize: normalizeMessage
     });
-    return proof.state === "sent" ? recordAcceptedMail(attempt, proof, fetchImpl) : proof;
+    return proof.state === "sent"
+        ? finishAcceptedReply(attempt, await recordAcceptedMail(attempt, proof, fetchImpl), fetchImpl)
+        : proof;
 };
 
 module.exports = { gmailJson, gmailMessage, getGlobalThreadLink, attachmentContentDisposition, caseReference, detectCandidatesFailIsolated, EMPTY_REPLY_ATTACHMENTS_HASH, findStandaloneDelivery, probeStandaloneDelivery, getAttachment, getAttachmentBinary, getBoundAttachmentVariantBinary, inspectExpiredEmptyStandalonePreview, linkIntakeFollowUp, managedReplyMetadata, manualLink, normalizeMessage, portalDocuments, productionE2eMessageId, reconcileEstimateSubmission, readIntakeReplyContext, replyContentPreview, replyContext, replyPreview, replyReferences, replySubject, restoreManagedOriginalFilenames, safeAttachmentFilename, sendReply, sendStandalone, standaloneContentPreview, standalonePreview, streamAttachmentResponse, syncCase, validGmailAttachmentReference, validGmailId };

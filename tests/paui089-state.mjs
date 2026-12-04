@@ -87,6 +87,29 @@ await check('history reconciles a saved receipt without requesting another provi
   assert.equal(f.calls.filter(c=>c.action==='send_reply').length,1);
   assert.equal(f.calls.find(c=>c.action==='reconcile_reply').lookup_key,f.calls.find(c=>c.action==='send_reply').lookup_key);
 });
+await check('pending audit repair survives reload and requires the same accepted receipt',async()=>{
+  const storage=memory();
+  const first=fixture({storage,transport:(p,v,res)=>{
+    if(p.action==='send_reply')return {result:{...res(p).result,readback_pending:true}};
+    if(p.action==='reconcile_reply')return {result:{state:'sent',gmail_message_id:'sent-fixture',gmail_thread_id:'t1',readback_pending:true}};
+    return res(p);
+  }});
+  await ready(first);
+  await first.state.send();
+  assert.equal(first.state.get().phase,'sent-unverified');
+  let messageId='wrong-message';
+  const reloaded=fixture({storage,transport:(p,v,res)=>{
+    if(p.action==='reconcile_reply')return {result:{state:'sent',gmail_message_id:messageId,gmail_thread_id:'t1',readback_pending:false}};
+    return res(p);
+  }});
+  await reloaded.state.resumeSent();
+  assert.equal(reloaded.state.get().phase,'sent-unverified');
+  messageId='sent-fixture';
+  await reloaded.state.retrySent();
+  assert.equal(reloaded.state.get().phase,'sent');
+  assert.deepEqual(reloaded.calls.map(p=>p.action),['reconcile_reply','reconcile_reply']);
+  assert.equal(reloaded.calls[0].lookup_key,first.calls.find(p=>p.action==='send_reply').lookup_key);
+});
 await check('unavailable persistent lock fails closed',async()=>{const f=fixture({storage:{getItem(){throw Error('disabled');},setItem(){throw Error('disabled');}}});await f.state.open(row());f.state.edit('body','fixture');await f.state.preview();assert.equal(f.state.canSend(),false);assert.equal(f.calls.length,1);});
 await check('attachments encode exact base64url and reject empty/count/byte limits',async()=>{const files=[new File([new Uint8Array([251,255,0])],'資料.bin',{type:'application/octet-stream'})];const a=await encodeAttachments(files);assert.equal(a[0].data,'-_8A');assert.equal(a[0].filename,'資料.bin');for(const bad of [[{size:0}],Array(11).fill({size:1}),[{size:3*1024*1024+1}]])await assert.rejects(()=>encodeAttachments(bad));});
 console.log(JSON.stringify({scope:'PAUI089_ISOLATED_STATE',passed:checks.length,checks,real_sends:0}));

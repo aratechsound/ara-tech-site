@@ -27,6 +27,7 @@ async function main() {
     let loseResponse = false;
     let allowRate = true;
     let failAudit = false;
+    let failIndex = false;
     let failReceipt = false;
     let providerSent = null;
     let messageIdHeader;
@@ -37,7 +38,8 @@ async function main() {
         if (url.pathname.endsWith('/consume_rate_limit')) {
             return json([{allowed:allowRate, remaining:0, retry_after_seconds:10, limit:JSON.parse(options.body).p_limit}]);
         }
-        if (url.pathname.endsWith('/pa_inquiry_audit') && options.method === 'POST' && failAudit) return json({},503);
+        if (url.pathname.endsWith('/paui114_record_reply_audit') && failAudit) return json({},503);
+        if (url.pathname.endsWith('/pa_gmail_message_index') && options.method === 'POST' && failIndex) return json({},503);
         if (url.pathname.endsWith('/pa_mail_send_results') && options.method === 'POST' && failReceipt) return json({},503);
         if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/messages/send')) {
             state.sendCount++;
@@ -63,6 +65,11 @@ async function main() {
                 from pg_class where oid=$1::regclass`,['public.'+table]);
             assert.deepEqual(permissions,{rls:true,browser_read:false,anon_insert:false,service_insert:true,service_update:false});
         }
+        const { rows:[auditPermissions] } = await db.query(`
+            select has_function_privilege('anon','public.paui114_record_reply_audit(text)','execute') as anon,
+              has_function_privilege('authenticated','public.paui114_record_reply_audit(text)','execute') as browser,
+              has_function_privilege('service_role','public.paui114_record_reply_audit(text)','execute') as service`);
+        assert.deepEqual(auditPermissions,{anon:false,browser:false,service:true});
         await db.query("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-FIXTURE-114','Fixture','customer@example.invalid','AV_INSTALL','new_inquiry')",[caseId]);
         await db.query("insert into pa_gmail_thread_links(inquiry_id,gmail_thread_id,link_source,conversation_role) values($1,'thread_1','manual','primary_conversation')",[caseId]);
         const inbound = fixture.raw('source','thread_1');
@@ -116,7 +123,29 @@ async function main() {
         assert.equal(state.sendCount,2);
         assert.equal((await request(next)).data.result.gmail_message_id,'sent_2');
         assert.equal(state.sendCount,2);
+        const acceptedMessage = fixture.raw('sent_2','thread_1',state.mailbox,next.body);
+        acceptedMessage.labelIds = ['SENT'];
+        acceptedMessage.payload.headers.find(h=>h.name==='To').value = 'customer@example.invalid';
+        state.threadMessages.set('thread_1',[inbound,acceptedMessage]);
+        const repair = {action:'reconcile_reply', inquiry_id:caseId, lookup_key:next.lookup_key};
+        failIndex = true;
         failAudit = false;
+        const { rows:[operation] } = await db.query('select operation_key from pa_mail_send_attempts where lookup_key=$1',[next.lookup_key]);
+        await db.exec('set role service_role');
+        try {
+            assert.equal((await db.query('select public.paui114_record_reply_audit($1) as recorded',[operation.operation_key])).rows[0].recorded,true);
+        } finally {
+            await db.exec('reset role');
+        }
+        for (const response of await Promise.all([request(repair),request(repair)])) {
+            assert.equal(response.data.result.gmail_message_id,'sent_2');
+            assert.equal(response.data.result.readback_pending,true);
+        }
+        failIndex = false;
+        assert.equal((await request(repair)).data.result.readback_pending,false);
+        assert.equal((await db.query("select count(*)::int as count from pa_inquiry_audit where action='gmail_case_reply_sent' and details->>'gmail_message_id'='sent_2'")).rows[0].count,1);
+        assert.deepEqual((await db.query("select inquiry_id, direction from pa_gmail_message_index where gmail_message_id='sent_2'")).rows,[{inquiry_id:caseId,direction:'outbound'}]);
+        assert.equal(state.sendCount,2);
 
         const third = await confirmBody('SENT原本による回復', 'c'.repeat(64));
         failReceipt = true;
@@ -135,8 +164,11 @@ async function main() {
             if (header.name === 'Message-ID') header.value = messageIdHeader;
         }
         state.messages.set(providerSent.id,providerSent);
+        state.threadMessages.set('thread_1',[inbound,acceptedMessage,providerSent]);
         failReceipt = false;
-        assert.equal((await request(recover)).data.result.gmail_message_id,'sent_3');
+        const recovered = await request(recover);
+        assert.equal(recovered.data.result.gmail_message_id,'sent_3');
+        assert.equal(recovered.data.result.readback_pending,false);
         assert.equal((await request(third)).data.result.gmail_message_id,'sent_3');
         assert.equal(state.sendCount,3);
         console.log('PAUI-114: pre-dispatch refusal, concurrent single dispatch, saved receipt, UNKNOWN, and exact SENT recovery PASS. Real sends: 0.');

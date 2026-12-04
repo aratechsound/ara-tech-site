@@ -17,7 +17,7 @@ export function createAttemptStore(storage, storageKey=keyFor){
     has:key=>read().some(r=>r.key===key),
     begin(key,caseId){const rows=read();if(rows.some(r=>r.key===key||r.caseId===caseId&&r.status!=='sent'))throw Error('send_already_attempted');rows.push({key,caseId,status:'pending',at:new Date().toISOString()});write(rows);},
     release(key){write(read().filter(r=>r.key!==key||r.status!=='pending'));},
-    finish(key,status,receipt){const rows=read(),row=rows.find(r=>r.key===key);if(!row)throw Error('send_lock_unavailable');row.status=status;if(receipt){if(receipt.caseId!==row.caseId||!validMailId(receipt.messageId)||!validMailId(receipt.threadId))throw Error('invalid_reply_binding');row.receipt={caseId:row.caseId,messageId:receipt.messageId,threadId:receipt.threadId};row.verified=false;}write(rows);},
+    finish(key,status,receipt){const rows=read(),row=rows.find(r=>r.key===key);if(!row)throw Error('send_lock_unavailable');row.status=status;if(receipt){if(receipt.caseId!==row.caseId||!validMailId(receipt.messageId)||!validMailId(receipt.threadId))throw Error('invalid_reply_binding');row.receipt={caseId:row.caseId,messageId:receipt.messageId,threadId:receipt.threadId,...(receipt.repairPending===true&&{repairPending:true})};row.verified=false;}write(rows);},
     receipts:caseId=>read().filter(r=>r.caseId===caseId&&r.status==='sent'&&r.receipt&&!r.verified).map(r=>({key:r.key,...r.receipt})),
     verify(key){const rows=read(),row=rows.find(r=>r.key===key);if(!row||row.status!=='sent')throw Error('send_lock_unavailable');row.verified=true;write(rows);}
   };
@@ -65,11 +65,22 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
   function reflect(job){if(state.caseId!==job.receipt.caseId)return;state.phase=job.phase;state.receipt=job.receipt;state.error=null;invalidate();}
   async function refreshSent(caseId){
     const job=sentJobs.get(caseId);if(!job||job.phase==='sent')return;if(job.promise)return job.promise;
-    const auth=authGeneration;job.phase='sent-refreshing';reflect(job);
+    const auth=authGeneration;
+    const isCurrent=()=>auth===authGeneration&&sentJobs.get(caseId)===job;
+    job.phase='sent-refreshing';reflect(job);
     job.promise=Promise.resolve().then(async()=>{
       try{
+        if(job.receipt.repairPending){
+          if(readOnly||state.caseId!==caseId)throw Error('sent_readback_unavailable');
+          const {result}=await request({action:'reconcile_reply',inquiry_id:caseId,lookup_key:job.key},
+            ()=>isCurrent()&&state.caseId===caseId);
+          if(!isCurrent())return;
+          if(result?.state!=='sent'||result.gmail_message_id!==job.receipt.messageId
+            ||result.gmail_thread_id!==job.receipt.threadId||result.readback_pending!==false)throw Error('sent_readback_unavailable');
+          job.receipt={...job.receipt,repairPending:false};
+        }
         const value=verifiedSentMail(job.receipt,await readSent(job.receipt));
-        if(auth!==authGeneration||sentJobs.get(caseId)!==job)return;
+        if(!isCurrent())return;
         await applySent(caseId,value,job.receipt);
         if(auth!==authGeneration||sentJobs.get(caseId)!==job)return;
         attempts.finish(job.key,'sent',job.receipt);attempts.verify?.(job.key);
@@ -137,7 +148,7 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
       sendingCases.add(c);state.phase='sending';state.confirmed=false;notify();
       try{const data=await request({action:'send_reply',...p.payload,lookup_key:p.key,confirmation_token:p.confirmation_token},()=>valid(g,r,c));
         if(!validMailId(data.result?.gmail_message_id)||!validMailId(data.result?.gmail_thread_id)||data.result.gmail_thread_id!==p.gmail_thread_id)throw Error('send_outcome_unknown');
-        const receipt={caseId:c,messageId:data.result.gmail_message_id,threadId:data.result.gmail_thread_id};
+        const receipt={caseId:c,messageId:data.result.gmail_message_id,threadId:data.result.gmail_thread_id,repairPending:data.result.readback_pending===true};
         try{attempts.finish(p.key,'sent',receipt);}catch{}
         if(authGeneration!==auth)return;
         const job={key:p.key,receipt,phase:'sent-refreshing',promise:null};sentJobs.set(c,job);drafts.delete(c);reflect(job);notify();await refreshSent(c);
@@ -163,7 +174,7 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
             const {result}=await request({action:'reconcile_reply',inquiry_id:c,lookup_key:lookupKey},isCurrent);
             if(!isCurrent())return;
             if(result?.state==='sent'&&validMailId(result.gmail_message_id)&&validMailId(result.gmail_thread_id)){
-              const receipt={caseId:c,messageId:result.gmail_message_id,threadId:result.gmail_thread_id};
+              const receipt={caseId:c,messageId:result.gmail_message_id,threadId:result.gmail_thread_id,repairPending:result.readback_pending===true};
               attempts.finish(lookupKey,'sent',receipt);
               sentJobs.set(c,{key:lookupKey,receipt,phase:'sent-unverified',promise:null});
               state.history=null;
