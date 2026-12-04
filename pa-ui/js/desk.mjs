@@ -17,7 +17,7 @@ const intakeCompletions = new Map();
 import {createCaseMailSync} from './case-mail-sync.mjs';
 import {savedExcerpt,mailAttachments,messageAttention} from './mail-model.mjs';
 import {conversationTimeline,customerInbound,deliveryDate,deliveryLabel,deliveryOutcome,timelineDate} from './conversation-timeline.mjs';
-import {escape,STATUS,STEPS,statusText,statusColor,displayStatus,paymentClosureBasis,eventDate,sortCases,filterCases,attention,reviewCounts,scheduleState,scheduleResponseLabel,flattenMaterials,commercialMaterials,isClosedCase} from './model.mjs';
+import {escape,STATUS,STEPS,statusText,statusColor,displayStatus,paymentClosureBasis,eventDate,sortCases,filterCases,attention,reviewCounts,scheduleState,scheduleResponseLabel,flattenMaterials,commercialMaterials,inquiryFormSections,isClosedCase} from './model.mjs';
 
 const $=id=>document.getElementById(id),central=$('detail-card');
 const CASE_TABS=new Set(['overview','conversation','estimate','invoice','documents','history','schedule']);
@@ -185,11 +185,22 @@ function openCaseBasics(){
     }
   });
 }
+function originalInquiryFields(inquiry){
+  const groups=inquiryFormSections(inquiry.first_form_data);
+  return '<div class="inquiry-original">'+groups.map(({title,fields,longText})=>
+    '<section class="inquiry-original-section'+(longText?' inquiry-original-long':'')+'"><h3>'+escape(title)+'</h3><dl>'+
+    fields.map(({key,label,value})=>'<div><dt>'+escape(label)+'</dt><dd data-intake-field="'+escape(key)+'">'+tx(value)+'</dd></div>').join('')+
+    '</dl></section>').join('')+'</div>';
+}
+
 function overview(c){
   const p=c.progress||{},a=attention(c);
   const next=p.next_action||p.next_action_memo||c.next_action||p.memo||'保存済みの進行状況を確認';
   const step=Number(p.current_step);
-  return `<div id="overview-next-action" class="brief ${a.needsReview===true?'warn':''}"><div><span class="kicker">次に必要な対応</span><strong>${tx(next)}</strong><small>${escape(a.label)}</small></div>${button('やり取りを確認','conversation','blue')}</div><div class="group"><h2 class="sectiontitle">案件の基本情報 <small>開催日・会場は上部に表示</small></h2>${canEditCaseBasics(c)?button('基本情報を編集','case-basics','quiet'):''}${detail.caseBasicsSaved?'<p class="notice" role="status">基本情報を保存しました。</p>':''}<div class="facts">${fact('本番時間',p.confirmed_event_time||c.event_time)}${fact('顧客',c.organization_name||c.customer_name||c.contact_name)}${c.organization_name?fact('お客様・担当者',c.customer_name||c.contact_name):''}${fact('案件種別',c.case_type)}${fact('担当',p.assigned_to||p.owner_name||c.assigned_to)}${fact('連絡先',c.email)}${fact('電話',c.phone)}</div><div class="stage-info">${tx(c.request_summary||'依頼概要未提供')}</div><div class="workflow">${STEPS.map((s,i)=>`<span class="${step===i+1?'current':step>i+1?'done':''}">${i+1} ${escape(s)}</span>`).join('')}</div><div class="stage-info">工程 ${Number.isInteger(step)&&step>0&&step<=14?step+' / 14':'未取得'}${p.is_on_hold?' / 保留':''}</div></div><div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',rows=>rowsHtml(rows.slice(0,4),{title:r=>r.action,time:r=>r.occurred_at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}`;
+  const original=c.submission_source==='public_form'
+    ? '<div class="group" data-original-inquiry><h2 class="sectiontitle">お問い合わせ原本</h2>'+originalInquiryFields(c)+'</div>'
+    : '';
+  return `<div id="overview-next-action" class="brief ${a.needsReview===true?'warn':''}"><div><span class="kicker">次に必要な対応</span><strong>${tx(next)}</strong><small>${escape(a.label)}</small></div>${button('やり取りを確認','conversation','blue')}</div><div class="group"><h2 class="sectiontitle">案件の基本情報 <small>開催日・会場は上部に表示</small></h2>${canEditCaseBasics(c)?button('基本情報を編集','case-basics','quiet'):''}${detail.caseBasicsSaved?'<p class="notice" role="status">基本情報を保存しました。</p>':''}<div class="facts">${fact('本番時間',p.confirmed_event_time||c.event_time)}${fact('顧客',c.organization_name||c.customer_name||c.contact_name)}${c.organization_name?fact('お客様・担当者',c.customer_name||c.contact_name):''}${fact('案件種別',c.case_type)}${fact('担当',p.assigned_to||p.owner_name||c.assigned_to)}${fact('連絡先',c.email)}${fact('電話',c.phone)}</div>${c.submission_source==='public_form'?'':'<p class="case-request-summary">'+tx(c.request_summary||'依頼概要未提供')+'</p>'}<div class="workflow">${STEPS.map((s,i)=>`<span class="${step===i+1?'current':step>i+1?'done':''}">${i+1} ${escape(s)}</span>`).join('')}</div><div class="stage-info">工程 ${Number.isInteger(step)&&step>0&&step<=14?step+' / 14':'未取得'}${p.is_on_hold?' / 保留':''}</div></div>${original}<div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',rows=>rowsHtml(rows.slice(0,4),{title:r=>r.action,time:r=>r.occurred_at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}`;
 }
 function syncStatusHtml(){
   if(passiveMail)return '<strong data-mail-sync-state="readonly">メール閲覧モード：保存済み履歴とGmailの候補・原本を確認できます。</strong>';
@@ -346,16 +357,6 @@ function formReplyOption(inquiry) {
 }
 
 function formEntry(inquiry, entry) {
-  const form = inquiry.first_form_data || {};
-  const fields = [
-    ['受付番号', inquiry.inquiry_number],
-    ['イベント', form.event_name || inquiry.event_name],
-    ['開催希望', [form.event_date || inquiry.event_date, form.event_time || inquiry.event_time].filter(Boolean).join(' ')],
-    ['会場', form.venue_name || inquiry.venue],
-    ['依頼内容', addresses(form.requested_services || inquiry.requested_services)],
-    ['概要', form.event_overview || inquiry.request_summary],
-    ['質問・相談', form.questions]
-  ];
   const option=formReplyOption(inquiry);
   const first=option.first&&!detail.intakeComposer;
   const reason=option.reason||(detail.intakeComposer?'このカードで編集中です。':'');
@@ -365,9 +366,8 @@ function formEntry(inquiry, entry) {
     (reason?'<p class="hint" id="form-reply-reason">'+escape(reason)+'</p>':'<p class="hint" id="form-reply-editing" role="status" hidden></p>');
   return `<article class="mail-row no-attachments" data-timeline-kind="form"><div class="mail-text">
     <div class="mail-heading"><strong>お問い合わせ受付</strong><time>${escape(timelineDate(entry.at))}</time></div>
-    <p class="mail-address">申込者 ${escape(inquiry.contact_name || inquiry.customer_name || '未取得')} / ${escape(inquiry.email || '未取得')}<br>受付先 ARA-TECH</p>
-    <dl class="timeline-form">${fields.filter(([, value]) => value).map(([name, value]) =>
-      `<div><dt>${escape(name)}</dt><dd>${tx(value)}</dd></div>`).join('')}</dl>${reply}<div id="intake-composer-host"></div></div></article>`;
+    <p class="mail-address">受付番号 ${escape(inquiry.inquiry_number || '未取得')} / 受付先 ARA-TECH</p>
+    ${reply}<div id="intake-composer-host"></div>${originalInquiryFields(inquiry)}</div></article>`;
 }
 
 function openIntakeComposer() {

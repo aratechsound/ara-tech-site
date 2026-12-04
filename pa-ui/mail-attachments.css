@@ -15,6 +15,16 @@
 .timeline-form div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:8px;padding:3px 0}
 .timeline-form dt{color:#9bb6cb}
 .timeline-form dd{margin:0}
+.inquiry-original{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:16px;margin:12px 0}
+.inquiry-original-section{min-width:0;padding:12px;border:1px solid var(--border);border-radius:6px}
+.inquiry-original-long{grid-column:1/-1}
+.inquiry-original-section h3{font-size:15px;margin:0 0 8px}
+.inquiry-original-section dl{margin:0;font-size:14px;line-height:1.55}
+.inquiry-original-section dl div{display:grid;grid-template-columns:minmax(0,7em) minmax(0,1fr);gap:8px;padding:4px 0}
+.inquiry-original-section dt{color:#a7bdd0;overflow-wrap:anywhere}
+.inquiry-original-section dd,.case-request-summary{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.inquiry-original-long dl div{display:block;margin-bottom:9px}
+.inquiry-original-long dd,.case-request-summary{font-size:15px;line-height:1.65}
 .timeline-attempts{margin:0 10px 8px;color:#9bb6cb;overflow-wrap:anywhere}
 .timeline-attempts summary{cursor:pointer}
 .mail-attachments{padding:8px;min-width:0;border-left:1px solid var(--border);background:#0e1b28;display:flex;flex-direction:column;gap:6px}

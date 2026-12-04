@@ -25,10 +25,13 @@ const root = path.resolve(__dirname, '../..');
 const email = 'public-customer@example.invalid';
 const intakeReplyWidth = Number(process.argv.find(arg=>arg.startsWith('--paui098='))?.split('=')[1]||0);
 const intakeHistoryWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114='))?.split('=')[1]||0);
+const intakeFormWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-form='))?.split('=')[1]||0);
 const readonlyToken = 'fixture-admin-workspace-proof';
 const eventName = 'ブラウザ総合検証の合成イベント';
 const replyBody = 'お問い合わせありがとうございます。会場について確認します。';
 const incomingBody = 'ご返信ありがとうございます。見積書をお願いします。';
+const longInquiry = '第1段落。日本語の住所と依頼内容を説明します。\n\n'+
+  '非常に長い催事の準備とご相談。'.repeat(46)+'\n\n末尾を確認します。';
 const types = {
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.json': 'application/json'
@@ -47,7 +50,7 @@ async function fillIntake(page) {
   for (const [id, value] of Object.entries({
     'event-name': eventName, 'event-date': '2026-11-01',
     'venue-name': '隔離検証会場', 'venue-address': '隔離検証住所',
-    'event-overview': '公開フォームから登録する隔離試験です。',
+    'event-overview': intakeFormWidth ? longInquiry : '公開フォームから登録する隔離試験です。',
     'organizer-name': '検証担当者', 'organizer-email': email, 'organizer-phone': '0000000000'
   })) await page.locator('#' + id).fill(value);
   await page.locator('#time-undecided').check();
@@ -351,7 +354,7 @@ async function main() {
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
-    const context = await browser.newContext({ viewport: { width: intakeHistoryWidth || intakeReplyWidth || 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440, height: 900 } });
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({
@@ -394,6 +397,33 @@ async function main() {
     const [inquiry] = await rows('select id, email, case_type from pa_inquiries where inquiry_number=$1', [inquiryNumber]);
     assert.equal(inquiry.email, email);
     assert.equal(inquiry.case_type, 'PA_EVENT');
+    if(intakeFormWidth){
+      await db.query("update pa_inquiries set event_name='確認後に確定した催事名' where id=$1",[inquiry.id]);
+      const verifyForm=async host=>{
+        const original=host.locator('[data-intake-field="event_overview"]');
+        await original.waitFor();
+        assert.equal(await host.locator('[data-intake-field]').count(),35);
+        assert.equal(await host.locator('[data-intake-field="event_name"]').textContent(),eventName);
+        assert.equal(await host.locator('[data-intake-field="event_time"]').textContent(),'未定');
+        assert.equal(await original.textContent(),longInquiry);
+        const layout=await original.evaluate(node=>{
+          const style=getComputedStyle(node);
+          return {whiteSpace:style.whiteSpace,fontSize:parseFloat(style.fontSize),
+            hasHorizontalOverflow:node.scrollWidth>node.clientWidth+1};
+        });
+        assert.deepEqual(layout,{whiteSpace:'pre-wrap',fontSize:15,hasHorizontalOverflow:false});
+      };
+      await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=overview');
+      await verifyForm(page.locator('[data-original-inquiry]'));
+      assert(await page.getByText('確認後に確定した催事名',{exact:true}).count()>0);
+      await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=conversation');
+      await verifyForm(page.locator('[data-timeline-kind="form"]'));
+      assert.deepEqual(pageErrors,[]);
+      assert.deepEqual(serverErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INQUIRY_FORM',width:intakeFormWidth,fields:35,
+        originalAndCurrentSeparated:true,longTextAndLineBreaks:true,realSends:0}));
+      return;
+    }
     const readonlyFirst = await context.newPage();
     await readonlyFirst.goto(origin + '/pa-admin.html?case=' + inquiry.id + '&tab=conversation&mail-view=readonly');
     await readonlyFirst.locator('[data-mail-sync-state="readonly"]').waitFor();
