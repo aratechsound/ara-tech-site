@@ -13,6 +13,8 @@ const {
     normalizeReplyAttachments,
     replyAttachmentsHash,
     resultForMessageType,
+    requireOpenScheduleToken,
+    scheduleUrlInMessage,
     retryDelivery,
     safeErrorCode,
     sendScheduleResultAndFinalize,
@@ -41,7 +43,9 @@ const RATE_LIMIT_POLICY_BY_ACTION = Object.freeze({
     [CONFIRMED_INTAKE_SEND]: "PA_MAIL_SEND_CONTENT_HEARING",
     reconcile_content_hearing: "PA_GMAIL_MANUAL_LINK",
     send_schedule: "PA_MAIL_SEND_SCHEDULE",
+    send_confirmed_schedule_mail: "PA_MAIL_SEND_SCHEDULE",
     send_result: "PA_MAIL_SEND_RESULT",
+    send_confirmed_schedule_result: "PA_MAIL_SEND_RESULT",
     retry: "PA_MAIL_RETRY"
 });
 
@@ -94,6 +98,26 @@ const contentHearingConfirmation = (input, inquiry, actorId) => {
     return { fields, body, attachments };
 };
 
+const scheduleMailConfirmation = (input, inquiry, actorId) => {
+    const recipient=cleanHeader(String(inquiry.email||"").trim());
+    if (inquiry.id !== input.inquiry_id || inquiry.case_type !== "PA_EVENT"
+        || input.expected_recipient !== recipient || input.expected_revision !== inquiry.revision) {
+        throw Error("schedule_link_changed");
+    }
+    if (!["request","confirmed","unavailable"].includes(input.kind) || typeof input.operation_key !== "string"
+        || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(input.operation_key)) throw Error("invalid_operation");
+    const request=input.kind==="request";
+    const scheduleUrl=request?String(input.schedule_url||"").trim():null;
+    if(request&&!scheduleUrl)throw Error("invalid_schedule_url");
+    const subject=cleanHeader(input.subject,240),body=normalizeCustomerBody(cleanBody(input.body));
+    if(!subject.includes(inquiry.inquiry_number)||(request&&scheduleUrlInMessage(body)!==scheduleUrl)){
+        throw Error("invalid_schedule_message");
+    }
+    const replySourceAuthorityHash=createHash("sha256").update(JSON.stringify({revision:inquiry.revision,scheduleUrl})).digest("hex");
+    return {inquiryId:inquiry.id,actorId,threadId:null,replySourceMessageId:null,replySourceAuthorityHash,
+        mode:"schedule:"+input.kind,recipient,subject,body,attachmentsHash:replyAttachmentsHash([]),operationId:input.operation_key};
+};
+
 const bearerToken = (request) => {
     const authorization = String(request.headers?.authorization || "");
     const match = authorization.match(/^Bearer ([^\s]+)$/u);
@@ -130,6 +154,13 @@ const paMailHandler = async (request, response) => {
                 confirmation_token: replyPreviewToken({ ...fields, expiresAt }),
                 expires_at: new Date(expiresAt).toISOString()
             });
+        }
+        if (input.action === "preview_schedule_mail") {
+            const inquiry=await getInquiry(input.inquiry_id);
+            const fields=scheduleMailConfirmation(input,inquiry,user.id);
+            if(input.kind==="request")await requireOpenScheduleToken(inquiry.id,String(input.schedule_url).trim());
+            return sendJson(response,200,{ok:true,html:buildCustomerHtml(fields.body),recipient:fields.recipient,subject:fields.subject,
+                confirmation_token:replyPreviewToken({...fields,expiresAt:Date.now()+INTAKE_PREVIEW_TTL_MS})});
         }
         const rateLimitPolicy = RATE_LIMIT_POLICY_BY_ACTION[input.action];
         if (!rateLimitPolicy) throw new Error("invalid_action");
@@ -179,7 +210,11 @@ const paMailHandler = async (request, response) => {
                     readbackPending = true;
                 }
             }
-        } else if (input.action === "send_schedule") {
+        } else if (input.action === "send_schedule" || input.action === "send_confirmed_schedule_mail") {
+            if(input.action==="send_confirmed_schedule_mail"){
+                if(input.kind!=="request")throw Error("invalid_schedule_message");
+                verifyPreviewToken(input.confirmation_token,scheduleMailConfirmation(input,inquiry,user.id));
+            }
             delivery = await createScheduleDelivery({
                 inquiry,
                 subject: input.subject,
@@ -188,7 +223,11 @@ const paMailHandler = async (request, response) => {
                 operationKey: input.operation_key,
                 actorUserId: user.id
             });
-        } else if (input.action === "send_result") {
+        } else if (input.action === "send_result" || input.action === "send_confirmed_schedule_result") {
+            if(input.action==="send_confirmed_schedule_result"){
+                if(input.kind!==input.result||input.kind==="request")throw Error("invalid_schedule_result");
+                verifyPreviewToken(input.confirmation_token,scheduleMailConfirmation(input,inquiry,user.id));
+            }
             const outcome = await sendScheduleResultAndFinalize({
                 inquiry,
                 result: input.result,
@@ -251,7 +290,7 @@ const paMailHandler = async (request, response) => {
         if (code === "not_authorized") return sendJson(response, 401, { ok: false, code });
         if (code === "send_already_attempted") return sendJson(response, 409, { ok: false, code });
         if (code === "content_hearing_prepare_failed") return sendJson(response, 503, { ok: false, code });
-        if (code === "schedule_token_not_available") return sendJson(response, 409, { ok: false, code });
+        if (code === "schedule_token_not_available" || code === "schedule_link_changed") return sendJson(response, 409, { ok: false, code });
         if ([
             "invalid_input",
             "invalid_action",

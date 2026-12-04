@@ -108,7 +108,8 @@ const formDialog = (title, fields, confirmLabel = "確認して実行", context,
     const onReset = () => { if (mustReveal) submit.disabled = true; };
     const onReveal = event => { if (event.detail.scope === dialog) submit.disabled = false; };
     if (mustReveal) {
-        const reveal = element("button", "button button--secondary button--small", review ? "本文・金額を表示" : "金額を表示・入力");
+        const reveal = element("button", "button button--secondary button--small",
+            review?.dataset.mailOnly==="true"?"本文を表示":review?"本文・金額を表示":"金額を表示・入力");
         reveal.type = "button";
         reveal.dataset.moneyToggle = "true";
         reveal.setAttribute("aria-pressed", "false");
@@ -174,6 +175,46 @@ async function reviewDocumentMail(context, name, payload, amount, extra = []) {
     } finally {
         context.privacy.releaseFrame(frame);
     }
+}
+
+export async function openDeskScheduleMail(context,{kind,url}){
+    const inquiry=context.case;
+    const request=kind==="request";
+    const name=request?"日程調整のご案内":kind==="confirmed"?"日程確保のご連絡":"日程を確保できない場合のご連絡";
+    const reference=`受付番号：${inquiry.inquiry_number}`;
+    const linkSlot="{{SCHEDULE_URL}}";
+    const body=request?`日程調整について、下記のフォームで条件をご確認のうえ、ご回答ください。\n\n${reference}\n\n${url||linkSlot}\n\n回答の時点では日程確保や契約は成立しません。`:
+        kind==="confirmed"?`日程を確保しました。\n\n${reference}\n\n見積・契約内容をご確認いただき、正式予約については別途ご案内します。`:
+            `ご相談いただいた日程を確保できませんでした。\n\n${reference}\n\nお問い合わせいただきありがとうございました。`;
+    const fields=[
+        {name:"subject",label:"件名",required:true,maxLength:240,value:`【ARA-TECH】${name}／${inquiry.inquiry_number}`},
+        {name:"body",label:"本文",type:"textarea",required:true,maxLength:20000,value:body}
+    ];
+    if(request&&!url)fields.push({name:"url",label:"発行した専用リンク",type:"url",required:true,
+        hint:"この案件の有効なリンクを貼り付けてください。本文のリンク欄に入ります。"});
+    const draft=await formDialog(name,fields,"送信内容を確認",context);
+    if(!draft)return null;
+    const scheduleUrl=url||draft.url?.trim();
+    const input={inquiry_id:inquiry.id,expected_recipient:inquiry.email,expected_revision:inquiry.revision,
+        operation_key:crypto.randomUUID(),kind,subject:draft.subject,
+        body:request?draft.body.replace(linkSlot,scheduleUrl):draft.body,
+        ...(request?{schedule_url:scheduleUrl}:{result:kind})};
+    const preview=await context.request({...input,action:"preview_schedule_mail"});
+    if(preview.recipient!==inquiry.email||!preview.confirmation_token||!preview.html)throw Error("invalid_confirmation");
+    const review=element("section","pa-commercial-mail-review");
+    review.dataset.mailOnly="true";
+    appendLine(review,"宛先",preview.recipient);
+    appendLine(review,"件名",context.privacy.text(preview.subject));
+    const frame=element("iframe","");
+    frame.setAttribute("sandbox","");
+    context.privacy.frame(frame,"srcdoc",preview.html);
+    review.append(frame);
+    try{
+        if(!await formDialog(name+"の送信前プレビュー",[],"確認した内容で送信する",context,review))return null;
+    }finally{context.privacy.releaseFrame(frame);}
+    context.onDispatch();
+    return context.request({...input,confirmation_token:preview.confirmation_token,
+        action:request?"send_confirmed_schedule_mail":"send_confirmed_schedule_result"});
 }
 
 async function openPdfMail(context, { state, current, accepted, invoice = false, registerOnly = false }) {

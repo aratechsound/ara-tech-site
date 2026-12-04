@@ -6,6 +6,7 @@ import {createMailBodyView} from './mail-body-view.mjs';
 import {createMailHtmlView} from './mail-html-view.mjs';
 import {createCaseBasicsEditor} from './case-basics.mjs';
 import {createCaseCalendar} from './case-calendar.mjs';
+import {createScheduleLinkEditor} from './schedule-link-editor.mjs';
 import {createManualIntake} from './manual-intake.mjs';
 import {createCaseNameView} from './case-name-view.mjs';
 import {createMailAttachmentCarousel} from './mail-carousel.mjs';
@@ -97,6 +98,7 @@ async function downloadMailOriginal(id,row,valid){
 const bodyView=createMailBodyView({request:requestMailBody,downloadOriginal:downloadMailOriginal,isAuthenticated:()=>!!session});
 const htmlView=createMailHtmlView();
 const caseBasicsEditor=createCaseBasicsEditor();
+const scheduleLinkEditor=createScheduleLinkEditor();
 const manualIntake=createManualIntake();
 const caseCalendar=createCaseCalendar({displayText:privateText,onSelect:async id=>{
   const epoch=selectionEpoch+1;
@@ -106,7 +108,7 @@ const caseCalendar=createCaseCalendar({displayText:privateText,onSelect:async id
 const caseNames=createCaseNameView();
 let mailGalleries=[];
 function disposePreviews(){replyComposer?.detach();bodyView.detach();gallery?.dispose();gallery=null;for(const g of mailGalleries)g.dispose();mailGalleries=[];}
-function clearDetail(){bodyView.clear();detail.commercialPanel?.controller.abort();detail.intakeComposer?.disposePreview();replyState?.setCase(null);htmlView.close();caseBasicsEditor.close();caseCalendar.close();closeInfo();disposePreviews();detail={};central.replaceChildren();$('inspector').replaceChildren();}
+function clearDetail(){bodyView.clear();detail.commercialPanel?.controller.abort();detail.scheduleMailController?.abort();detail.intakeComposer?.disposePreview();replyState?.setCase(null);htmlView.close();caseBasicsEditor.close();scheduleLinkEditor.close();caseCalendar.close();closeInfo();disposePreviews();detail={};central.replaceChildren();$('inspector').replaceChildren();}
 function renderCounts(){
   const counts=reviewCounts(cases);
   $('global-unread').textContent=cases.length&&cases.some(c=>c.attentionLoaded)?String(counts.needsReview):'—';
@@ -826,14 +828,97 @@ const scheduleNoticeLabels = {
   schedule_result_confirmed:'日程確定の通知',
   schedule_result_unavailable:'日程確保不可の通知'
 };
+function canManageScheduleLink(c){
+  return !passiveMail&&c?.case_type==='PA_EVENT'&&session?.user?.id&&Number.isSafeInteger(c.revision)
+    &&detail.tokens?.state==='ready'&&!isClosedCase(c)&&!c.progress?.is_on_hold
+    &&!['on_hold','schedule_confirmed'].includes(c.status)&&c.schedule_state!=='completed'
+    &&!c.progress?.formal_contract_id&&!c.commercialSummary?.accepted_contract_id;
+}
+function openScheduleLink(action){
+  const inquiry=current(),ownerId=session?.user?.id,epoch=selectionEpoch;
+  if(tab!=='schedule'||!canManageScheduleLink(inquiry))return;
+  const latest=getRows('tokens')[0];
+  if(action==='revoke'&&(!latest||latest.revoked_at||latest.answered_at))return;
+  const isCurrent=()=>epoch===selectionEpoch&&selected===inquiry.id&&tab==='schedule'&&session?.user?.id===ownerId;
+  scheduleLinkEditor.open({inquiry,latest,action,isCurrent,save:async(input,token)=>{
+    const {updateScheduleLink}=await import('./integration.mjs');
+    const result=await updateScheduleLink({ownerId,stillCurrent:isCurrent,input});
+    if(!isCurrent())return;
+    const [snapshot,tokens]=await Promise.all([api('/data/cases'),api('/data/case/'+inquiry.id+'/tokens')]);
+    if(!isCurrent())return;
+    const row=snapshot.cases.find(item=>item.id===inquiry.id),stored=tokens[0];
+    if(result.case_id!==inquiry.id||row?.revision!==result.case_revision||row.status!==result.case_status
+      ||stored?.id!==result.token_id||Boolean(stored.revoked_at)!==(action==='revoke')
+      ||(action==='issue'&&Date.parse(stored.expires_at)!==Date.parse(result.expires_at))){
+      throw Error('schedule_readback_required');
+    }
+    const progress=snapshot.progress.find(item=>item.inquiry_id===inquiry.id)||null;
+    cases=cases.map(item=>item.id===inquiry.id?{...item,...row,progress}:item);
+    detail.tokens={state:'ready',value:tokens};
+    detail.scheduleLink=token?{tokenId:stored.id,url:'https://ara-tech.cc/pa-schedule-confirm.html?token='+encodeURIComponent(token)}:null;
+    detail.scheduleNotice=action==='issue'?'日程調整リンクを発行しました。':'日程調整リンクを失効しました。';
+    updateFilters();renderList();render();
+    void loadSurface('audit','/data/case/'+inquiry.id+'/audit',epoch);
+  }});
+}
+function canSendSchedule(c,kind){
+  if(!canManageScheduleLink(c)||detail.scheduleMailUnverified)return false;
+  if(kind==='request'){
+    const token=getRows('tokens')[0];
+    return token?.id&&!token.revoked_at&&!token.answered_at&&Date.parse(token.expires_at)>Date.now();
+  }
+  return c.status==='schedule_adjusting'&&getRows('responses')?.[0]?.decision==='agree';
+}
+async function openScheduleMail(kind){
+  const inquiry=current(),epoch=selectionEpoch,owner=session?.user?.id;
+  if(tab!=='schedule'||!canSendSchedule(inquiry,kind)||detail.scheduleMailController)return;
+  const caseDetail=detail,controller=new AbortController();
+  caseDetail.scheduleMailController=controller;
+  const sameCase=()=>epoch===selectionEpoch&&selected===inquiry.id&&session?.user?.id===owner;
+  const isCurrent=()=>sameCase()&&tab==='schedule'&&!controller.signal.aborted;
+  let dispatchStarted=false;
+  try{
+    const {openDeskScheduleMail}=await import('/js/pa-commercial-admin.js?v=paui114-schedule-mail');
+    if(!isCurrent())return;
+    const result=await openDeskScheduleMail({
+      case:inquiry,signal:controller.signal,privacy:{money:privateMoney,text:privateText,frame:privateFrame,releaseFrame:releasePrivateFrame,
+        setAmount:setPrivateAmount,readAmount:readPrivateAmount,releaseAmount:releasePrivateAmount},
+      request:input=>authenticatedMailRequest(input,isCurrent,{endpoint:'/api/pa-mail',timeout:65000}),
+      onDispatch:()=>{dispatchStarted=true;caseDetail.scheduleMailUnverified=true;}
+    },{kind,url:caseDetail.scheduleLink?.url});
+    if(!result||!sameCase())return;
+    const [snapshot,deliveries]=await Promise.all([api('/data/cases'),api('/data/case/'+inquiry.id+'/deliveries')]);
+    if(!sameCase())return;
+    const row=snapshot.cases.find(item=>item.id===inquiry.id);
+    const sent=deliveries.find(item=>item.id===result.delivery?.id&&item.inquiry_id===inquiry.id&&item.status==='sent'&&item.gmail_message_id);
+    if(!row||!sent||(kind!=='request'&&row.status!==result.case_state?.result_status))throw Error('schedule_readback_required');
+    const progress=snapshot.progress.find(item=>item.inquiry_id===inquiry.id)||null;
+    cases=cases.map(item=>item.id===inquiry.id?{...item,...row,progress}:item);
+    detail.deliveries={state:'ready',value:deliveries};
+    detail.scheduleMailUnverified=false;
+    detail.scheduleNotice='Gmailへの送達記録を確認しました。';
+    updateFilters();renderList();render();
+    void loadSurface('audit','/data/case/'+inquiry.id+'/audit',epoch);
+  }catch(error){
+    if(!sameCase())return;
+    if(!dispatchStarted||error.beforeDispatch)detail.scheduleMailUnverified=false;
+    detail.scheduleNotice=detail.scheduleMailUnverified?'送信結果を確定できません。再送する前に配送記録とGmailを確認してください。':
+      '送信内容を確認できませんでした。案件と日程の状態を再取得してください。';
+    if(tab==='schedule')render();
+  }finally{
+    if(caseDetail.scheduleMailController===controller)delete caseDetail.scheduleMailController;
+  }
+}
 function schedule(c){
   const p=c.progress||{};
   const tokens=readBlock('tokens','日程URL状態',rows=>{
     const latest=rows[0];
     if(!latest)return '<div class="empty-state">取得成功 / 保存済み日程URL記録なし</div>';
+    const currentLink=detail.scheduleLink?.tokenId===latest.id&&!latest.revoked_at&&!latest.answered_at
+      &&Date.parse(latest.expires_at)>Date.now()?detail.scheduleLink.url:'';
     return pair('URL状態',scheduleState(latest))+pair('発行',timelineDate(latest.issued_at))+
       pair('期限',timelineDate(latest.expires_at))+pair('回答',timelineDate(latest.answered_at))+
-      '<p class="hint">発行済みURLの確認・発行・失効は既存の業務操作から行えます。</p>';
+      (currentLink?`<label class="field">発行した専用リンク <input readonly value="${escape(currentLink)}" autocomplete="off"></label>`:'');
   });
   const answers=readBlock('responses','日程回答',rows=>rowsHtml(rows,{
     title:scheduleResponseLabel,
@@ -852,13 +937,21 @@ function schedule(c){
     },
     time:deliveryDate,formatTime:timelineDate
   }));
+  const latest=getRows('tokens')?.[0];
+  const linkActions=canManageScheduleLink(c)
+    ? button(latest&&!latest.revoked_at&&!latest.answered_at?'日程調整リンクを再発行':'日程調整リンクを発行','schedule-issue','quiet')+
+      (latest&&!latest.revoked_at&&!latest.answered_at?button('日程調整リンクを失効','schedule-revoke','quiet'):''):'';
+  const mailActions=(canSendSchedule(c,'request')?button('日程案内を送る','schedule-send-request','blue'):'')+
+    (canSendSchedule(c,'confirmed')?button('日程確保を知らせる','schedule-send-confirmed','blue')+
+      button('日程確保不可を知らせる','schedule-send-unavailable','quiet'):'');
   return `<div class="toolbar">${button('‹ 概要に戻る','overview','quiet')}${flag('amber','日程調整')}</div>
     <div class="schedule-hero"><strong>${escape(statusText(c))}</strong></div>
     <div class="facts">${fact('確保日',p.confirmed_event_date)}${fact('確保時間',p.confirmed_event_time)}${fact('予約確定',p.booking_confirmed_on)}</div>
     <div class="group"><h2 class="sectiontitle">URL・期限・失効状態</h2>${tokens}</div>
     <div class="group"><h2 class="sectiontitle">顧客回答</h2>${answers}</div>
     <div class="group"><h2 class="sectiontitle">日程案内・確定通知</h2>${notices}</div>
-    <div class="inlinebtns" style="margin-top:12px">${button('リンク発行・失効','schedule-link','quiet',true)}${button('案内・確定送信','schedule-send','quiet',true)}</div>`;
+    ${detail.scheduleNotice?`<p class="notice" role="status">${escape(detail.scheduleNotice)}</p>`:''}
+    <div class="inlinebtns" style="margin-top:12px">${linkActions}${mailActions}</div>`;
 }
 function protectAudit(value,key=''){
   if(/amount|price|total|balance|subtotal|fee|cost|金額|請求額|見積額/i.test(key)&&value!==null&&value!==undefined)return typeof value==='number'||/^\d+(?:\.\d+)?$/.test(String(value))?privateMoney(Number(value)):privateText(value);
@@ -1141,7 +1234,7 @@ function setTab(name){
   if(!CASE_TABS.has(name)||!current())return;
   const changed=tab!==name;
   if(changed&&tab==='conversation'){detail.intakeComposer?.cancelPreview();replyState.returnToEdit();}
-  if(changed){htmlView.close();caseBasicsEditor.close();}
+  if(changed){htmlView.close();caseBasicsEditor.close();scheduleLinkEditor.close();detail.scheduleMailController?.abort();}
   if(changed&&detail.commercialPanel){detail.commercialPanel.controller.abort();delete detail.commercialPanel;}
   const loadCommercial=changed&&current().case_type==='PA_EVENT'&&['estimate','invoice'].includes(name);
   if(loadCommercial&&detail.deskCommercial?.state!=='loading')delete detail.deskCommercial;
@@ -1261,6 +1354,10 @@ $('login-form').addEventListener('submit',async e=>{
 });
 document.addEventListener('click',e=>{
   if(e.target.closest('[data-action="case-basics"]')){openCaseBasics();return;}
+  if(e.target.closest('[data-action="schedule-issue"]')){openScheduleLink('issue');return;}
+  if(e.target.closest('[data-action="schedule-revoke"]')){openScheduleLink('revoke');return;}
+  const scheduleSend=e.target.closest('[data-action^="schedule-send-"]');
+  if(scheduleSend){void openScheduleMail(scheduleSend.dataset.action.slice('schedule-send-'.length));return;}
   if(e.target.closest('[data-intake-recheck]')){void refreshIntakeDelivery(selected);return;}
   const intakeRepair=e.target.closest('[data-intake-repair]:not(:disabled)');
   if(intakeRepair){void repairIntakeHistory(intakeRepair.dataset.intakeRepair);return;}

@@ -10,6 +10,7 @@ const { caseTransport, installCommercialMigrations } = require('../validate-ara-
 const publicIntake = require('../../api/pa-inquiry.js');
 const paMail = require('../../api/pa-mail.js');
 const paGmail = require('../../api/pa-gmail.js');
+const scheduleResponse = require('../../api/pa-schedule-response.js');
 const { normalizeMessage } = require('../../api/_pa-gmail.cjs');
 const { decodedParameter } = require('../../api/_pa-filename.cjs');
 const { createReadHandler } = require('../../api/_pa-workspace-read.cjs');
@@ -562,6 +563,7 @@ async function main() {
     ['/api/pa-inquiry', publicIntake], ['/api/pa-mail', paMail],
     ['/api/pa-gmail', paGmail], ['/api/pa-contract', contract]
   ]);
+  handlers.set('/api/pa-schedule-response',scheduleResponse);
   // Model the Desk's GET projections from the same isolated database.
   // Public registration, preview, dispatch and linked sync use the actual HTTP handlers.
   async function readProjection(route) {
@@ -609,12 +611,29 @@ async function main() {
     if (surface === 'case' && detail === 'payments') {
       return rows('select * from pa_payment_records where inquiry_id=$1', [id]);
     }
+    if (surface === 'case' && detail === 'tokens') {
+      return rows('select id,issued_at,expires_at,revoked_at,answered_at from pa_schedule_tokens where inquiry_id=$1 order by issued_at desc,id desc',[id]);
+    }
+    if (surface === 'case' && detail === 'responses') {
+      return rows('select * from pa_schedule_responses where inquiry_id=$1 order by submitted_at desc',[id]);
+    }
     if (surface === 'mail-candidates') return { candidates: [], matching_case_count: 1 };
     return [];
   }
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     try {
+      if(url.pathname==='/fixture-schedule-admin'&&process.argv.includes('--paui114-scheduling')){
+        const chunks=[];
+        for await(const chunk of request)chunks.push(chunk);
+        const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        try{
+          const [entry]=await rows('select public.paui114_manage_schedule_link($1,$2,$3,$4,$5,$6,$7) as result',
+            [data.p_case,data.p_expected_revision,data.p_expected_token,data.p_action,
+              data.p_public_fields?JSON.stringify(data.p_public_fields):null,data.p_token,data.p_expires_at]);
+          return jsonAdapter(response).json({ok:true,result:entry.result});
+        }catch(error){return jsonAdapter(response).status(400).json({ok:false,code:error.message});}
+      }
       const handler = url.pathname === '/api/pa-mail' && url.searchParams.get('surface') === 'commercial'
         ? commercial : handlers.get(url.pathname);
       if (handler) {
@@ -694,6 +713,12 @@ async function main() {
           if(p.startsWith('/data/desk-commercial-case/'))return '/api/pa-mail?surface=commercial&view=case&case_id='+p.split('/').at(-1);
           return '/api/pa-workspace-read?path='+encodeURIComponent(p);
         }
+        export async function updateScheduleLink({ownerId,stillCurrent,input}){
+          if(ownerId!==session.user.id||!stillCurrent())throw Error('login_required');
+          const data=await (await fetch('/fixture-schedule-admin',{method:'POST',body:JSON.stringify(input)})).json();
+          if(!data.ok)throw Error(data.code);
+          return data.result;
+        }
         export const legacyUrl=id=>'/pa-admin-legacy.html?case='+encodeURIComponent(id);
       `
     }));
@@ -727,6 +752,118 @@ async function main() {
     const [inquiry] = await rows('select id, email, case_type from pa_inquiries where inquiry_number=$1', [inquiryNumber]);
     assert.equal(inquiry.email, email);
     assert.equal(inquiry.case_type, 'PA_EVENT');
+    if(process.argv.includes('--paui114-scheduling')){
+      await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=schedule');
+      const issue=page.getByRole('button',{name:'日程調整リンクを発行',exact:true});
+      await issue.click();
+      const editor=page.getByRole('dialog',{name:'日程調整リンクを発行',exact:true});
+      await editor.getByLabel('公開するイベント名').fill('隔離試験の公開催事');
+      await editor.getByLabel('開催希望日').fill('2027-01-15');
+      await editor.getByLabel('公開する会場').fill('隔離試験会場');
+      await editor.getByLabel('お客様に確認する条件').fill('隔離試験の公開条件');
+      const posting=page.waitForResponse(response=>response.url()===origin+'/fixture-schedule-admin');
+      await editor.getByRole('button',{name:'リンクを発行する'}).click();
+      const issued=await posting;
+      assert.equal(issued.status(),200);
+      const command=issued.request().postDataJSON();
+      const urlInput=page.getByLabel('発行した専用リンク');
+      const link=new URL(await urlInput.inputValue());
+      const rawToken=link.searchParams.get('token');
+      assert(rawToken&&rawToken===command.p_token);
+      const [publicCase]=await rows('select * from public.get_pa_schedule_case($1)',[rawToken]);
+      assert.equal(publicCase.access_state,'valid');
+      assert.equal(publicCase.event_name,'隔離試験の公開催事');
+      assert.equal(publicCase.conditions,'隔離試験の公開条件');
+      const replay=await page.request.post(origin+'/fixture-schedule-admin',{data:{...command,p_token:'Y'.repeat(43)}});
+      assert.equal((await replay.json()).code,'schedule_link_changed');
+      await page.getByRole('button',{name:'日程調整リンクを再発行',exact:true}).click();
+      const reissued=page.waitForResponse(response=>response.url()===origin+'/fixture-schedule-admin');
+      await editor.getByRole('button',{name:'リンクを発行する'}).click();
+      const second=await reissued;
+      assert.equal(second.status(),200,second.status()===200?'':await second.text());
+      await editor.waitFor({state:'hidden'});
+      const replacement=new URL(await urlInput.inputValue()).searchParams.get('token');
+      assert(replacement&&replacement!==rawToken);
+      assert.equal((await rows('select access_state from public.get_pa_schedule_case($1)',[rawToken]))[0].access_state,'invalid');
+      assert.equal((await rows('select access_state from public.get_pa_schedule_case($1)',[replacement]))[0].access_state,'valid');
+      await page.getByRole('button',{name:'日程案内を送る',exact:true}).click();
+      const mailDraft=page.getByRole('dialog',{name:'日程調整のご案内',exact:true});
+      const previewing=page.waitForResponse(response=>response.url()===origin+'/api/pa-mail'&&
+        response.request().postDataJSON()?.action==='preview_schedule_mail');
+      await mailDraft.getByRole('button',{name:'送信内容を確認'}).click();
+      const previewResponse=await previewing;
+      assert.equal(previewResponse.status(),200);
+      const signed=await previewResponse.json();
+      const sendInput={...previewResponse.request().postDataJSON(),action:'send_confirmed_schedule_mail',
+        confirmation_token:signed.confirmation_token};
+      const directSend=(data)=>page.request.post(origin+'/api/pa-mail',{data,headers:{origin,authorization:'Bearer fixture-admin'}});
+      assert.equal((await (await directSend({...sendInput,subject:sendInput.subject+' 変更'})).json()).code,'invalid_confirmation');
+      assert.equal((await (await directSend({...sendInput,confirmation_token:undefined})).json()).code,'invalid_confirmation');
+      assert.equal(transport.sent.length,2);
+      const mailPreview=page.getByRole('dialog',{name:'日程調整のご案内の送信前プレビュー',exact:true});
+      const sendButton=mailPreview.getByRole('button',{name:'確認した内容で送信する'});
+      assert.equal(await sendButton.isDisabled(),true);
+      await mailPreview.getByRole('button',{name:'本文を表示',exact:true}).click();
+      assert.equal(await mailPreview.locator('iframe').getAttribute('sandbox'),'');
+      await sendButton.click();
+      await page.getByText('Gmailへの送達記録を確認しました。',{exact:true}).waitFor();
+      const repeat=await directSend(sendInput);
+      assert.equal(repeat.status(),200);
+      assert.equal(transport.sent.length,3);
+      await page.reload();
+      await page.getByText('有効（保存済み状態）',{exact:true}).waitFor();
+      assert.equal(await urlInput.count(),0);
+      await page.getByRole('button',{name:'日程調整リンクを失効',exact:true}).click();
+      const revoke=page.getByRole('dialog',{name:'日程調整リンクを失効',exact:true});
+      await revoke.getByRole('button',{name:'リンクを失効する'}).click();
+      await page.getByText('日程調整リンクを失効しました。',{exact:true}).waitFor();
+      const [closedLink]=await rows('select * from public.get_pa_schedule_case($1)',[replacement]);
+      assert.equal(closedLink.access_state,'invalid');
+      assert.equal((await rows('select count(*)::int as count from pa_schedule_tokens where inquiry_id=$1',[inquiry.id]))[0].count,2);
+      assert.equal(transport.sent.length,3);
+      await issue.click();
+      await editor.getByRole('button',{name:'リンクを発行する'}).click();
+      await editor.waitFor({state:'hidden'});
+      const answeredToken=new URL(await urlInput.inputValue()).searchParams.get('token');
+      const response=await page.request.post(origin+'/api/pa-schedule-response',{headers:{origin},data:{
+        token:answeredToken,submission_key:randomUUID(),response:{
+          respondent_name:'隔離試験の申込者',email,phone:'00000000000',relationship:'organizer',authority:'yes',decision:'agree',
+          confirmation_name:'隔離試験の申込者',terms_version:'ARA-20260723-002',
+          agreements:['not-secured','adjustment-starts','completion-notice','schedule-fee','cancellation-fee','no-fee-if-unsecured','authorized']
+        }
+      }});
+      assert.equal(response.status(),200,await response.text());
+      assert.equal((await response.json()).result,'accepted');
+      await page.reload();
+      const unavailable=process.argv.includes('--paui114-scheduling-unavailable');
+      const outcome=unavailable?'schedule_unavailable':'schedule_confirmed';
+      const notice=unavailable?'日程を確保できない場合のご連絡':'日程確保のご連絡';
+      await page.getByRole('button',{name:unavailable?'日程確保不可を知らせる':'日程確保を知らせる',exact:true}).click();
+      const resultDraft=page.getByRole('dialog',{name:notice,exact:true});
+      await resultDraft.getByRole('button',{name:'送信内容を確認',exact:true}).click();
+      const resultPreview=page.getByRole('dialog',{name:notice+'の送信前プレビュー',exact:true});
+      await resultPreview.getByRole('button',{name:'本文を表示',exact:true}).click();
+      const confirming=page.waitForResponse(event=>event.url()===origin+'/api/pa-mail'&&
+        event.request().postDataJSON()?.action==='send_confirmed_schedule_result');
+      await resultPreview.getByRole('button',{name:'確認した内容で送信する',exact:true}).click();
+      const confirmationResponse=await confirming;
+      const confirmationResult=await confirmationResponse.json();
+      assert.equal(confirmationResponse.status(),200,confirmationResult.code);
+      assert.equal(confirmationResult.case_state?.result_status,outcome,confirmationResult.code);
+      await page.getByText('Gmailへの送達記録を確認しました。',{exact:true}).waitFor();
+      const [confirmed]=await rows('select status,schedule_result_delivery_id from pa_inquiries where id=$1',[inquiry.id]);
+      assert.equal(confirmed.status,outcome);
+      const [resultDelivery]=await rows('select message_type,status from pa_email_deliveries where id=$1',[confirmed.schedule_result_delivery_id]);
+      assert.deepEqual(resultDelivery,{message_type:unavailable?'schedule_result_unavailable':'schedule_result_confirmed',status:'sent'});
+      assert.equal(transport.sent.length,6);
+      assert.deepEqual(serverErrors,[]);
+      assert.deepEqual(pageErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_SCHEDULE_LINK',issued:true,verifiedPublicFields:true,
+        staleIssueRejected:true,reissued:true,revoked:true,secretNotRestoredOnReload:true,
+        signedSchedulePreview:true,confirmedScheduleMail:true,idempotentMail:true,deskResult:outcome,
+        realSends:0,productionWrites:0}));
+      return;
+    }
     if(intakeFormWidth){
       await db.query("update pa_inquiries set event_name='確認後に確定した催事名' where id=$1",[inquiry.id]);
       const verifyForm=async host=>{

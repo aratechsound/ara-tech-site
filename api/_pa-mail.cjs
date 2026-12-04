@@ -1446,6 +1446,8 @@ module.exports = {
     replyAttachmentsHash,
     requestedServicesText,
     resultForMessageType,
+    requireOpenScheduleToken,
+    scheduleUrlInMessage,
     retryDelivery,
     safeErrorCode,
     safeOriginalFilename,

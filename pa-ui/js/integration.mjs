@@ -15,6 +15,13 @@ export async function requestManualIntake(input){
   if(session?.user?.id!==input.ownerId)throw Error('login_required');
   return manualIntakeRequest(client,input);
 }
+export async function updateScheduleLink({ownerId,stillCurrent,input}){
+  const session=await workspaceAuth.restore();
+  if(session?.user?.id!==ownerId||!stillCurrent())throw Error('login_required');
+  const {data,error}=await client.rpc('paui114_manage_schedule_link',input);
+  if(error)throw Error(error.message||'schedule_readback_required');
+  return data;
+}
 export function readUrl(path){
   if(path==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
   const caseId=/^\/data\/desk-commercial-case\/([a-f0-9-]{36})$/iu.exec(path)?.[1];
