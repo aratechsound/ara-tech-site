@@ -68,6 +68,7 @@ async function main(){
     page.on('pageerror',error=>errors.push(error.message));
     await page.goto(origin+'/pa-admin.html?case='+first+'&mail-view=readonly');
     await page.getByRole('heading',{name:'開催希望の架空案件',exact:true}).waitFor();
+    await page.locator('#mobile-case-list').click();
     await page.getByRole('button',{name:'案件カレンダー',exact:true}).click();
     const dialog=page.getByRole('dialog',{name:'案件カレンダー',exact:true});
     await dialog.getByText('2026年 12月',{exact:true}).waitFor();

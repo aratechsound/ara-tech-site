@@ -124,7 +124,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     await click('請求・入金の操作');
     await page.getByText('正式受注の成立後に請求・入金を操作できます。',{exact:true}).waitFor();
   }
-  await tab('見積・受注', '正式受注の操作');
+  await tab('見積', '見積・正式受注の操作');
   if(legacyBridge){
     await page.locator('[data-legacy-order]').getByText('2026-11-03',{exact:true}).waitFor();
     await page.locator('[data-legacy-order]').getByText('2026-11-05',{exact:true}).waitFor();
@@ -279,7 +279,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     assert.equal(legacyEvidence.length,1);
     assert.equal(legacyEvidence[0].details.previous_estimate_approved_on,'2026-11-03');
     assert.equal(legacyEvidence[0].details.accepted_contract_id,accepted.summary.accepted_contract_id);
-    await click('見積・受注');
+    await click('正式受注');
     await page.locator('[data-legacy-order]').getByText('2026-11-05',{exact:true}).waitFor();
   }
   if(process.argv.includes('--paui114-change')){
@@ -298,7 +298,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     await runSettlement(110000);
     const unpreviewed=await transact({action:'create_confirmed_change_proposal',case_id:caseId});
     assert.equal((await unpreviewed.json()).code,'invalid_confirmation');
-    await tab('見積・受注','正式受注の操作');
+    await tab('正式受注','正式受注の操作');
     await click('受注後の変更提案');
     const proposal=page.getByRole('dialog',{name:'受注後の変更提案'});
     await click('金額を表示・入力',proposal);
