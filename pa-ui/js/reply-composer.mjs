@@ -1,6 +1,11 @@
 import {escape} from './model.mjs';
 import {encodeAttachments} from './reply-state.mjs';
 const errors={intake_follow_up_not_linkable:'保存済みの初回返信とGmailの一致を確認できません。',login_required:'認証を確認できません。再ログイン後にプレビューしてください。',preview_expired:'プレビューの有効期限が切れました。もう一度プレビューしてください。',body_required:'本文を入力してください（20,000文字以内）。',attachment_limit:'添付は10件・合計3 MB以内の空でないファイルを選択してください。',invalid_reply_binding:'返信元・宛先の一致を確認できません。返信元を選び直してください。',send_already_attempted:'この内容の送信は試行済みです。再送せず送信履歴を確認してください。',send_lock_unavailable:'二重送信防止の記録を利用できません。送信は停止しています。',invalid_reply_cc:'CCは選択したメールの参加者だけを指定できます。',send_outcome_unknown:'送信結果UNKNOWN。再送せず、送信記録とGmail履歴を確認してください。'};
+Object.assign(errors,{
+  reply_case_closed:'この案件は終了しています。最新の案件状態を確認してください。',
+  invalid_confirmation:'送信前の確認が無効になりました。もう一度プレビューしてください。',
+  rate_limited:'送信を受け付けられませんでした。少し待ってからプレビューしてください。'
+});
 export function createReplyComposer({state,readHistory}){
   let detach=()=>{};
   function mount(host){

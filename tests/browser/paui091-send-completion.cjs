@@ -55,6 +55,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    if(p.action==='sync'){assert.equal(p.linked_only,true);const result=await syncCase({...args,linkedOnly:true},transport);if(holdSync)await new Promise(r=>{releaseSync=r;});return json({ok:true,result});}
    if(p.action==='reply_context')return json({ok:true,context:await replyContext(args,transport)});
    if(p.action==='reply_preview')return json({ok:true,preview:await replyPreview({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode},transport)});
+   if(p.action==='reconcile_reply')return json({ok:true,result:{state:'unknown'}});
    if(p.action==='send_reply'){
     outgoingBody=p.body;const result=await sendReply({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,confirmationToken:p.confirmation_token},transport);
     if(holdSend)await new Promise(r=>{releaseSend=r;});if(loseReply)return json({ok:false,code:'send_outcome_unknown'},502);return json({ok:true,result});

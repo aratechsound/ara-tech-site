@@ -524,7 +524,7 @@ const buildRawMessage = ({ to, cc = [], subject, body, messageType, replyHeaders
         ...(carbonCopy.length ? [`Cc: ${carbonCopy.join(", ")}`] : []),
         `Reply-To: ${replyTo}`,
         `Subject: ${encodeWord(safeSubject)}`,
-        ...(messageId && /^<pa-e2e-[0-9a-f-]{36}@ara-tech\.cc>$/u.test(String(messageId)) ? [`Message-ID: ${messageId}`] : []),
+        ...(messageId && /^<pa-(?:e2e-[0-9a-f-]{36}|once-[a-f0-9]{64})@ara-tech\.cc>$/u.test(String(messageId)) ? [`Message-ID: ${messageId}`] : []),
         "MIME-Version: 1.0"
     ];
     const inReplyTo = String(replyHeaders.inReplyTo || "").trim();

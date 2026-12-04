@@ -45,6 +45,7 @@ function replyFixture({inquiry=OWNER,messages=[yRaw(),kRaw()], mutate}={}) {
       return json(state.index.filter(r=>ids.includes(r.gmail_message_id)));
     }
     if(method==='GET'&&u.pathname.endsWith('/pa_email_deliveries'))return json([]);
+    if(method==='GET'&&u.pathname.endsWith('/pa_case_progress'))return json([]);
     if(method==='GET'&&u.pathname.endsWith('/pa_inquiry_audit'))return json([]);
     if(method==='POST'&&u.pathname.endsWith('/rpc/paui041_record_linked_sync')) {
       const data=JSON.parse(opts.body);assert.equal(data.p_case,inquiry.id);assert.equal(data.p_actor,ACTOR);

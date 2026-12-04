@@ -13,6 +13,7 @@ export function createAttemptStore(storage, storageKey=keyFor){
   function write(rows){storage.setItem(storageKey,JSON.stringify(rows));}
   return {
     blocked:id=>read().some(r=>r.caseId===id&&['pending','unknown'].includes(r.status)),
+    unresolved:id=>read().find(r=>r.caseId===id&&['pending','unknown'].includes(r.status))?.key,
     has:key=>read().some(r=>r.key===key),
     begin(key,caseId){const rows=read();if(rows.some(r=>r.key===key||r.caseId===caseId&&r.status!=='sent'))throw Error('send_already_attempted');rows.push({key,caseId,status:'pending',at:new Date().toISOString()});write(rows);},
     release(key){write(read().filter(r=>r.key!==key||r.status!=='pending'));},
@@ -134,18 +135,45 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
       // Lock synchronously before awaiting authentication or starting a POST.
       try{attempts.begin(p.key,c);}catch{state.error='send_lock_unavailable';state.confirmed=false;notify();return;}
       sendingCases.add(c);state.phase='sending';state.confirmed=false;notify();
-      try{const data=await request({action:'send_reply',...p.payload,confirmation_token:p.confirmation_token},()=>valid(g,r,c));
+      try{const data=await request({action:'send_reply',...p.payload,lookup_key:p.key,confirmation_token:p.confirmation_token},()=>valid(g,r,c));
         if(!validMailId(data.result?.gmail_message_id)||!validMailId(data.result?.gmail_thread_id)||data.result.gmail_thread_id!==p.gmail_thread_id)throw Error('send_outcome_unknown');
         const receipt={caseId:c,messageId:data.result.gmail_message_id,threadId:data.result.gmail_thread_id};
         try{attempts.finish(p.key,'sent',receipt);}catch{}
         if(authGeneration!==auth)return;
         const job={key:p.key,receipt,phase:'sent-refreshing',promise:null};sentJobs.set(c,job);drafts.delete(c);reflect(job);notify();await refreshSent(c);
-      }catch{try{attempts.finish(p.key,'unknown');}catch{}if(auth!==authGeneration||state.caseId!==c)return;state.phase='unknown';state.error='send_outcome_unknown';state.preview=null;}
+      }catch(error){
+        let beforeDispatch=error.beforeDispatch===true;
+        try{if(beforeDispatch)attempts.release(p.key);else attempts.finish(p.key,'unknown');}catch{beforeDispatch=false;}
+        if(auth!==authGeneration||state.caseId!==c)return;
+        invalidate();
+        state.phase=beforeDispatch?'editing':'unknown';
+        state.error=beforeDispatch?error.message:'send_outcome_unknown';
+      }
       finally{sendingCases.delete(c);}
       notify();
     },
     async history(read){
-      const c=state.caseId,g=generation;if(!c)return;invalidate();state.history={loading:true};notify();
+      const c=state.caseId,g=generation,auth=authGeneration;if(!c||state.history?.loading)return;
+      const isCurrent=()=>g===generation&&auth===authGeneration&&state.caseId===c&&state.open;
+      invalidate();state.history={loading:true};notify();
+      if(!readOnly&&!sendingCases.has(c)){
+        try{
+          const lookupKey=attempts.unresolved(c);
+          if(lookupKey){
+            const {result}=await request({action:'reconcile_reply',inquiry_id:c,lookup_key:lookupKey},isCurrent);
+            if(!isCurrent())return;
+            if(result?.state==='sent'&&validMailId(result.gmail_message_id)&&validMailId(result.gmail_thread_id)){
+              const receipt={caseId:c,messageId:result.gmail_message_id,threadId:result.gmail_thread_id};
+              attempts.finish(lookupKey,'sent',receipt);
+              sentJobs.set(c,{key:lookupKey,receipt,phase:'sent-unverified',promise:null});
+              state.history=null;
+              await refreshSent(c);
+              return;
+            }
+          }
+        }catch{}
+      }
+      if(!isCurrent())return;
       try{const result=await read(c);if(generation!==g||state.caseId!==c)return;state.history=result;}
       catch{if(generation!==g)return;state.history={error:true};}notify();
     }

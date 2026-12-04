@@ -1077,7 +1077,11 @@ async function authenticatedMailRequest(input,isCurrent,{track=requests,timeout=
     const response=await fetch(endpoint,{method:'POST',cache:'no-store',headers:{authorization:'Bearer '+fresh.access_token,'Content-Type':'application/json'},body:JSON.stringify(input),signal:controller.signal});
     const data=await response.json();
     if(epoch===authEpoch&&session?.access_token===fresh.access_token&&requiresReauthentication(data.code,response.status))signOut(false);
-    if(!response.ok||data.ok!==true&&!(endpoint==='/api/pa-mail'&&data.delivery))throw Error(data.code||'reply_request_failed');
+    if(!response.ok||data.ok!==true&&!(endpoint==='/api/pa-mail'&&data.delivery)){
+      const error=Error(data.code||'reply_request_failed');
+      error.beforeDispatch=input.action==='send_reply'&&data.delivery_attempt==='not_started';
+      throw error;
+    }
     return data;
   }finally{clearTimeout(timer);track.delete(controller);}
 }

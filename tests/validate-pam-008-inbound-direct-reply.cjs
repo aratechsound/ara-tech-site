@@ -67,6 +67,7 @@ const fetchFixture = async (url, options = {}) => {
         return json([{ inquiry_id: inquiryId, gmail_thread_id: threadId, conversation_role: "primary_conversation" }]);
     }
     if (target.pathname.endsWith("/pa_inquiries")) return json([inquiry]);
+    if ((options.method || "GET") === "GET" && target.pathname.endsWith("/pa_case_progress")) return json([]);
     if (target.pathname.endsWith("/pa_gmail_message_index") && (options.method || "GET") === "GET") {
         const ids = (target.searchParams.get("gmail_message_id") || "").slice(4, -1).split(",");
         return json(indexMode === "unknown" ? [] : ids.map(id => ({ gmail_message_id: id, gmail_thread_id: threadId,

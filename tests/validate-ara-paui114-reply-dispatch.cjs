@@ -1,0 +1,148 @@
+const assert = require('node:assert/strict');
+const { createFixture } = require('./helpers/ara-case-fixture.cjs');
+const { syncCase } = require('../api/_pa-gmail.cjs');
+const mail = require('../api/pa-gmail.js');
+
+const caseId = '11111111-1111-4111-8111-111111111111';
+const source = { inquiry_id:caseId, reply_source_message_id:'source', reply_source_thread_id:'thread_1', body:'返信の合成原文' };
+
+async function request(body) {
+    const response = {
+        setHeader() {},
+        status(status) { this.code = status; return this; },
+        json(data) { return { status:this.code, data }; }
+    };
+    return mail({
+        method:'POST', body, socket:{remoteAddress:'127.0.0.1'},
+        headers:{origin:'https://ara-tech.cc', host:'ara-tech.cc', authorization:'Bearer fixture-admin'}
+    }, response);
+}
+
+async function main() {
+    const fixture = await createFixture();
+    const { db, actor, state, fetchImpl } = fixture;
+    const originalFetch = global.fetch;
+    let authChecks = 0;
+    let denyDispatchActor = false;
+    let loseResponse = false;
+    let allowRate = true;
+    let failAudit = false;
+    let failReceipt = false;
+    let providerSent = null;
+    let messageIdHeader;
+    const json = (body, status = 200) => ({ok:status < 400, status, json:async () => body});
+    global.fetch = async (target, options) => {
+        const url = new URL(target);
+        if (url.pathname === '/auth/v1/user' && ++authChecks === 2 && denyDispatchActor) return json({},401);
+        if (url.pathname.endsWith('/consume_rate_limit')) {
+            return json([{allowed:allowRate, remaining:0, retry_after_seconds:10, limit:JSON.parse(options.body).p_limit}]);
+        }
+        if (url.pathname.endsWith('/pa_inquiry_audit') && options.method === 'POST' && failAudit) return json({},503);
+        if (url.pathname.endsWith('/pa_mail_send_results') && options.method === 'POST' && failReceipt) return json({},503);
+        if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/messages/send')) {
+            state.sendCount++;
+            const mime = Buffer.from(JSON.parse(options.body).raw,'base64url').toString();
+            messageIdHeader = mime.match(/^Message-ID: (.*)\r?$/m)?.[1]?.trim();
+            if (loseResponse) throw Error('isolated connection lost after dispatch');
+            return json({id:'sent_' + state.sendCount, threadId:'thread_1'});
+        }
+        if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/messages') && providerSent &&
+            url.searchParams.get('q') === 'in:sent rfc822msgid:' + messageIdHeader.slice(1,-1)) {
+            return json({messages:[{id:providerSent.id}]});
+        }
+        return fetchImpl(target, options);
+    };
+    try {
+        for (const table of ['pa_mail_send_attempts','pa_mail_send_results']) {
+            const {rows:[permissions]} = await db.query(`
+                select relrowsecurity as rls,
+                  has_table_privilege('authenticated',oid,'select') as browser_read,
+                  has_table_privilege('anon',oid,'insert') as anon_insert,
+                  has_table_privilege('service_role',oid,'insert') as service_insert,
+                  has_table_privilege('service_role',oid,'update') as service_update
+                from pg_class where oid=$1::regclass`,['public.'+table]);
+            assert.deepEqual(permissions,{rls:true,browser_read:false,anon_insert:false,service_insert:true,service_update:false});
+        }
+        await db.query("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-FIXTURE-114','Fixture','customer@example.invalid','AV_INSTALL','new_inquiry')",[caseId]);
+        await db.query("insert into pa_gmail_thread_links(inquiry_id,gmail_thread_id,link_source,conversation_role) values($1,'thread_1','manual','primary_conversation')",[caseId]);
+        const inbound = fixture.raw('source','thread_1');
+        state.messages.set(inbound.id,inbound);
+        state.threadMessages.set('thread_1',[inbound]);
+        await syncCase({inquiryId:caseId,actorId:actor,linkedOnly:true},fetchImpl);
+        const preview = await request({ ...source, action:'reply_preview' });
+        assert.equal(preview.status,200);
+        const send = { ...source, action:'send_reply', lookup_key:'a'.repeat(64), confirmation_token:preview.data.preview.confirmation_token };
+        const priorToDispatch = async (code, status) => {
+            const response = await request(send);
+            assert.deepEqual(response, { status, data:{ok:false,code,delivery_attempt:'not_started'} });
+            assert.equal(state.sendCount,0);
+        };
+        await db.query("update pa_inquiries set status='closed' where id=$1",[caseId]);
+        await priorToDispatch('reply_case_closed',409);
+        await db.query("update pa_inquiries set status='new_inquiry' where id=$1",[caseId]);
+        await db.query("update pa_inquiries set email='changed@example.invalid' where id=$1",[caseId]);
+        await priorToDispatch('reply_target_unavailable',400);
+        await db.query("update pa_inquiries set email='customer@example.invalid' where id=$1",[caseId]);
+        denyDispatchActor = true;
+        authChecks = 0;
+        await priorToDispatch('not_authorized',401);
+        assert.equal(authChecks,2);
+        denyDispatchActor = false;
+        allowRate = false;
+        await priorToDispatch('rate_limited',429);
+        allowRate = true;
+        loseResponse = true;
+        const unknown = await request(send);
+        assert.deepEqual(unknown,{status:409,data:{ok:false,code:'send_outcome_unknown'}});
+        assert.deepEqual(await request(send),unknown);
+        assert.equal(state.sendCount,1);
+        loseResponse = false;
+
+        const confirmBody = async (body, lookupKey) => {
+            const next = await request({ ...source, body, action:'reply_preview' });
+            assert.equal(next.status,200);
+            return { ...send, body, lookup_key:lookupKey, confirmation_token:next.data.preview.confirmation_token };
+        };
+        const changed = await confirmBody('別の内容',send.lookup_key);
+        assert.equal((await request(changed)).data.code,'mail_operation_conflict');
+        assert.equal(state.sendCount,1);
+
+        const next = await confirmBody('並行の一回だけ送信', 'b'.repeat(64));
+        failAudit = true;
+        const simultaneous = await Promise.all([request(next),request(next)]);
+        const accepted = simultaneous.find(r=>r.status===200);
+        assert.equal(accepted?.data.result.gmail_message_id,'sent_2');
+        assert.equal(accepted.data.result.readback_pending,true);
+        assert.equal(state.sendCount,2);
+        assert.equal((await request(next)).data.result.gmail_message_id,'sent_2');
+        assert.equal(state.sendCount,2);
+        failAudit = false;
+
+        const third = await confirmBody('SENT原本による回復', 'c'.repeat(64));
+        failReceipt = true;
+        assert.equal((await request(third)).data.code,'send_outcome_unknown');
+        assert.match(messageIdHeader,/^<pa-once-[a-f0-9]{64}@ara-tech\.cc>$/);
+        const recover = {action:'reconcile_reply', inquiry_id:caseId, lookup_key:third.lookup_key};
+        assert.equal((await request(recover)).data.result.state,'unknown');
+        assert.equal(state.sendCount,3);
+        await db.query("update pa_mail_send_attempts set started_at=now()-interval '70 second' where lookup_key=$1",[third.lookup_key]);
+        providerSent = fixture.raw('sent_3','thread_1',state.mailbox,'SENT原本による回復');
+        providerSent.labelIds = ['SENT'];
+        providerSent.internalDate = String(Date.now());
+        for (const header of providerSent.payload.headers) {
+            if (header.name === 'To') header.value = 'customer@example.invalid';
+            if (header.name === 'Subject') header.value = preview.data.preview.subject;
+            if (header.name === 'Message-ID') header.value = messageIdHeader;
+        }
+        state.messages.set(providerSent.id,providerSent);
+        failReceipt = false;
+        assert.equal((await request(recover)).data.result.gmail_message_id,'sent_3');
+        assert.equal((await request(third)).data.result.gmail_message_id,'sent_3');
+        assert.equal(state.sendCount,3);
+        console.log('PAUI-114: pre-dispatch refusal, concurrent single dispatch, saved receipt, UNKNOWN, and exact SENT recovery PASS. Real sends: 0.');
+    } finally {
+        global.fetch = originalFetch;
+        await db.close();
+    }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

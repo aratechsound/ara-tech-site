@@ -47,7 +47,46 @@ await check('preview cannot change case source recipient subject hash or mode',a
 await check('expiry and Auth invalidation revoke final confirmation',async()=>{for(const invalidate of [f=>f.tick(),f=>f.state.invalidateAuth(),f=>f.state.clearAuth()]){const f=fixture();await ready(f);invalidate(f);assert.equal(f.state.canSend(),false);assert.equal(f.state.get().preview,null);}});
 await check('explicit checkbox required; double click reaches send transport once',async()=>{let release;const f=fixture({transport:(p,v,res)=>p.action==='send_reply'?new Promise(r=>{release=()=>r(res(p));}):res(p)});await ready(f);f.state.confirm(false);await f.state.send();assert.equal(f.calls.filter(p=>p.action==='send_reply').length,0);f.state.confirm(true);const sent=f.state.send();await f.state.send();release();await sent;assert.equal(f.calls.filter(p=>p.action==='send_reply').length,1);assert.equal(f.state.get().phase,'sent');});
 await check('response loss blocks retry after edit source change close and reload; no secrets in attempt store',async()=>{const storage=memory(),f=fixture({storage,transport:(p,v,res)=>{if(p.action==='send_reply')throw Error('response lost');return res(p);}});await ready(f);await f.state.send();assert.equal(f.state.get().phase,'unknown');f.state.edit('body','new');await f.state.open(row('m2','t2'));await f.state.preview();await f.state.send();assert.equal(f.calls.filter(p=>p.action==='send_reply').length,1);const reloaded=fixture({storage});await reloaded.state.open(row());assert.equal(reloaded.state.blocked(),true);const raw=[...storage.m.values()].join();assert.doesNotMatch(raw,/fixture-only|Unsent local|customer@example|access_token/);});
+await check('verified pre-dispatch rejection retains the draft and requires another preview',async()=>{
+  let rejectDispatch=true;
+  const f=fixture({transport:(p,v,res)=>{
+    if(p.action==='send_reply'&&rejectDispatch)throw Object.assign(Error('rate_limited'),{beforeDispatch:true});
+    return res(p);
+  }});
+  await ready(f);
+  const attachments=[{filename:'資料.txt',mime_type:'text/plain',data:'YWJj',size:3}];
+  f.state.edit('attachments',attachments);
+  await f.state.preview();
+  f.state.confirm(true);
+  await f.state.send();
+  assert.equal(f.state.get().phase,'editing');
+  assert.equal(f.state.get().error,'rate_limited');
+  assert.equal(f.state.get().body,'Unsent local fixture');
+  assert.deepEqual(f.state.get().attachments,attachments);
+  assert.equal(f.state.get().preview,null);
+  assert.equal(f.state.blocked(),false);
+  assert.equal(f.state.canSend(),false);
+  rejectDispatch=false;
+  await f.state.preview();
+  f.state.confirm(true);
+  await f.state.send();
+  assert.equal(f.state.get().phase,'sent');
+});
 await check('history read never clears UNKNOWN lock or sends',async()=>{const f=fixture({transport:(p,v,res)=>{if(p.action==='send_reply')throw Error('lost');return res(p);}});await ready(f);await f.state.send();await f.state.history(async()=>({messages:[],audit:[]}));assert.equal(f.state.blocked(),true);assert.equal(f.calls.filter(c=>c.action==='send_reply').length,1);});
+await check('history reconciles a saved receipt without requesting another provider send',async()=>{
+  const f=fixture({transport:(p,v,res)=>{
+    if(p.action==='send_reply')throw Error('lost');
+    if(p.action==='reconcile_reply')return {result:{state:'sent',gmail_message_id:'recovered',gmail_thread_id:'t1'}};
+    return res(p);
+  }});
+  await ready(f);
+  await f.state.send();
+  await f.state.history(()=>assert.fail('Verified receipt selects the existing sent readback'));
+  assert.equal(f.state.get().phase,'sent');
+  assert.equal(f.state.get().receipt.messageId,'recovered');
+  assert.equal(f.calls.filter(c=>c.action==='send_reply').length,1);
+  assert.equal(f.calls.find(c=>c.action==='reconcile_reply').lookup_key,f.calls.find(c=>c.action==='send_reply').lookup_key);
+});
 await check('unavailable persistent lock fails closed',async()=>{const f=fixture({storage:{getItem(){throw Error('disabled');},setItem(){throw Error('disabled');}}});await f.state.open(row());f.state.edit('body','fixture');await f.state.preview();assert.equal(f.state.canSend(),false);assert.equal(f.calls.length,1);});
 await check('attachments encode exact base64url and reject empty/count/byte limits',async()=>{const files=[new File([new Uint8Array([251,255,0])],'資料.bin',{type:'application/octet-stream'})];const a=await encodeAttachments(files);assert.equal(a[0].data,'-_8A');assert.equal(a[0].filename,'資料.bin');for(const bad of [[{size:0}],Array(11).fill({size:1}),[{size:3*1024*1024+1}]])await assert.rejects(()=>encodeAttachments(bad));});
 console.log(JSON.stringify({scope:'PAUI089_ISOLATED_STATE',passed:checks.length,checks,real_sends:0}));
