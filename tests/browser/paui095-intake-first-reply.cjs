@@ -1344,7 +1344,8 @@ async function main() {
     assert.deepEqual(pageErrors, []);
     console.log(JSON.stringify({
       publicForm: true, brandedPreview: true, firstReply: true,
-      firstReplyLinkRequiresOwnerAction: true, exactDeliveryLinkedInDesk: true, mismatchAndBadAuthRejected: true,
+      historicalIntakeRecoveredAutomatically: true, historicalPdfOriginalMatches: true, receivedReplyAttention: true,
+      exactDeliveryLinkedInDesk: true, mismatchAndBadAuthRejected: true,
       idempotent: true, readOnlyNoLink: true,
       singleSentCard: true, reload: true, commerce: flow, realSends: 0, productionWrites: 0
     }));
