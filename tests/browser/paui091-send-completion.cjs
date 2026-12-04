@@ -235,7 +235,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
     expected_recipient:'other@example.invalid',subject:'お問い合わせについて｜PA-FIXTURE-B',body:'Edited fixture follow-up',
     attachments:[],confirmation_token:'fixture-preview-token'});
    assert.equal(await page.locator('[data-timeline-kind="delivery"] [data-intake-reply]').count(),0);
-   await page.getByText('内部通知・送信済み',{exact:false}).first().waitFor();
+   assert.equal(await page.getByText('内部通知・送信済み',{exact:false}).count(),0);
    await page.getByText('業務案内・配送・配送結果未確定',{exact:false}).first().waitFor();
    await page.getByText('業務案内・配送・送信失敗',{exact:false}).first().waitFor();
    await page.locator('[data-customer-mail-empty]').waitFor();
@@ -243,7 +243,13 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await page.getByRole('button',{name:'取込せず原本を確認'}).click();
    await page.getByText('Gmail取得失敗 / 最新は未確認',{exact:true}).waitFor();
    assert.equal(await page.getByText('お問い合わせ受付',{exact:true}).isVisible(),true);
-   await page.locator('[data-timeline-kind="delivery"] .mail-heading').filter({hasText:'受付確認メール・送信済み'}).waitFor();
+   const receipt=page.locator('[data-timeline-kind="form"] #inquiry-automatic-receipt');
+   assert.equal(await receipt.locator('article').count(),1);
+   await receipt.locator('summary').first().click();
+   await receipt.locator('article .mail-heading').filter({hasText:'受付確認メール・送信済み'}).waitFor();
+   await page.locator('[data-tab="history"]').click();
+   await page.getByText('内部通知・送信済み',{exact:true}).waitFor();
+   await page.locator('[data-tab="conversation"]').click();
    holdSend=false;releaseSend();
    assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),0);
    assert.equal(await page.locator('[data-reply-notice]').isHidden(),true);

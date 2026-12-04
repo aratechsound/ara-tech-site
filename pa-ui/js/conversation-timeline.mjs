@@ -1,5 +1,9 @@
 const mailId = /^[A-Za-z0-9_-]{1,256}$/;
 
+export function internalNotification(delivery) {
+  return delivery.message_type==='internal_new_inquiry'||/_internal$/u.test(delivery.message_type||'');
+}
+
 export function deliveryOutcome(delivery) {
   const {status, error_summary: error = ''} = delivery;
   if (/unknown|uncertain|timeout|gmail_send_invalid|supabase_/i.test(error || '')) return '配送結果未確定';
@@ -10,7 +14,7 @@ export function deliveryOutcome(delivery) {
 
 export function deliveryLabel(delivery) {
   if (delivery.message_type === 'customer_receipt') return '受付確認メール';
-  if (delivery.message_type === 'internal_new_inquiry' || /_internal$/.test(delivery.message_type || '')) return '内部通知';
+  if (internalNotification(delivery)) return '内部通知';
   return '業務案内・配送';
 }
 
@@ -63,3 +67,27 @@ function deliveryTime(delivery) {
 export function customerInbound(entry) {
   return entry?.message?.direction === 'inbound' && entry.deliveries.length === 0;
 }
+
+export function conversationRole(entry) {
+  if (entry.kind==='form') return 'inquiry';
+  if (entry.deliveries.some(internalNotification)) return 'internal';
+  if (entry.deliveries.some(delivery=>delivery.message_type==='customer_receipt')) return 'receipt';
+  return 'conversation';
+}
+
+const auditLabels=Object.freeze({
+  inquiry_registered:'お問い合わせを受け付け',
+  manual_case_created:'案件を登録',
+  case_progress_updated:'案件情報を更新',
+  case_basics_updated:'案件の基本情報を更新',
+  content_hearing_follow_up_sent:'お客様へ初回返信を送信',
+  gmail_case_reply_sent:'お客様へ返信を送信',
+  schedule_result_finalized:'日程調整の結果を記録',
+  billing_payment_dates_updated:'支払期限と予定日を更新',
+  payment_confirmed_and_closed:'入金を確認して完了',
+  payment_confirmed_and_closed_v5:'入金を確認して完了',
+  owner_payment_completion_confirmed:'Ownerの確認で完了',
+  case_reopened_v5:'入金訂正のため案件を再開'
+});
+
+export const auditLabel=action=>auditLabels[action]||'業務記録';

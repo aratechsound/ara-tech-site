@@ -16,7 +16,13 @@ const {chromium}=require('playwright');
    if(p.startsWith('/data/mail-live/'+A)){
     if(mode==='failure')return r.fulfill({status:503,json:{ok:false,code:'provider_read_failed'}});
     if(mode==='slow')await new Promise(resolve=>setTimeout(resolve,250));
-    return r.fulfill({json:{ok:true,result:{messages:rows,checks:[],status:'index_gap',unlinked_status:'not_checked',checked_at:'2026-10-14T00:00:00Z'}}});
+    let messages=rows;
+    if(mode==='many'||mode==='prepend')messages=[...rows,...Array.from({length:20},(_,i)=>({
+      ...rows[1],gmail_message_id:'history-'+i,subject:'架空の履歴 '+i,
+      received_at:new Date(Date.UTC(2026,9,12,20-i)).toISOString()
+    }))];
+    if(mode==='prepend')messages=[{...rows[1],gmail_message_id:'new-top',received_at:'2026-10-14T01:00:00Z'},...messages];
+    return r.fulfill({json:{ok:true,result:{messages,checks:[],status:'index_gap',unlinked_status:'not_checked',checked_at:'2026-10-14T00:00:00Z'}}});
    }
    if(p.startsWith('/data/mail-live-body/'))return r.fulfill({json:{ok:true,result:{gmail_message_id:p.split('/').at(-1),inquiry_id:A,body_text:'架空の最新本文\n<script>fixture</script>\n> 引用',body_state:'ready'}}});
    if(/\/data\/(material|document|mail-attachment|mail-live-attachment|sent-estimate-attachment)\//.test(p))return r.fulfill({contentType:'application/pdf',body:pdf()});
@@ -25,7 +31,8 @@ const {chromium}=require('playwright');
   await page.goto('http://127.0.0.1:'+server.address().port+'/pa-admin.html');await page.locator('[data-case="'+A+'"]').click();await page.locator('[data-case="'+A+'"][aria-pressed="true"]').waitFor();
   await page.locator('[data-tab=conversation]').click();
   assert.equal(calls.filter(p=>p.startsWith('/data/mail-live/')).length,0,'Anonymous fixture retains explicit read-through; authenticated automatic import is covered by PAUI090');
-  assert((await page.locator('#detail-card').innerText()).includes('保存済みメール（最新照合は上の同期状態を確認）'));
+  await page.locator('#mail-read-diagnostics > summary').click();
+  assert((await page.locator('#detail-card').innerText()).includes('保存済みメールを表示しています。'));
   await page.getByRole('button',{name:'取込せず原本を確認',exact:true}).click();
   await page.locator('[data-message="late"]').waitFor();assert.equal(await page.locator('.mail-row').first().getAttribute('data-message'),'late');
   assert.equal(await page.locator('[data-message="late"] .tiny.new').count(),0);assert((await page.locator('#detail-card').innerText()).includes('索引未更新あり'));
@@ -34,6 +41,20 @@ const {chromium}=require('playwright');
   if(process.env.PAUI030_SHOTS)await page.screenshot({path:path.join(process.env.PAUI030_SHOTS,'PAUI030_FIXTURE_1440.png')});
   await page.setViewportSize({width:390,height:900});if(process.env.PAUI030_SHOTS)await page.screenshot({path:path.join(process.env.PAUI030_SHOTS,'PAUI030_FIXTURE_390.png')});
   mode='failure';await page.getByRole('button',{name:'取込せず原本を確認',exact:true}).click();await page.getByText('Gmail取得失敗 / 最新は未確認',{exact:true}).waitFor();assert.equal(await page.locator('[data-message="late"]').count(),1,'Failed recheck retains prior rows with explicit UNKNOWN');
+  mode='many';const checkOriginal=page.getByRole('button',{name:'取込せず原本を確認',exact:true});
+  await checkOriginal.click();
+  const anchor=page.locator('[data-message="history-10"]');
+  await anchor.waitFor();
+  const prior=await anchor.evaluate(node=>{
+    node.scrollIntoView({block:'start'});
+    return node.getBoundingClientRect().top;
+  });
+  mode='prepend';
+  await checkOriginal.evaluate(node=>node.click());
+  await page.locator('[data-message="new-top"]').waitFor();
+  const next=await anchor.evaluate(node=>node.getBoundingClientRect().top);
+  assert(Math.abs(next-prior)<=3,`A newly loaded message above the visible card preserves its position (${prior} → ${next})`);
+  assert.equal(await page.locator('.mail-row').first().getAttribute('data-message'),'new-top');
   await page.setViewportSize({width:1440,height:900});mode='slow';await page.getByRole('button',{name:'取込せず原本を確認',exact:true}).click();await page.locator('[data-case="'+B+'"]').click();await page.locator('[data-case="'+B+'"][aria-pressed="true"]').waitFor();await new Promise(r=>setTimeout(r,350));await page.locator('[data-tab=conversation]').click();assert.equal(await page.locator('[data-message="late"]').count(),0,'Stale case response must not mount foreign mail');
   assert(calls.every(p=>!p.includes('/rpc/')&&!p.includes('sync')));assert.deepEqual(errors,[]);
   console.log(JSON.stringify({status:'PASS',scope:'ANONYMOUS_FIXTURE_ONLY',explicit_get:true,no_implicit_readthrough:true,newest_first:true,body_inert:true,unindexed_pdf:true,no_inferred_new:true,failed_read_unknown:true,stale_case_rejected:true,business_writes:0,legacy_launches:0,page_errors:0}));
