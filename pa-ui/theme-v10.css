@@ -65,7 +65,7 @@ body { font-family: Inter, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; 
 .topcmd, .topinfo { border-color: var(--border); }
 .caldate, .fact b, .feedrow, .sectiontitle, .filters select, .flag,
 .info-blurb, .lightbtn, .carousel-arrow { color: var(--fg); }
-.subtle, .month, .caseline, .casefoot, .headmeta, .hint, .record-body,
+.subtle, .month, .caseline, .casefoot, .headmeta, .hint, .record-body, .record-date, .material-info, .sectiontitle small,
 .mail-address, .mail-attachments-title, .table th { color: var(--muted); }
 .casehead { padding: 24px clamp(20px, 2.9vw, 54px) 18px; }
 .central { padding: 24px clamp(20px, 2.9vw, 54px) 42px; }
