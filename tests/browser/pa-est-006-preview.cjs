@@ -151,7 +151,7 @@ async function main() {
 
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`${base}/pa-admin.html?case=${fixture.inquiryId}`);
-        await page.getByRole('button', { name: '見積・受注', exact: true }).click();
+        await page.getByRole('button', { name: '正式受注', exact: true }).click();
         await page.getByRole('button', { name: '正式受注の操作', exact: true }).click();
         await openPreview();
         const deskPreview = page.locator('.pa-confirmation-preview-dialog');
@@ -177,7 +177,7 @@ async function main() {
         assert.equal(issueCalls(), 0);
         await page.setViewportSize({ width: 1366, height: 1000 });
         await page.locator(`[data-case="${fixture.inquiryId}"]`).click();
-        await page.getByRole('button', { name: '見積・受注', exact: true }).click();
+        await page.getByRole('button', { name: '正式受注', exact: true }).click();
         await page.getByRole('button', { name: '正式受注の操作', exact: true }).click();
         await openPreview();
         await page.screenshot({ path: path.join(out, 'desk-confirmation-1366.png') });
@@ -244,7 +244,7 @@ async function main() {
         )).rows, otherCaseBefore);
         const beforeReadOnly = apiActions.length;
         await page.goto(`${base}/pa-admin.html?case=${fixture.inquiryId}&mail-view=readonly`);
-        await page.getByRole('button', { name: '見積・受注', exact: true }).click();
+        await page.getByRole('button', { name: '見積', exact: true }).click();
         await page.getByRole('heading', { name: '見積・正式受注', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: '正式受注の操作', exact: true }).count(), 0);
         assert.equal(apiActions.length, beforeReadOnly);
@@ -387,7 +387,7 @@ async function main() {
             process.env.ALLOWED_ORIGINS = base;
             handler = createHandler({ service: testFixture.service, ...options });
             await page.goto(`${base}/pa-admin.html?case=${testFixture.inquiryId}`);
-            await page.getByRole('button', { name: invoice ? '請求・入金' : '見積・受注', exact: true }).click();
+            await page.getByRole('button', { name: invoice ? '請求・入金' : '正式受注', exact: true }).click();
             await page.getByRole('button', { name: invoice ? '請求・入金の操作' : '正式受注の操作', exact: true }).click();
         };
         const reviewPdf = async (invoice, bytes, filename) => {
@@ -440,6 +440,7 @@ async function main() {
         const sendRevision = await reviewPdf(false, revisedPdf, revisedFilename);
         assert.equal(pf.state.sendCount, 1);
         await sendRevision.click();
+        await page.getByRole('button', { name: '見積', exact: true }).click();
         await page.locator('#estimate-commercial').getByRole('cell', { name: /^第2版（現行） \/ /u }).waitFor();
         await page.locator('#estimate-commercial').getByRole('cell', { name: /^第1版 \/ /u }).waitFor();
         const revisedSnapshot = await pf.service.snapshot(pf.inquiryId);
