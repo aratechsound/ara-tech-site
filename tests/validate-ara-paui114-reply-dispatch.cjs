@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { fork } = require('node:child_process');
 const { createFixture } = require('./helpers/ara-case-fixture.cjs');
 const { syncCase } = require('../api/_pa-gmail.cjs');
 const mail = require('../api/pa-gmail.js');
@@ -16,6 +17,56 @@ async function request(body) {
         method:'POST', body, socket:{remoteAddress:'127.0.0.1'},
         headers:{origin:'https://ara-tech.cc', host:'ara-tech.cc', authorization:'Bearer fixture-admin'}
     }, response);
+}
+
+function runWorkerRequest(body) {
+    return new Promise((resolve, reject) => {
+        const worker = fork(__filename, ['--isolated-request'], {
+            env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+                /^(?:SUPABASE_(?:URL|SERVICE_ROLE_KEY)|GMAIL_(?:CLIENT_ID|CLIENT_SECRET|REFRESH_TOKEN|SENDER_ADDRESS|REPLY_TO|NOTIFICATION_ADDRESS)|RATE_LIMIT_HASH_SECRET|ALLOWED_ORIGINS)$/.test(key))),
+            stdio:['ignore','inherit','inherit','ipc']
+        });
+        let result;
+        worker.on('error', reject);
+        worker.on('message', async message => {
+            if (message.type === 'result') {
+                result = message.response;
+                return;
+            }
+            try {
+                const response = await global.fetch(message.target, message.options);
+                worker.send({ type:'fetch-result', id:message.id, status:response.status, data:await response.json() });
+            } catch {
+                worker.send({ type:'fetch-result', id:message.id, failed:true });
+            }
+        });
+        worker.on('exit', code => {
+            if (code === 0 && result) resolve(result);
+            else reject(Error('Isolated mail request process failed'));
+        });
+        worker.send({ type:'request', body });
+    });
+}
+
+function receiveWorkerRequest() {
+    let nextId = 0;
+    const pending = new Map();
+    global.fetch = (target, options) => new Promise((resolve, reject) => {
+        const id = ++nextId;
+        pending.set(id,{ resolve, reject });
+        process.send({ type:'fetch', id, target:String(target), options });
+    });
+    process.on('message', async message => {
+        if (message.type === 'request') {
+            const response = await request(message.body);
+            process.send({ type:'result', response }, () => process.disconnect());
+            return;
+        }
+        const { resolve, reject } = pending.get(message.id);
+        pending.delete(message.id);
+        if (message.failed) reject(Error('Isolated upstream request failed'));
+        else resolve({ ok:message.status < 400, status:message.status, json:async () => message.data });
+    });
 }
 
 async function main() {
@@ -194,18 +245,39 @@ async function main() {
         assert.equal((await request({...firstConfirmed,body:'変更した本文'})).data.code,'invalid_confirmation');
         assert.equal((await request({...firstConfirmed,operation_id:'f'.repeat(64)})).data.code,'invalid_confirmation');
         assert.equal((await request({...firstConfirmed,action:'send_reply'})).data.code,'invalid_confirmation');
-        const confirmedResults=await Promise.all([request(firstConfirmed),request(firstConfirmed)]);
+        const attachedDraft = {...source,attachments:[{
+            filename:'確認資料.txt',mime_type:'text/plain',data:Buffer.from('confirmed file').toString('base64url')
+        }]};
+        const approvedAttachment = await request({...attachedDraft,action:'reply_preview',operation_protocol:1});
+        assert.equal(approvedAttachment.status,200);
+        const attachedSend = {...attachedDraft,action:'send_confirmed_reply',
+            operation_id:approvedAttachment.data.preview.operation_id,
+            confirmation_token:approvedAttachment.data.preview.confirmation_token};
+        const changedAttachment={...attachedDraft.attachments[0],data:Buffer.from('different file').toString('base64url')};
+        assert.equal((await request({...attachedSend,attachments:[changedAttachment]})).data.code,'invalid_confirmation');
+        const realNow = Date.now;
+        try {
+            Date.now = () => Date.parse(approvedAttachment.data.preview.expires_at) + 1;
+            assert.equal((await request(attachedSend)).data.code,'invalid_confirmation');
+        } finally {
+            Date.now = realNow;
+        }
+        assert.equal(state.sendCount,3);
+
+        const confirmedResults=await Promise.all([runWorkerRequest(firstConfirmed),runWorkerRequest(firstConfirmed)]);
         assert(confirmedResults.some(response=>response.data.result?.gmail_message_id==='sent_4'));
         assert.equal(state.sendCount,4);
-        assert.equal((await request(firstConfirmed)).data.result.gmail_message_id,'sent_4');
+        assert.equal((await runWorkerRequest(firstConfirmed)).data.result.gmail_message_id,'sent_4');
+        assert.equal(state.sendCount,4);
         const secondConfirmed=await newOperation();
         assert.notEqual(firstConfirmed.operation_id,secondConfirmed.operation_id);
         assert.equal((await request(secondConfirmed)).data.result.gmail_message_id,'sent_5');
         assert.equal(state.sendCount,5);
-        console.log('PAUI-114: pre-dispatch refusal, confirmed operation identity, legitimate repeat, pending case lock, saved receipt, audit and index repair, and exact SENT recovery PASS. Real sends: 0.');
+        console.log('PAUI-114: passed pre-dispatch attachment and expiry checks, independent process replay, saved receipt, audit and index repair, and exact SENT recovery. Real sends: 0.');
     } finally {
         global.fetch = originalFetch;
         await db.close();
     }
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+if (process.argv.includes('--isolated-request')) receiveWorkerRequest();
+else main().catch(error => { console.error(error); process.exitCode = 1; });

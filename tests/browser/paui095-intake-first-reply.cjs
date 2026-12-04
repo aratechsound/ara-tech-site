@@ -365,7 +365,38 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   await click('金額を表示・入力', settlement);
   assert.equal(await settlement.getByLabel('最終精算額（円）').inputValue(), '110000');
   await settlement.getByLabel('確認根拠').fill('隔離ブラウザで実施を確認');
+  let legacyPage;
+  if(process.argv.includes('--paui114-legacy-race')){
+    legacyPage=await page.context().newPage();
+    await legacyPage.route('**/js/pa-admin.js?**',route=>route.fulfill({
+      contentType:'text/javascript',
+      body:`import {renderCommercialWorkspace} from '/js/pa-commercial-admin.js';
+        document.getElementById('login-panel').classList.add('hidden');
+        for(const id of ['dashboard','detail-card'])document.getElementById(id).classList.remove('hidden');
+        const inquiry={id:${JSON.stringify(caseId)},status:'active'};
+        renderCommercialWorkspace({case:inquiry,getCurrentCase:()=>inquiry,getAccessToken:async()=>'fixture-admin'});`
+    }));
+    await legacyPage.goto(origin+'/pa-admin-legacy.html?case='+caseId);
+    await legacyPage.getByRole('tab',{name:'請求',exact:true}).click();
+    await legacyPage.getByRole('button',{name:'実施・精算を確認',exact:true}).click();
+    const legacySettlement=legacyPage.getByRole('dialog',{name:'実施・精算確認',exact:true});
+    await legacySettlement.getByLabel('最終精算額（円）').fill('125000');
+    await legacySettlement.getByLabel('確認根拠').fill('旧画面に残った隔離試験の確認');
+  }
+  const settlementWrite = () => page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+    response.request().method()==='POST'&&response.request().postDataJSON()?.action==='confirm_settlement');
+  const modernResult=legacyPage?settlementWrite():null;
   await click('実施・精算を確定', settlement);
+  if(legacyPage){
+    assert.equal((await modernResult).status(),200);
+    const legacyResult=legacyPage.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().method()==='POST'&&response.request().postDataJSON()?.action==='confirm_settlement');
+    await legacyPage.getByRole('button',{name:'実施・精算を確定',exact:true}).click();
+    assert.equal((await (await legacyResult).json()).code,'commercial_state_changed');
+    assert.equal(Number((await getCase()).state.final_settlement_minor),110000);
+    await legacyPage.close();
+    console.log('PAUI-114: verified that a stale legacy settlement cannot overwrite CASE DESK.');
+  }
   if (separateInvoice) {
     await reviewPdf(page, '請求書', quote, '隔離請求書 日本語.pdf');
     await page.getByText('請求書PDF・送信済み').waitFor();
@@ -594,6 +625,7 @@ async function main() {
   const oldFetch = global.fetch;
   let failOAuth = false;
   let failFollowUpRead = false;
+  let failAttachmentRead = false;
   global.fetch = (target, options) => {
     const url = new URL(target);
     if (failOAuth && url.hostname === 'oauth2.googleapis.com') {
@@ -604,9 +636,13 @@ async function main() {
     }
     return transport.fetchImpl(target, options);
   };
+  const mailProvider = createProvider(transport.fetchImpl);
   const readonlyHandler = createReadHandler({
     key:'sb_publishable_fixture',
-    provider:createProvider(transport.fetchImpl),
+    provider:{...mailProvider,attachment:args=>{
+      if(failAttachmentRead)throw Error('Fixture attachment read unavailable');
+      return mailProvider.attachment(args);
+    }},
     fetchImpl:async (target,options)=>{
       const source=new URL(target);
       assert.equal(source.origin,'https://kogbnremsouajxxsgxro.supabase.co');
@@ -772,7 +808,10 @@ async function main() {
       body: `
         const readonly=${Boolean(intakeReplyWidth)}&&new URL(location.href).searchParams.get('mail-view')==='readonly';
         const session={user:{id:${JSON.stringify(actor)}},access_token:readonly||${Boolean(intakeHistoryWidth)}?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
-        export const workspaceAuth={restore:async()=>session,current:async()=>session};
+        let signedIn=true;
+        export const workspaceAuth={restore:async()=>signedIn?session:null,current:async()=>signedIn?session:null,
+          login:async()=>{signedIn=true;return session;},
+          subscribe:handler=>{window.endFixtureSession=()=>{signedIn=false;handler('SIGNED_OUT',null);};}};
         export function readUrl(p){
           if(p==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
           if(p.startsWith('/data/desk-commercial-case/'))return '/api/pa-mail?surface=commercial&view=case&case_id='+p.split('/').at(-1);
@@ -1025,11 +1064,24 @@ async function main() {
       await page.locator('[data-tab=conversation]').click();
       await verifyDraft();
       await composer.getByText(testFile.name,{exact:false}).waitFor();
+      await preview();
+      await composer.getByRole('checkbox').check();
+      await page.evaluate(()=>window.endFixtureSession());
+      await page.locator('#workspace').waitFor({state:'hidden'});
+      assert.equal(await composer.count(),0,'Sign-out removes private composer contents');
+      const login=page.locator('#login-form');
+      await login.locator('input[name=email]').fill('fixture@example.invalid');
+      await login.locator('input[name=password]').fill('fixture-only');
+      await login.locator('button[type=submit]').click();
+      await openIntake();
+      await verifyDraft();
+      await composer.getByText('再選択が必要',{exact:false}).waitFor();
+      assert.equal(await composer.getByRole('button',{name:'プレビュー',exact:true}).isDisabled(),true);
       assert.equal(transport.sent.length,2);
       assert.deepEqual(pageErrors,[]);
       assert.deepEqual(serverErrors,[]);
       console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INTAKE_DRAFT',width:intakeDraftWidth,
-        reviewUsesOuterScroll:true,attachmentsRequireReselection:true,switchAndReload:true,realSends:0}));
+        reviewUsesOuterScroll:true,attachmentsRequireReselection:true,switchAndReload:true,authLossRecoversDraft:true,realSends:0}));
       return;
     }
     await composer.getByLabel('本文', { exact: true }).fill(replyBody);
@@ -1135,6 +1187,12 @@ async function main() {
       const pdfDialog=page.locator('dialog').filter({hasText:pdfName});
       await pdfDialog.locator('canvas[aria-label="PDF 1ページ"]').waitFor();
       await pdfDialog.getByRole('button',{name:'閉じる'}).click();
+      failAttachmentRead=true;
+      await card.getByRole('button',{name:'補足.txtを保存',exact:true}).click();
+      await page.locator('#modal-content .read-error').waitFor();
+      assert.equal(await card.locator('[data-intake-attachment-state]').textContent(),'Gmail原本と照合済み');
+      await page.locator('#modal-close-top').click();
+      failAttachmentRead=false;
       for(const [filename,bytes] of [[pdfName,pdfBytes],['補足.txt',secondBytes]]){
         const downloadEvent=page.waitForEvent('download');
         await card.getByRole('button',{name:filename+'を保存',exact:true}).click();
@@ -1142,6 +1200,12 @@ async function main() {
         assert.equal(download.suggestedFilename(),filename);
         assert.ok(fs.readFileSync(await download.path()).equals(bytes));
       }
+      const foreignCase=randomUUID();
+      await rows("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-FOREIGN-114','隔離別案件',$2,'PA_EVENT','new_inquiry')",[foreignCase,email]);
+      const foreign=await context.request.get(origin+'/api/pa-workspace-read?path='+encodeURIComponent('/data/mail-intake-attachment/'+foreignCase+'/'+delivery.id+'/0'),{
+        headers:{authorization:'Bearer '+readonlyToken}
+      });
+      assert.equal(foreign.status(),403);
       const changedPart=state.messages.get(followUp.id).payload.parts.find(part=>part.partId==='2');
       changedPart.body.data=Buffer.alloc(secondBytes.length,0x41).toString('base64url');
       const changed=await context.request.get(origin+'/api/pa-workspace-read?path='+encodeURIComponent('/data/mail-intake-attachment/'+inquiry.id+'/'+delivery.id+'/1'),{
@@ -1153,7 +1217,8 @@ async function main() {
       assert.deepEqual(serverErrors,[]);
       assert.deepEqual(pageErrors,[]);
       console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INTAKE_HISTORY',width:intakeHistoryWidth,
-        files:2,verifiedAfterReload:true,pdfPreview:true,originalDownloads:2,changedBytesRejected:true,manualLinks:0,realSends:0}));
+        files:2,verifiedAfterReload:true,pdfPreview:true,originalDownloads:2,afterReadFailure:true,foreignCaseDenied:true,
+        changedBytesRejected:true,manualLinks:0,realSends:0}));
       return;
     }
     await page.locator('[data-delivery-id="' + delivery.id + '"]').getByText(replyBody, { exact: false }).waitFor();
