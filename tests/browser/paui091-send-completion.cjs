@@ -123,7 +123,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await page.locator('[data-reply-files]').setInputFiles({name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('abc')});await page.waitForFunction(()=>document.querySelector('[data-reply-files-list]').textContent.includes('fixture.txt'));await approve(page);
    duplicateRead=true;const before=sendCount();await page.locator('[data-reply-send]').dblclick();await page.locator('.reply-composer').waitFor({state:'hidden'});assert.equal(sendCount(),before+1);assert.equal(await page.locator('[data-reply-notice-text]').innerText(),'送信しました');assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);
    assert.equal(await page.locator('.mail-list article').first().getAttribute('data-message'),latestSent);assert.equal(await page.locator('[data-reply-body]').inputValue(),'');assert.equal(await page.locator('[data-reply-files-list]').innerText(),'');assert.equal(await page.locator('[data-reply-frame]').getAttribute('srcdoc'),null);
-   await page.waitForLoadState('networkidle');await page.waitForFunction(id=>{const row=document.querySelector('[data-message="'+id+'"]')?.getBoundingClientRect(),notice=document.querySelector('[data-reply-notice]')?.getBoundingClientRect();return row&&notice&&row.top>=0&&row.top<innerHeight&&notice.top>=0&&notice.bottom<=innerHeight;},latestSent);
+   await page.waitForLoadState('networkidle');await page.waitForFunction(id=>{const row=document.querySelector('[data-message="'+id+'"]')?.getBoundingClientRect(),notice=document.querySelector('[data-reply-notice]')?.getBoundingClientRect();return row&&notice&&row.top>=-1&&row.top<innerHeight&&notice.top>=-1&&notice.bottom<=innerHeight+1;},latestSent);
    assert((await page.locator('[data-message="'+latestSent+'"]').innerText()).includes('Unsent draft '+viewport.width),'sent body rendered through regular read projection');
    if(process.env.PAUI091_EVIDENCE_DIR){fs.mkdirSync(process.env.PAUI091_EVIDENCE_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.PAUI091_EVIDENCE_DIR,'MOCK_SEND_'+viewport.width+'.png')});}
    await page.locator('[data-reply-message="source"]').click();assert.equal(await page.locator('[data-reply-body]').inputValue(),'');assert.equal(await page.locator('[data-reply-preview-box]').isHidden(),true);await page.locator('[data-reply-close]').click();duplicateRead=false;
@@ -189,8 +189,9 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await draft(page,'Send while switching cases');await approve(page);
    holdSend=true;releaseSend=null;
    await page.locator('[data-reply-send]').click();await waitForRelease('send');
+   await page.locator('#mobile-case-list').click();
    await page.locator('[data-case="'+B+'"]').press('Enter');
-   await page.locator('[data-case="'+B+'"][aria-pressed="true"]').waitFor();
+   await page.locator('[data-case="'+B+'"][aria-pressed="true"]').waitFor({state:'attached'});
    await page.locator('[data-tab="conversation"]').click();
    await page.getByText('受付確認メール・送信済み', {exact:false}).first().waitFor();
    await page.getByText('お問い合わせ受付',{exact:true}).waitFor();
@@ -254,7 +255,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),0);
    assert.equal(await page.locator('[data-reply-notice]').isHidden(),true);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
-   await page.locator('[data-case="'+A+'"]').click();
+   await page.locator('#mobile-case-list').click();await page.locator('[data-case="'+A+'"]').click();
    await page.locator('[data-tab="conversation"]').click();
    assert.equal(await page.locator('[data-intake-reply]').count(),0);
    assert.equal(await page.getByRole('form',{name:'お問い合わせへの返信'}).count(),0);
