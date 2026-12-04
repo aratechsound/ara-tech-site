@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 
 async function verify() {
-  const {conversationTimeline, customerInbound, deliveryOutcome, timelineDate} =
+  const {conversationRole, conversationTimeline, customerInbound, deliveryOutcome, timelineDate} =
     await import('../pa-ui/js/conversation-timeline.mjs');
   const inquiry = {id: 'case', submission_source: 'public_form', received_at: '2026-11-13T01:58:49Z'};
   const delivery = {
@@ -17,6 +17,7 @@ async function verify() {
   const merged = conversationTimeline(inquiry, [inbound, receipt, receipt, {...inbound, gmail_message_id:'internal'}],
     [delivery, internal, {...delivery, id:'attempt3'}, {...delivery, inquiry_id:'foreign'}]);
   assert.deepEqual(merged.map(x => x.key), ['mail:reply', 'mail:internal', 'mail:receipt', 'form']);
+  assert.deepEqual(merged.map(conversationRole),['conversation','internal','receipt','inquiry']);
   assert.equal(merged[2].deliveries.length, 2);
   assert.deepEqual(merged.filter(customerInbound).map(x => x.message.gmail_message_id), ['reply']);
   assert.equal(deliveryOutcome({status:'failed'}), '送信失敗');

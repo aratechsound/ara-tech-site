@@ -132,9 +132,10 @@ const root=path.resolve(__dirname,'..');
     .some(row=>row.querySelector('span')?.textContent==='入金'&&row.querySelector('b')?.textContent==='0記録'));
   assert.equal(await downloadLink.isVisible(),true,'An unrelated case response keeps the active material preview open');
   assert.equal(reads.filter(e=>e.path.endsWith('/fixture-png')).length,imageReads,'Unrelated case data does not re-fetch the visible original');
+  const commercialRead=page.waitForResponse(response=>
+    new URL(response.url()).searchParams.get('path')==='/data/commercial/'+C);
   releaseCommercial();
-  await page.waitForFunction(()=>[...document.querySelectorAll('#inspector .label-pair')]
-    .some(row=>row.querySelector('span')?.textContent==='見積'&&row.querySelector('b')?.textContent==='保存済み記録なし'));
+  assert.equal((await commercialRead).status(),200);
   assert.equal(await downloadLink.isVisible(),true,'The commercial index must keep the portal original open');
   const [imageDownload]=await Promise.all([page.waitForEvent('download'),downloadLink.click()]);
   assert.equal(imageDownload.suggestedFilename(),'現場写真.png');

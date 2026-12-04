@@ -5,6 +5,7 @@ const { createFixture } = require('./helpers/ara-case-fixture.cjs');
 const { read } = require('./helpers/pa-estimate-fixture.cjs');
 const publicIntake = require('../api/pa-inquiry.js');
 const { getInquiry, sendContentHearingAndFinalize } = require('../api/_pa-mail.cjs');
+const { decodedParameter } = require('../api/_pa-filename.cjs');
 const { linkIntakeFollowUp, syncCase } = require('../api/_pa-gmail.cjs');
 const { createService: commercialService, decryptSecret } = require('../api/_pa-commercial.cjs');
 const { createService: contractService } = require('../api/_pa-contract.cjs');
@@ -60,6 +61,15 @@ function caseTransport(fixture) {
       message.internalDate = String(Date.now());
       message.payload.headers.find(row => row.name === 'To').value = recipient;
       message.payload.headers.find(row => row.name === 'Subject').value = subject;
+      const attachments = [...mime.matchAll(/Content-Type: ([^;\r\n]+);\r\n[ \t][^\r\n]+(?:\r\n[ \t][^\r\n]+)*\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n ([^\r\n]+(?:\r\n[ \t][^\r\n]+)*)\r\n\r\n([A-Za-z0-9+/=\r\n]+)(?=\r\n--)/gu)];
+      if (attachments.length) {
+        const {body,headers,mimeType} = message.payload;
+        message.payload = {headers,mimeType:'multipart/mixed',parts:[{body,mimeType},...attachments.map((part,index)=>{
+          const bytes = Buffer.from(part[3],'base64');
+          return {mimeType:part[1],filename:decodedParameter('attachment; '+part[2],'filename'),
+            partId:String(index+1),body:{size:bytes.length,data:bytes.toString('base64url')}};
+        })]};
+      }
       fixture.state.messages.set(id, message);
       const thread = fixture.state.threadMessages.get(threadId) || [];
       fixture.state.threadMessages.set(threadId, [...thread, message]);
@@ -92,6 +102,8 @@ async function installCommercialMigrations(db) {
   await db.exec(recovery.slice(0, fixturesStart) + '\ncommit;');
   await db.exec(read('20260915093000_pa_est_010r1_safe_confirmation_reissue.sql'));
   await db.exec(read('20261008090000_pam025_direct_confirmation_with_estimate.sql'));
+  await db.exec(read('20261204040858_paui114_preserve_active_confirmation.sql'));
+  await db.exec(read('20261204041245_paui114_change_agreement_settlement.sql'));
 }
 
 async function main() {

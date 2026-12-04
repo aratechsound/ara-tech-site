@@ -53,7 +53,7 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
   assert.deepEqual(await links(),[]);
   state.threadMessages.set(followUp.threadId,[actual]);
   assert.equal(transport.sent.length,before);
-  const attemptsBefore=requests.filter(r=>r.action==='send_reply').length;
+  const attemptsBefore=requests.filter(r=>r.action==='send_confirmed_reply').length;
 
   const readonly = await context.newPage();
   const readonlyPosts=[];
@@ -103,7 +103,7 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
     await page.reload();
     await page.locator('[data-message="'+sent.id+'"]').waitFor();
   }
-  assert.equal(requests.filter(r=>r.action==='send_reply').length-attemptsBefore,2);
+  assert.equal(requests.filter(r=>r.action==='send_confirmed_reply').length-attemptsBefore,2);
   const thread=state.threadMessages.get(followUp.threadId);
   assert.equal(thread.length,3);
   assert(thread.every(m=>m.labelIds.includes('SENT')));

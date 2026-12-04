@@ -1,4 +1,5 @@
 import { createMaterialPreview } from "./pa-material-preview.js";
+import { PAYMENT_METHOD_LABELS, billingPayments } from "./pa-payment-display.mjs";
 import {
     DELIVERY_SCOPE,
     confirmationDisplayState,
@@ -92,9 +93,11 @@ const formDialog = (title, fields, confirmLabel = "確認して実行", context,
             amountInputs.push(control);
         } else if (field.value != null) control.value = field.value;
         if (field.min != null) control.min = field.min;
+        if (field.maxLength != null) control.maxLength = field.maxLength;
         if (field.type === "select") field.options.forEach(([value, label]) => control.append(new Option(label, value)));
         controls[field.name] = control;
         wrap.append(control);
+        if(field.hint)wrap.append(element("small","hint",field.hint));
         form.append(wrap);
     });
     const actions = element("div", "actions actions--compact");
@@ -105,7 +108,8 @@ const formDialog = (title, fields, confirmLabel = "確認して実行", context,
     const onReset = () => { if (mustReveal) submit.disabled = true; };
     const onReveal = event => { if (event.detail.scope === dialog) submit.disabled = false; };
     if (mustReveal) {
-        const reveal = element("button", "button button--secondary button--small", review ? "本文・金額を表示" : "金額を表示・入力");
+        const reveal = element("button", "button button--secondary button--small",
+            review?.dataset.mailOnly==="true"?"本文を表示":review?"本文・金額を表示":"金額を表示・入力");
         reveal.type = "button";
         reveal.dataset.moneyToggle = "true";
         reveal.setAttribute("aria-pressed", "false");
@@ -152,6 +156,67 @@ const filePayload = async (file) => {
     return { content_base64: btoa(binary), sha256: sha };
 };
 
+async function reviewDocumentMail(context, name, payload, amount, extra = []) {
+    const preview = await api(context, "composer_preview", payload);
+    if (preview.inquiry_id !== context.case.id || preview.attachments?.length !== 1 || !preview.confirmation_token) throw Error("invalid_confirmation");
+    const review = element("section", "pa-commercial-mail-review");
+    appendLine(review, "宛先", preview.recipient);
+    appendLine(review, "件名", context.privacy.text(preview.subject));
+    appendLine(review, "添付", context.privacy.text(preview.attachments[0].filename));
+    appendLine(review, "税込金額", context.privacy.money(Number(amount)));
+    for (const [label,value] of extra) appendLine(review,label,context.privacy.text(value));
+    const frame = element("iframe", "");
+    frame.setAttribute("sandbox", "");
+    context.privacy.frame(frame, "srcdoc", preview.html);
+    review.append(frame);
+    try {
+        if (!await formDialog(name + "の送付内容", [], name + "を送信する", context, review)) return null;
+        return preview.confirmation_token;
+    } finally {
+        context.privacy.releaseFrame(frame);
+    }
+}
+
+export async function openDeskScheduleMail(context,{kind,url}){
+    const inquiry=context.case;
+    const request=kind==="request";
+    const name=request?"日程調整のご案内":kind==="confirmed"?"日程確保のご連絡":"日程を確保できない場合のご連絡";
+    const reference=`受付番号：${inquiry.inquiry_number}`;
+    const linkSlot="{{SCHEDULE_URL}}";
+    const body=request?`日程調整について、下記のフォームで条件をご確認のうえ、ご回答ください。\n\n${reference}\n\n${url||linkSlot}\n\n回答の時点では日程確保や契約は成立しません。`:
+        kind==="confirmed"?`日程を確保しました。\n\n${reference}\n\n見積・契約内容をご確認いただき、正式予約については別途ご案内します。`:
+            `ご相談いただいた日程を確保できませんでした。\n\n${reference}\n\nお問い合わせいただきありがとうございました。`;
+    const fields=[
+        {name:"subject",label:"件名",required:true,maxLength:240,value:`【ARA-TECH】${name}／${inquiry.inquiry_number}`},
+        {name:"body",label:"本文",type:"textarea",required:true,maxLength:20000,value:body}
+    ];
+    if(request&&!url)fields.push({name:"url",label:"発行した専用リンク",type:"url",required:true,
+        hint:"この案件の有効なリンクを貼り付けてください。本文のリンク欄に入ります。"});
+    const draft=await formDialog(name,fields,"送信内容を確認",context);
+    if(!draft)return null;
+    const scheduleUrl=url||draft.url?.trim();
+    const input={inquiry_id:inquiry.id,expected_recipient:inquiry.email,expected_revision:inquiry.revision,
+        operation_key:crypto.randomUUID(),kind,subject:draft.subject,
+        body:request?draft.body.replace(linkSlot,scheduleUrl):draft.body,
+        ...(request?{schedule_url:scheduleUrl}:{result:kind})};
+    const preview=await context.request({...input,action:"preview_schedule_mail"});
+    if(preview.recipient!==inquiry.email||!preview.confirmation_token||!preview.html)throw Error("invalid_confirmation");
+    const review=element("section","pa-commercial-mail-review");
+    review.dataset.mailOnly="true";
+    appendLine(review,"宛先",preview.recipient);
+    appendLine(review,"件名",context.privacy.text(preview.subject));
+    const frame=element("iframe","");
+    frame.setAttribute("sandbox","");
+    context.privacy.frame(frame,"srcdoc",preview.html);
+    review.append(frame);
+    try{
+        if(!await formDialog(name+"の送信前プレビュー",[],"確認した内容で送信する",context,review))return null;
+    }finally{context.privacy.releaseFrame(frame);}
+    context.onDispatch();
+    return context.request({...input,confirmation_token:preview.confirmation_token,
+        action:request?"send_confirmed_schedule_mail":"send_confirmed_schedule_result"});
+}
+
 async function openPdfMail(context, { state, current, accepted, invoice = false, registerOnly = false }) {
     const name = invoice ? "請求書" : "見積書";
     const fields = [
@@ -159,7 +224,10 @@ async function openPdfMail(context, { state, current, accepted, invoice = false,
             value: invoice ? state.final_settlement_minor : current?.amount_minor},
         {name: "file", label: name + "PDF", type: "file", accept: "application/pdf,.pdf", required: true}
     ];
-    if (invoice) fields.push({name: "due", label: "合意した支払期限（未確定の場合は空欄）", type: "date"});
+    if (invoice) fields.push(
+        {name: "due", label: "合意した支払期限（未確定の場合は空欄）", type: "date"},
+        {name: "planned", label: "先方から連絡された支払予定日", type: "date"}
+    );
     if (!registerOnly) fields.push({
         name: "body", label: "本文", type: "textarea", required: true, value: name + "を添付いたします。ご確認をお願いいたします。"
     });
@@ -172,24 +240,9 @@ async function openPdfMail(context, { state, current, accepted, invoice = false,
         body: values.body || "正式受注確認で提示する見積書原本です。", cc_addresses: []
     };
     if (!registerOnly) {
-        const preview = await api(context, "composer_preview", payload);
-        if (preview.inquiry_id !== context.case.id || preview.attachments?.length !== 1 || !preview.confirmation_token) throw Error("invalid_confirmation");
-        const review = element("section", "pa-commercial-mail-review");
-        appendLine(review, "宛先", preview.recipient);
-        appendLine(review, "件名", context.privacy.text(preview.subject));
-        appendLine(review, "添付", context.privacy.text(preview.attachments[0].filename));
-        appendLine(review, "税込金額", context.privacy.money(Number(values.amount)));
-        if (invoice) appendLine(review, "支払期限", values.due || "期日未確定");
-        const frame = element("iframe", "");
-        frame.setAttribute("sandbox", "");
-        context.privacy.frame(frame, "srcdoc", preview.html);
-        review.append(frame);
-        try {
-            if (!await formDialog(name + "の送付内容", [], name + "を送信する", context, review)) return false;
-        } finally {
-            context.privacy.releaseFrame(frame);
-        }
-        payload.preview_token = preview.confirmation_token;
+        const extra=invoice?[["支払期限",values.due||"期日未確定"],["先方予定日",values.planned||"連絡なし"]]:[];
+        payload.preview_token=await reviewDocumentMail(context,name,payload,values.amount,extra);
+        if(!payload.preview_token)return false;
     }
     const due = values.due || null;
     const issued = await api(context, invoice ? "create_billing" : "issue_estimate", {
@@ -198,7 +251,7 @@ async function openPdfMail(context, { state, current, accepted, invoice = false,
         ...(invoice ? {
             contract_id: accepted.id, estimate_revision_id: current.id, invoice_policy: "separate_pdf",
             due_date: due, due_basis: { status: due ? "agreed" : "unconfirmed", source: "shared_composer" },
-            customer_planned_payment_on: null, agreement_evidence: { source: "shared_composer_final_confirmation" }
+            customer_planned_payment_on: values.planned || null, agreement_evidence: { source: "shared_composer_final_confirmation" }
         } : {
             expected_current: state.current_estimate_revision_id || null,
             currency: "JPY", tax_basis: "tax_included", source_kind: "managed_send", source_sent_at: null,
@@ -215,13 +268,14 @@ async function openPdfMail(context, { state, current, accepted, invoice = false,
 }
 
 let recoveryOpening = false;
-const openRecovery = async (context, state, trigger) => {
+const openRecovery = async (context, state, trigger, {allowCurrent=true}={}) => {
     if (recoveryOpening) return;
     recoveryOpening = true;
     const triggerLabel = trigger?.textContent || "送信済みメールから登録";
     if (trigger) { trigger.disabled = true; trigger.textContent = "検索中…"; }
 
     const dialog = element("dialog", "pa-commercial-dialog pa-recovery-dialog");
+    dialog.setAttribute("aria-label", "送信済みメールから見積を登録");
     const form = document.createElement("form");
     form.append(element("h3", "", "送信済みメールから見積を登録"));
     const status = element("div", "pa-recovery-dialog__status", "検索中…\n送信済みメールと添付を確認しています");
@@ -239,7 +293,10 @@ const openRecovery = async (context, state, trigger) => {
     form.append(actions);
     dialog.append(form);
     document.body.append(dialog);
+    const abort=()=>{if(dialog.open)dialog.close("cancel");};
+    context.signal?.addEventListener("abort",abort,{once:true});
     dialog.addEventListener("close", () => {
+        context.signal?.removeEventListener("abort",abort);
         recoveryOpening = false;
         if (trigger?.isConnected) { trigger.disabled = false; trigger.textContent = triggerLabel; }
         dialog.remove();
@@ -248,6 +305,7 @@ const openRecovery = async (context, state, trigger) => {
 
     try {
         const candidates = await api(context, "recovery_candidates");
+        if(!dialog.open||context.signal?.aborted)return;
         if (!candidates.length) {
             status.textContent = "この案件に復旧可能な送信済みPDFはありません。";
             cancel.textContent = "閉じる";
@@ -292,7 +350,9 @@ const openRecovery = async (context, state, trigger) => {
         const mode = document.createElement("fieldset");
         mode.className = "pa-recovery-dialog__mode";
         mode.append(element("legend", "", "登録方法"));
-        [["current", "現在の見積として登録"], ["historical", "過去の見積として取り込む"]].forEach(([value, label], index) => {
+        const modes=allowCurrent?[["current","現在の見積として登録"],["historical","過去の見積として取り込む"]]:
+            [["historical","過去の見積として取り込む"]];
+        modes.forEach(([value, label], index) => {
             const option = element("label", "pa-recovery-dialog__radio");
             const radio = document.createElement("input");
             radio.type = "radio";
@@ -330,7 +390,7 @@ const openRecovery = async (context, state, trigger) => {
                 filename.textContent = loaded.original_filename;
                 candidateSelect.options[Number(candidateSelect.value)].textContent = `${selected.source_sent_at || "送信日時不明"} / ${loaded.original_filename}${selected.existing ? "（登録済み）" : ""}`;
                 if (loaded.amount_extraction?.status === "HIGH_CONFIDENCE") {
-                    amount.textContent = money(loaded.amount_extraction.amount_minor, "JPY");
+                    amount.textContent = (context.privacy?.money||money)(loaded.amount_extraction.amount_minor, "JPY");
                     sourceBadge.classList.remove("hidden");
                 } else {
                     amount.textContent = "自動取得できませんでした";
@@ -371,7 +431,9 @@ const openRecovery = async (context, state, trigger) => {
                 dialog.close("registered");
                 await context.refreshCommercial();
             } catch (error) {
-                status.textContent = error.message === "amount_extraction_mismatch"
+                status.textContent = error.message === "confirmation_already_active"
+                    ? "有効な確認があります。過去の見積として登録するか、確認の状態を見直してください。"
+                    : error.message === "amount_extraction_mismatch"
                     ? "PDFから再確認した金額と一致しません。もう一度選択してください。"
                     : "登録できませんでした。状態を更新して再確認してください。";
                 status.classList.remove("hidden");
@@ -605,18 +667,27 @@ export async function renderDeskConfirmationActions(root, context) {
     status.setAttribute("role", "status");
     root.replaceChildren(status);
     try {
-        const data = await api(context, "snapshot");
+        const data = await context.readSnapshot();
         if (context.signal.aborted) return;
         if (data.state?.inquiry_id !== context.case.id) throw Error("case_changed");
-        const { accepted, active, delivery } = selectConfirmationContext(data);
+        const confirmation = selectConfirmationContext(data);
+        const { accepted, active, delivery, readback } = confirmation;
         const current = data.estimates.find(estimate => estimate.id === data.state.current_estimate_revision_id);
         const unresolved = data.confirmation_preflight?.delivery_outcome_unresolved;
-        status.textContent = confirmationDisplayState({ accepted, active, delivery }).label;
-        if (accepted) return;
+        status.textContent = confirmationDisplayState(confirmation).label;
         if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
             status.textContent = "終了・保留中の案件では正式受注確認を操作できません。";
             return;
         }
+        const recover=(event)=>openRecovery(context,data.state,event.currentTarget,{allowCurrent:!accepted&&!active});
+        if (accepted) {
+            const agreed = data.summary.accepted_estimate_version;
+            appendLine(root, "同意した見積", agreed ? `第${agreed}版` : "版情報未取得");
+            root.append(button("送信済み見積を履歴に登録",recover,"action quiet"));
+            renderDeskChangeActions(root,context,data,accepted);
+            return;
+        }
+        if (readback !== "complete") return;
         if (typeof unresolved !== "boolean") {
             status.textContent = "正式受注確認の操作可否を取得できません。状態を再取得してください。";
             return;
@@ -627,6 +698,7 @@ export async function renderDeskConfirmationActions(root, context) {
         }
         const actions = element("div", "inlinebtns");
         const action = (label, run) => actions.append(button(label, run, "action blue"));
+        actions.append(button("送信済みメールから見積を登録",recover,"action quiet"));
         let estimateBusy = false;
         const estimateAction = registerOnly => async () => {
             if (estimateBusy) return;
@@ -661,7 +733,7 @@ export async function renderDeskConfirmationActions(root, context) {
                 action("正式受注確認として送信", () => openConfirmationPreview(context, null, null, DIRECT_CONFIRM_WITH_ESTIMATE));
             }
         } else if (active.estimate_revision_id === current.id) {
-            if (delivery?.state === "queued") {
+            if (delivery?.state === "queued" && Date.parse(active.expires_at) > Date.now()) {
                 action("正式受注確認を送る", () => openConfirmationPreview(context, {
                     offer_id: active.id, outbox_id: delivery.id, version: active.version
                 }));
@@ -670,6 +742,20 @@ export async function renderDeskConfirmationActions(root, context) {
                 action("この確認を失効して再発行準備", () => openConfirmationPreview(context, null, {
                     offer_id: active.id, version: active.version
                 }));
+                action("確認を失効して見積を改訂", async () => {
+                    const values=await formDialog("正式受注確認の失効と見積改訂",[
+                        {name:"reason",label:"改訂理由",type:"textarea",required:true,maxLength:2000,
+                            hint:`見積 第${current.revision_number}版の正式受注確認 第${active.version}版のURLを失効します。`}
+                    ],"確認を失効して改訂を開始",context);
+                    if(!values)return;
+                    try{
+                        await api(context,"begin_revision",{expected_revision:data.state.revision,
+                            operation_id:crypto.randomUUID(),reason:values.reason});
+                        await context.refreshCommercial();
+                    }catch{
+                        if(!context.signal.aborted)status.textContent="見積の改訂を開始できません。最新の確認状態を取得してください。";
+                    }
+                });
             }
         }
         if (actions.childElementCount) root.append(actions);
@@ -683,21 +769,19 @@ export async function renderDeskBillingActions(root, context) {
     status.setAttribute("role", "status");
     root.replaceChildren(status);
     try {
-        const data = await api(context, "snapshot");
+        const data = await context.readSnapshot();
         if (context.signal.aborted) return;
         if (data.state?.inquiry_id !== context.case.id) throw Error("case_changed");
         const { accepted } = selectConfirmationContext(data);
-        if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
-            status.textContent = data.case_status === "closed" ? "案件は完了しました。" : "終了・保留中の案件です。";
+        if (["cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
+            status.textContent = "終了・保留中の案件です。";
             return;
         }
         if (!accepted) { status.textContent = "正式受注の成立後に請求・入金を操作できます。"; return; }
         const state = data.state;
         const current = data.estimates.find(estimate => estimate.id === state.current_estimate_revision_id);
-        const billing = data.billings[0];
-        const paid = (data.payments || []).reduce((sum, item) => sum + Number(item.amount || 0), 0)
-            + (data.adjustments || []).reduce((sum, item) => sum + Number(item.delta_minor || 0), 0);
-        renderBilling(root, context, data, { state, current, accepted, billing, paid });
+        const billing = data.billings.find(item=>item.state==="open") || data.billings[0];
+        renderBilling(root, context, data, { state, current, accepted, billing });
     } catch {
         if (!context.signal.aborted) status.textContent = "請求・入金の状態を取得できません。状態を再取得してください。";
     }
@@ -768,23 +852,80 @@ const estimateEntryFor = ({ current, accepted, active, change, billing }) => acc
         : { kind: "new_estimate", label: "見積を作成", available: true };
 
 const openChangeProposal = async (context, state, accepted) => {
+    const inDesk=Boolean(context.signal);
     const values = await formDialog("受注後の変更提案", [
         { name: "amount", label: "追加変更額（円）", type: "number", min: 1, required: true },
-        { name: "conditions", label: "変更条件", type: "textarea", required: true },
-        { name: "file", label: "変更提案PDF", type: "file", required: true }
-    ], "提案を固定して送信");
+        { name: "conditions", label: "変更条件", type: "textarea", required: true, maxLength:2000 },
+        { name: "file", label: "変更提案PDF", type: "file", accept:"application/pdf,.pdf", required: true }
+    ], inDesk?"送信内容を確認":"提案を固定して送信",context);
     if (!values?.file) return true;
+    if(!/\.pdf$/iu.test(values.file.name)||!values.file.size||values.file.size>1500000)throw Error("invalid_pdf");
     const bytes = await filePayload(values.file);
-    const result = await api(context, "create_change_proposal", {
+    const payload={
+        ...bytes, filename:values.file.name, cc_addresses:[],
+        body:"受注後の変更提案を添付します。内容をご確認ください。\n\n変更条件\n"+values.conditions
+    };
+    if(inDesk){
+        payload.preview_token=await reviewDocumentMail(context,"変更提案",payload,values.amount,[["変更条件",values.conditions]]);
+        if(!payload.preview_token)return true;
+    }
+    const result = await api(context, inDesk?"create_confirmed_change_proposal":"create_change_proposal", {
+        ...payload,
         expected_revision: state.revision, operation_id: crypto.randomUUID(), contract_id: accepted.id,
-        estimate_revision_id: crypto.randomUUID(), document_id: crypto.randomUUID(), filename: values.file.name,
-        ...bytes, amount_minor: Number(values.amount), currency: "JPY", tax_basis: "tax_included",
-        conditions: { source: "owner_change_proposal", summary: values.conditions }, body: "受注後の変更提案を添付します。内容をご確認ください。", cc_addresses: []
+        estimate_revision_id: crypto.randomUUID(), document_id: crypto.randomUUID(),
+        amount_minor: Number(values.amount), currency: "JPY", tax_basis: "tax_included",
+        conditions: { source: "owner_change_proposal", summary: values.conditions }
     });
-    if (result.outbox_id) await api(context, "dispatch_outbox", { job_id: result.outbox_id });
+    if (result.outbox_id) {
+        const sent=await api(context,"dispatch_outbox",{job_id:result.outbox_id});
+        if(inDesk&&sent.state!=="sent")throw Error("delivery_outcome_unresolved");
+    }
     await context.refreshCommercial();
     return true;
 };
+
+async function openChangeAgreement(context,state,change) {
+    const values = await formDialog("変更合意を記録", [
+        { name:"source",label:"合意根拠",type:"select",required:true,
+            options:[["","選択してください"],["customer_email","顧客メール"],["phone_record","通話記録"],["signed_document","署名済み書類"]] },
+        { name:"reference",label:"メールID・記録番号",required:true,maxLength:500,
+            hint:"顧客から受け取った合意の記録を入力してください。" }
+    ],"確認した合意を記録",context);
+    if(!values)return;
+    await api(context,"record_change_agreement",{change_order_id:change.id,expected_revision:state.revision,
+        operation_id:crypto.randomUUID(),evidence:{source:values.source,reference:values.reference}});
+    await context.refreshCommercial();
+}
+
+function renderDeskChangeActions(root,context,data,accepted){
+    const changes=data.change_orders.filter(change=>change.contract_id===accepted.id);
+    const status=element("p","hint");
+    status.setAttribute("role","status");
+    const actions=element("div","inlinebtns");
+    const add=(label,action)=>actions.append(button(label,async()=>{
+        const buttons=actions.querySelectorAll("button");
+        buttons.forEach(item=>item.disabled=true);
+        try{await action();}
+        catch{if(!context.signal.aborted)status.textContent="変更の結果を確認できません。再取得して履歴を確認してください。";}
+        finally{if(!status.textContent)buttons.forEach(item=>item.disabled=false);}
+    },"action blue"));
+    for(const change of changes){
+        const estimate=data.estimates.find(row=>row.id===change.estimate_revision_id);
+        const label=estimate?`変更見積 第${estimate.revision_number}版`:"変更見積";
+        const jobs=data.outbox.filter(job=>job.job_kind==="change_proposal"&&job.aggregate_id===change.id);
+        const sent=jobs.length>0&&jobs.every(job=>job.state==="sent"&&job.provider_message_id&&job.provider_thread_id);
+        appendLine(root,label,change.state==="agreed"?"合意記録済み":change.state==="withdrawn"?"取下げ済み":sent?"送信済み・顧客合意の証拠待ち":
+            jobs.some(job=>["processing","unknown"].includes(job.state))?"送信結果を照合中":"送信未完了");
+        if(sent&&["proposal","customer_acknowledged"].includes(change.state)){
+            add("変更合意を記録",()=>openChangeAgreement(context,data.state,change));
+        }
+    }
+    if(!data.billings.some(row=>["open","paid"].includes(row.state))&&
+        !changes.some(row=>["proposal","customer_acknowledged"].includes(row.state))){
+        add("受注後の変更提案",()=>openChangeProposal(context,data.state,accepted));
+    }
+    if(actions.childElementCount)root.append(actions,status);
+}
 
 const setEstimateEntryBusy = (busy) => {
     document.querySelectorAll("[data-pa-estimate-entry]").forEach((node) => {
@@ -870,9 +1011,13 @@ const renderDocument = (context, item, root, currentEpoch) => {
     });
 };
 
-function renderBilling(billingRoot, context, data, { state, current, accepted, billing, paid }) {
+function renderBilling(billingRoot, context, data, { state, current, accepted, billing }) {
     const formatAmount = context.privacy?.money || money;
     const readForm = (title, fields, confirmLabel) => formDialog(title, fields, confirmLabel, context);
+    const {records,corrections,total:paid,balance} = billingPayments(data,billing);
+    const methodField = {name:"method",label:"入金方法",type:"select",required:true,
+        options:[["","選択してください"],...Object.entries(PAYMENT_METHOD_LABELS)]};
+    const paidText=record=>`${record.payment_date || "入金日未取得"} / ${PAYMENT_METHOD_LABELS[record.payment_method] || "方法未取得"} / ${formatAmount(record.amount_minor ?? record.amount,billing?.currency || current?.currency || "JPY")}`;
     const operationStatus = element("p", "hint");
     operationStatus.setAttribute("role", "status");
     let busy = false;
@@ -908,23 +1053,41 @@ function renderBilling(billingRoot, context, data, { state, current, accepted, b
         appendLine(billingRoot, "書類", billing.invoice_policy === "separate_pdf" ? `請求書PDF・${stateLabel("invoice", billing.invoice_delivery_state)}` : "既存書類を使用／別途発行なし");
         appendLine(billingRoot, "支払期限", billing.due_date || "期日未確定");
         appendLine(billingRoot, "先方予定日", billing.customer_planned_payment_on || "連絡なし");
-        appendLine(billingRoot, "確認済み入金", formatAmount(paid, billing.currency));
+        if (billing.due_basis?.evidence) appendLine(billingRoot,"期日の確認根拠",
+            context.privacy?context.privacy.text(billing.due_basis.evidence):billing.due_basis.evidence);
+        appendLine(billingRoot, "有効入金額", formatAmount(paid, billing.currency));
+        appendLine(billingRoot, balance<0?"過払額":"残額", formatAmount(Math.abs(balance), billing.currency));
+    }
+    if (records.length || corrections.length) {
+        const ledger = element("details","pa-estimate-history");
+        ledger.append(element("summary","","入金原記録と訂正"));
+        for (const record of records) {
+            appendLine(ledger,"入金原記録",paidText(record));
+            appendLine(ledger,"確認日時",dateTime(record.confirmed_at));
+            if(record.confirmation_memo) appendLine(ledger,"確認根拠",context.privacy?context.privacy.text(record.confirmation_memo):record.confirmation_memo);
+            for (const correction of corrections.filter(item=>item.payment_id===record.id)) {
+                appendLine(ledger,"訂正",`${dateTime(correction.adjusted_at)} ／ ${formatAmount(correction.delta_minor,billing?.currency || current?.currency || "JPY")}`);
+                appendLine(ledger,"訂正理由",context.privacy?context.privacy.text(correction.reason):correction.reason);
+            }
+        }
+        billingRoot.append(ledger);
     }
     const billingActions = element("div", "pa-commercial__compact-actions");
     if (!billing && accepted && data.case_status !== "closed") {
         billingActions.append(billingButton("前払いを記録", async () => {
             const values = await readForm("前払いの手動確認", [
-                { name: "date", label: "入金確認日", type: "date", required: true },
+                { name: "date", label: "実際の入金日", type: "date", required: true },
                 { name: "amount", label: "確認した前払い額（円）", type: "number", min: 1, required: true },
+                methodField,
                 { name: "memo", label: "確認メモ", type: "textarea", required: true }
             ], "前払いとして記録");
             if (!values) return;
-            await api(context, "record_prepayment", { operation_id: crypto.randomUUID(), payment_date: values.date, amount_minor: Number(values.amount), payment_method: "bank_transfer", memo: values.memo });
+            await api(context, "record_prepayment", { operation_id: crypto.randomUUID(), payment_date: values.date, amount_minor: Number(values.amount), payment_method: values.method, memo: values.memo });
             await context.refreshCommercial();
         }));
-        if (data.payments?.length) billingActions.append(billingButton("前払いを訂正", async () => {
+        if (records.length) billingActions.append(billingButton("前払いを訂正", async () => {
             const values = await readForm("前払い記録の訂正", [
-                { name: "payment", label: "対象記録", type: "select", options: data.payments.filter((item) => !item.billing_id).map((item) => [item.id, `${item.payment_date} / ${formatAmount(item.amount_minor, current?.currency || "JPY")}`]) },
+                { name: "payment", label: "対象記録", type: "select", options: records.map(item=>[item.id,paidText(item)]) },
                 { name: "delta", label: "訂正差額（減額はマイナス）", type: "number", required: true },
                 { name: "reason", label: "訂正理由", type: "textarea", required: true }
             ], "追記で訂正");
@@ -933,9 +1096,13 @@ function renderBilling(billingRoot, context, data, { state, current, accepted, b
             await context.refreshCommercial();
         }));
     }
-    if (accepted && state.fulfillment_state !== "confirmed") billingActions.append(billingButton("実施・精算を確認", async () => {
+    if (accepted && !state.unresolved_changes && (state.fulfillment_state !== "confirmed" || state.settlement_state !== "confirmed")) billingActions.append(billingButton("実施・精算を確認", async () => {
+        const agreedChanges=(data.change_orders||[]).filter(row=>row.state==="agreed"&&row.contract_id===accepted.id)
+            .reduce((sum,row)=>sum+Number(row.agreed_amount_minor),0);
+        const contractAmount=accepted.snapshot?.amount_minor??accepted.snapshot?.estimate?.amount_minor;
         const values = await readForm("実施・精算確認", [
-            { name: "amount", label: "最終精算額（円）", type: "number", min: 0, required: true, value: current?.amount_minor || "" },
+            { name:"amount",label:"最終精算額（円）",type:"number",min:0,required:true,
+                value:contractAmount==null?"":Number(contractAmount)+agreedChanges },
             { name: "evidence", label: "確認根拠", type: "textarea", required: true }
         ], "実施・精算を確定");
         if (!values) return;
@@ -948,13 +1115,15 @@ function renderBilling(billingRoot, context, data, { state, current, accepted, b
             if (await openPdfMail(context, {state, current, accepted, invoice: true})) await context.refreshCommercial();
         }));
         billingActions.append(billingButton("既存書類で請求管理", async () => {
-            let due;
+            let due, planned;
             if (context.signal) {
                 const values = await readForm("既存書類で請求管理", [
-                    { name: "due", label: "合意した支払期限（未確定の場合は空欄）", type: "date" }
+                    { name: "due", label: "合意した支払期限（未確定の場合は空欄）", type: "date" },
+                    { name: "planned", label: "先方から連絡された支払予定日", type: "date" }
                 ], "請求書を別途発行せずに登録");
                 if (!values) return;
                 due = values.due;
+                planned = values.planned;
             } else {
                 due = window.prompt("合意した支払期限（YYYY-MM-DD）。未確定なら空欄", "");
                 if (due === null || !window.confirm("請求書を別途発行せず、現在の精算額と期限根拠を登録しますか？")) return;
@@ -968,26 +1137,42 @@ function renderBilling(billingRoot, context, data, { state, current, accepted, b
                 invoice_policy: "no_separate_invoice",
                 due_date: due || null,
                 due_basis: due ? { status: "agreed", source: "owner_input" } : { status: "unconfirmed", source: "owner_input" },
-                customer_planned_payment_on: null,
+                customer_planned_payment_on: planned || null,
                 agreement_evidence: { source: "owner_confirmed_existing_document" }
             });
             await context.refreshCommercial();
         }));
     }
     if (billing?.state === "open") {
+        billingActions.append(billingButton("支払期限・予定日を変更", async () => {
+            const values=await readForm("支払期限・予定日の変更",[
+                {name:"due",label:"合意した支払期限（未確定の場合は空欄）",type:"date",value:billing.due_date},
+                {name:"planned",label:"先方から連絡された支払予定日",type:"date",value:billing.customer_planned_payment_on},
+                {name:"reason",label:"変更理由",type:"textarea",required:true},
+                {name:"evidence",label:"合意または先方連絡の根拠",type:"textarea",required:true}
+            ],"根拠を確認して変更");
+            if(!values)return;
+            await api(context,"change_billing_payment_dates",{
+                billing_id:billing.id,expected_revision:state.revision,operation_id:crypto.randomUUID(),
+                due_date:values.due||null,customer_planned_payment_on:values.planned||null,
+                reason:values.reason,evidence:values.evidence
+            });
+            await context.refreshCommercial();
+        }));
         billingActions.append(billingButton("入金を記録", async () => {
             const values = await readForm("手動入金確認", [
-                { name: "date", label: "入金確認日", type: "date", required: true },
+                { name: "date", label: "実際の入金日", type: "date", required: true },
                 { name: "amount", label: "確認した金額（円）", type: "number", min: 1, required: true },
+                methodField,
                 { name: "memo", label: "確認メモ", type: "textarea" }
             ], "入金のみ記録");
             if (!values) return;
-            await api(context, "record_payment", { billing_id: billing.id, operation_id: crypto.randomUUID(), payment_date: values.date, amount_minor: Number(values.amount), payment_method: "bank_transfer", memo: values.memo });
+            await api(context, "record_payment", { billing_id: billing.id, operation_id: crypto.randomUUID(), payment_date: values.date, amount_minor: Number(values.amount), payment_method: values.method, memo: values.memo });
             await context.refreshCommercial();
         }));
-        if (data.payments?.length) billingActions.append(billingButton("誤登録を訂正", async () => {
+        if (records.length) billingActions.append(billingButton("誤登録を訂正", async () => {
             const values = await readForm("入金記録の訂正", [
-                { name: "payment", label: "対象記録", type: "select", options: data.payments.map((item) => [item.id, `${item.payment_date} / ${formatAmount(item.amount_minor, billing.currency)}`]) },
+                { name: "payment", label: "対象記録", type: "select", options: records.map(item=>[item.id,paidText(item)]) },
                 { name: "delta", label: "訂正差額（減額はマイナス）", type: "number", required: true },
                 { name: "reason", label: "訂正理由", type: "textarea", required: true }
             ], "追記で訂正");
@@ -995,26 +1180,35 @@ function renderBilling(billingRoot, context, data, { state, current, accepted, b
             await api(context, "adjust_payment", { billing_id: billing.id, payment_id: values.payment, operation_id: crypto.randomUUID(), delta_minor: Number(values.delta), reason: values.reason });
             await context.refreshCommercial();
         }));
-        if (!context.signal || billing.invoice_policy !== "separate_pdf" || billing.invoice_delivery_state === "sent") billingActions.append(billingButton("案件完了を確認", async () => {
-            const balance = Number(billing.amount_minor) - paid;
+        if (balance>=0&&(!context.signal || billing.invoice_policy !== "separate_pdf" || billing.invoice_delivery_state === "sent")) billingActions.append(billingButton("案件完了を確認", async () => {
+            const additionalPayment=balance>0?[
+                {name:"date",label:"実際の追加入金日",type:"date",required:true},
+                {name:"amount",label:"今回確認した金額（円）",type:"number",min:1,required:true,value:balance},
+                methodField
+            ]:[];
             const values = await readForm("入金確認と案件完了", [
-                { name: "date", label: "追加入金確認日", type: "date", required: balance > 0 },
-                { name: "amount", label: "今回確認した金額（円）", type: "number", min: 0, required: true, value: Math.max(0, balance) },
+                ...additionalPayment,
                 { name: "memo", label: "確認メモ", type: "textarea", required: true }
             ], "全条件を確認して完了");
             if (!values) return;
-            const result = await api(context, "close_case", { billing_id: billing.id, expected_revision: state.revision, operation_id: crypto.randomUUID(), payment_date: values.date || null, new_payment_minor: Number(values.amount), payment_method: Number(values.amount) ? "bank_transfer" : null, memo: values.memo });
+            const result = await api(context, "close_case", { billing_id: billing.id, expected_revision: state.revision, operation_id: crypto.randomUUID(), payment_date: values.date || null, new_payment_minor: Number(values.amount || 0), payment_method: values.method || null, memo: values.memo });
             if (context.signal && result.state !== "closed") throw Error("close_unconfirmed");
             await context.refreshCommercial({ closed: true });
         }, "button button--small"));
+    } else if (billing && data.can_reopen_paid_case && data.case_status === "closed" && state.closed_operation_id && billing.state === "paid") {
+        billingActions.append(billingButton("入金訂正のため案件を再開", async () => {
+            const values = await readForm("入金訂正のため案件を再開", [
+                { name:"reason",label:"再開理由",type:"textarea",required:true,maxLength:2000 }
+            ], "理由を確認して再開");
+            if (!values) return;
+            const result = await api(context, "reopen_paid_case", {
+                billing_id:billing.id,expected_revision:state.revision,operation_id:crypto.randomUUID(),reason:values.reason
+            });
+            if (result.state !== "reopened" || result.billing_id !== billing.id) throw Error("reopen_unconfirmed");
+            await context.refreshCommercial({ reopened:true });
+        }));
     } else if (billing && context.focusBilling) {
         billingActions.append(billingButton("入金記録を見る", () => context.focusBilling()));
-        billingActions.append(billingButton("案件を再開", async () => {
-            const values = await readForm("案件を再開", [{ name: "reason", label: "再開理由", type: "textarea", required: true }], "再開する");
-            if (!values) return;
-            await api(context, "reopen_case", { operation_id: crypto.randomUUID(), reason: values.reason });
-            await context.refreshCommercial();
-        }));
     } else if (!billing && context.focusBilling) billingActions.append(billingButton("請求・精算の詳細へ", () => context.focusBilling()));
     billingRoot.append(billingActions);
     if (context.signal) billingRoot.append(operationStatus);
@@ -1028,7 +1222,7 @@ const render = async (context, data, epoch) => {
     const current = estimates.find((item) => item.id === state.current_estimate_revision_id);
     const billing = (data.billings || []).find((item) => item.state === "open") || data.billings?.[0];
     const confirmation = selectConfirmationContext(data);
-    const { accepted, active, delivery: activeDelivery, receiptDelivery: acceptedReceiptDelivery } = confirmation;
+    const { accepted, active, delivery: activeDelivery, receiptDelivery: acceptedReceiptDelivery, readback } = confirmation;
     const change = data.change_orders?.[0];
     const currentDeliveryIssues = selectCurrentDeliveryIssues({
         outbox: data.outbox,
@@ -1046,8 +1240,7 @@ const render = async (context, data, epoch) => {
         accepted,
         active
     });
-    const paid = (data.payments || []).reduce((sum, item) => sum + Number(item.amount || 0), 0)
-        + (data.adjustments || []).reduce((sum, item) => sum + Number(item.delta_minor || 0), 0);
+    const paid = billingPayments(data,billing).total;
     activeCommercialDraftContext = Object.freeze({
         caseId: activeCaseId,
         state: Object.freeze({ ...state }),
@@ -1128,12 +1321,12 @@ const render = async (context, data, epoch) => {
     estimateRoot.append(estimateActionStatus);
     activeEstimateActionStatus = estimateActionStatus;
 
-    renderBilling(byId("pa-billing-summary"), context, data, { state, current, accepted, billing, paid });
+    renderBilling(byId("pa-billing-summary"), context, data, { state, current, accepted, billing });
 
     const contractRoot = byId("pa-contract-v5-summary");
     contractRoot.replaceChildren();
     const deliveryUnresolved = data.confirmation_preflight?.delivery_outcome_unresolved === true;
-    const confirmationStatus = confirmationDisplayState({ accepted, active, delivery: activeDelivery });
+    const confirmationStatus = confirmationDisplayState(confirmation);
     contractRoot.append(element("span", `pa-commercial__status pa-commercial__status--${confirmationStatus.tone}`, `現在：${confirmationStatus.label}`));
     appendLine(contractRoot, "対象", accepted ? `見積 第${accepted.snapshot?.estimate_revision_number || "?"}版／正式受注確認 #${accepted.version}` : active ? `見積 第${active.snapshot?.estimate_revision_number || "?"}版／正式受注確認 #${active.version}` : current ? `見積 第${current.revision_number}版` : "見積なし");
     if (accepted) appendLine(contractRoot, "成立", dateTime(accepted.confirmed_at));
@@ -1151,7 +1344,7 @@ const render = async (context, data, epoch) => {
         appendLine(contractRoot, "宛先", preflight.recipient || "未取得");
         appendLine(contractRoot, "Gmail thread", preflight.gmail_thread_id || "未結線");
     }
-    if (active) {
+    if (active && readback === "complete") {
         appendLine(contractRoot, "期限", dateTime(active.expires_at));
         const actions = element("div", "pa-commercial__compact-actions");
         actions.append(button("案内内容を確認", () => context.openFileSearch()));
@@ -1190,7 +1383,7 @@ const render = async (context, data, epoch) => {
         }));
         contractRoot.append(actions);
     }
-    if (!active && !accepted && !deliveryUnresolved && current) {
+    if (!active && !accepted && readback === "complete" && !deliveryUnresolved && current) {
         contractRoot.append(button("正式受注確認を発行準備", () => openConfirmationPreview(context), "button button--small"));
         contractRoot.append(button("正式受注確認として送信", () => openConfirmationPreview(context, null, null, DIRECT_CONFIRM_WITH_ESTIMATE), "button button--small"));
     }
@@ -1206,15 +1399,7 @@ const render = async (context, data, epoch) => {
         actions.append(button("実施準備へ", () => context.focusBilling()));
         if (receiptJob?.state === "failed") actions.append(button("確認メールを再送", async () => { await api(context, "dispatch_outbox", { job_id: receiptJob.id }); await context.refreshCommercial(); }));
         if ((!change || change.state === "agreed") && !billing) actions.append(button("受注後の変更提案", () => openChangeProposal(context, state, accepted)));
-        if (change && change.state !== "agreed") actions.append(button("変更合意を記録", async () => {
-            const values = await formDialog("変更合意を記録", [
-                { name: "source", label: "合意根拠", type: "select", options: [["customer_email", "顧客メール"], ["phone_record", "通話記録"], ["signed_document", "署名済み書類"]] },
-                { name: "reference", label: "メールID・記録番号", required: true }
-            ], "合意を記録");
-            if (!values) return;
-            await api(context, "record_change_agreement", { change_order_id: change.id, expected_revision: state.revision, operation_id: crypto.randomUUID(), evidence: { source: values.source, reference: values.reference } });
-            await context.refreshCommercial();
-        }));
+        if (change && change.state !== "agreed") actions.append(button("変更合意を記録",()=>openChangeAgreement(context,state,change)));
         contractRoot.append(actions);
     }
     if (historicalConfirmationIssues.length) {
@@ -1234,7 +1419,7 @@ const render = async (context, data, epoch) => {
     const next = data.case_status === "closed" ? "案件は完了済みです。必要な場合だけ、理由を記録して再開してください。"
         : state.estimate_change_state === "reconfirming" ? "条件再確認中です。新しい見積を作成してください。"
             : !current ? "最初の見積PDF・金額・条件を確認してください。"
-                : !accepted ? confirmationNextAction({ accepted, active, delivery: activeDelivery })
+                : !accepted ? confirmationNextAction(confirmation)
                     : state.fulfillment_state !== "confirmed" ? "開催終了後、実施・追加費用を人が確認してください。"
                         : state.settlement_state !== "confirmed" ? "最終精算額と未処理変更を確認してください。"
                             : !billing ? "請求書を別途発行するか、既存書類を使用するか選択してください。"

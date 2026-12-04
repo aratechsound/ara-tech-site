@@ -38,13 +38,16 @@ function replyFixture({inquiry=OWNER,messages=[yRaw(),kRaw()], mutate}={}) {
     if(method==='GET'&&u.pathname.endsWith('/pa_gmail_message_index')) {
       state.indexReads++;if(mutate)mutate(state,'index');
       assert.equal(u.searchParams.has('inquiry_id'),false,'case filter must never hide other-case attribution');
-      assert.equal(u.searchParams.get('select'),'gmail_message_id,gmail_thread_id,inquiry_id');
+      const fields = u.searchParams.get('select');
+      assert(['gmail_message_id,gmail_thread_id,inquiry_id',
+        'gmail_message_id,gmail_thread_id,inquiry_id,message_source'].includes(fields), 'only ownership and source metadata are read');
       if(state.indexFailure)throw Error('fake_index_read_failure');
       if(state.indexMalformed)return json({});
       const ids=u.searchParams.get('gmail_message_id').slice(4,-1).split(',');
       return json(state.index.filter(r=>ids.includes(r.gmail_message_id)));
     }
     if(method==='GET'&&u.pathname.endsWith('/pa_email_deliveries'))return json([]);
+    if(method==='GET'&&u.pathname.endsWith('/pa_case_progress'))return json([]);
     if(method==='GET'&&u.pathname.endsWith('/pa_inquiry_audit'))return json([]);
     if(method==='POST'&&u.pathname.endsWith('/rpc/paui041_record_linked_sync')) {
       const data=JSON.parse(opts.body);assert.equal(data.p_case,inquiry.id);assert.equal(data.p_actor,ACTOR);

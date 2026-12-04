@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -10,6 +10,7 @@ const { caseTransport, installCommercialMigrations } = require('../validate-ara-
 const publicIntake = require('../../api/pa-inquiry.js');
 const paMail = require('../../api/pa-mail.js');
 const paGmail = require('../../api/pa-gmail.js');
+const scheduleResponse = require('../../api/pa-schedule-response.js');
 const { normalizeMessage } = require('../../api/_pa-gmail.cjs');
 const { decodedParameter } = require('../../api/_pa-filename.cjs');
 const { createReadHandler } = require('../../api/_pa-workspace-read.cjs');
@@ -24,10 +25,18 @@ const { sha } = require('../../api/_pa-contract-pdf.cjs');
 const root = path.resolve(__dirname, '../..');
 const email = 'public-customer@example.invalid';
 const intakeReplyWidth = Number(process.argv.find(arg=>arg.startsWith('--paui098='))?.split('=')[1]||0);
+const intakeHistoryWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114='))?.split('=')[1]||0);
+const scale200=process.argv.includes('--paui114-scale200');
+const intakeFormWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-form='))?.split('=')[1]||(scale200?720:0));
+const intakeDraftWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-draft='))?.split('=')[1]||0);
 const readonlyToken = 'fixture-admin-workspace-proof';
 const eventName = 'ブラウザ総合検証の合成イベント';
 const replyBody = 'お問い合わせありがとうございます。会場について確認します。';
 const incomingBody = 'ご返信ありがとうございます。見積書をお願いします。';
+const longInquiry = '第1段落。日本語の住所と依頼内容を説明します。\n\n'+
+  '非常に長い催事の準備とご相談。'.repeat(46)+'\n\n末尾を確認します。';
+const longVenueAddress='広島県架空市検証地区中央公園運営管理棟'.repeat(7)+'末尾';
+const longOrganization='架空地域文化芸術企画運営協議会'.repeat(9)+'末尾';
 const types = {
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.json': 'application/json'
@@ -45,18 +54,19 @@ function jsonAdapter(response) {
 async function fillIntake(page) {
   for (const [id, value] of Object.entries({
     'event-name': eventName, 'event-date': '2026-11-01',
-    'venue-name': '隔離検証会場', 'venue-address': '隔離検証住所',
-    'event-overview': '公開フォームから登録する隔離試験です。',
-    'organizer-name': '検証担当者', 'organizer-email': email, 'organizer-phone': '0000000000'
+    'venue-name': '隔離検証会場', 'venue-address': scale200?longVenueAddress:'隔離検証住所',
+    'event-overview': intakeFormWidth ? longInquiry : '公開フォームから登録する隔離試験です。',
+    'organizer-name': scale200?longOrganization:'検証担当者', 'organizer-email': email, 'organizer-phone': '0000000000'
   })) await page.locator('#' + id).fill(value);
   await page.locator('#time-undecided').check();
   await page.locator('#attendance').selectOption('21〜50名');
   await page.locator('#requester-relation').selectOption('主催者本人');
   for (const [name, value] of Object.entries({
     venue_type: '屋内', event_status: '検討中', requested_services: 'PA・音響',
-    organizer_type: '個人', requester_authority: 'ある', contact_source: 'organizer',
+    organizer_type: scale200?'団体・事業者':'個人', requester_authority: 'ある', contact_source: 'organizer',
     preferred_contact_method: 'メール', payer_source: 'contact'
   })) await page.locator(`[name="${name}"][value="${value}"]`).check();
+  if(scale200)await page.locator('#organizer-representative').fill('検証担当者');
   await page.locator('#confirmation-consent').check();
   await page.getByRole('button', { name: '入力内容を確認する' }).click();
 }
@@ -86,7 +96,7 @@ function sentPdf(mime) {
   return Buffer.from(data.replace(/\s/gu, ''), 'base64');
 }
 
-async function runCommerce({ page, browser, origin, inquiry, rows, sent, separateInvoice }) {
+async function runCommerce({ page, browser, origin, inquiry, rows, sent, separateInvoice, multiplePayments }) {
   const caseId = inquiry.id;
   const pdf = await PDFDocument.create();
   pdf.addPage().drawText('Synthetic event JPY 110,000', { x: 45, y: 730 });
@@ -94,9 +104,35 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   const mainThread = sent.at(-1).threadId;
   const click = (name, scope = page) => scope.getByRole('button', { name, exact: true }).click();
   const tab = async (name, action) => { await click(name); await click(action); };
+  const listCase=page.locator('[data-case="'+caseId+'"]');
+  const caseRead=origin+'/api/pa-mail?surface=commercial&view=case&case_id='+caseId;
+  const transact=(data,token='fixture-admin')=>page.request.post(origin+'/api/pa-mail?surface=commercial',{
+    data,headers:{origin,authorization:'Bearer '+token}
+  });
+  const getCase=async()=>{
+    const response=await page.request.get(caseRead,{headers:{authorization:'Bearer fixture-admin'}});
+    assert.equal(response.status(),200,await response.text());
+    return (await response.json()).result;
+  };
+  const legacyBridge=process.argv.includes('--paui114-legacy-bridge');
+  if(legacyBridge){
+    await rows("update pa_case_progress set estimate_approved_on='2026-11-03',booking_confirmed_on='2026-11-05' where inquiry_id=$1",[caseId]);
+    await page.reload();
+    await page.locator('#head-state').getByText('旧工程の受注記録・正式確認待ち',{exact:true}).waitFor();
+    assert.equal((await getCase()).summary.accepted_contract_id,null);
+    await click('請求・入金');
+    await click('請求・入金の操作');
+    await page.getByText('正式受注の成立後に請求・入金を操作できます。',{exact:true}).waitFor();
+  }
   await tab('見積・受注', '正式受注の操作');
+  if(legacyBridge){
+    await page.locator('[data-legacy-order]').getByText('2026-11-03',{exact:true}).waitFor();
+    await page.locator('[data-legacy-order]').getByText('2026-11-05',{exact:true}).waitFor();
+  }
   await reviewPdf(page, '見積書', quote, '隔離見積書 日本語.pdf');
   await page.getByText(/見積書送信済み/u).waitFor();
+  await listCase.getByText('見積 第1版',{exact:true}).waitFor();
+  await page.locator('#estimate-commercial').getByText('第1版（現行）',{exact:false}).waitFor();
   assert.equal(sent.length, 4);
   assert.equal(sent.at(-1).threadId, mainThread);
   assert.deepEqual(sentPdf(sent.at(-1).mime), quote);
@@ -107,6 +143,66 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   await review.getByLabel('上記の内容を確認しました。').check();
   await click('この内容で正式受注確認を発行する（送信しない）', review);
   await click('正式受注確認を発行する（送信しない）', page.locator('.pa-confirmation-final-dialog'));
+  if(process.argv.includes('--paui114-estimates')){
+    await page.getByRole('button',{name:'正式受注確認を送る',exact:true}).waitFor();
+    const active=await getCase();
+    const previous=active.summary.current_estimate_revision_id;
+    const issue=await transact({action:'issue_estimate',case_id:caseId,expected_revision:active.state.revision,
+      expected_current:previous,operation_id:randomUUID(),document_id:randomUUID(),filename:'承認前の変更.pdf',
+      content_base64:quote.toString('base64'),sha256:sha(quote),amount_minor:110000,currency:'JPY',
+      tax_basis:'tax_included',conditions:{test:'candidate'},source_kind:'managed_send',confirmation_mode:'DIRECT_CONFIRM_WITH_ESTIMATE',
+      body:'検証用の登録',cc_addresses:[]});
+    assert.equal((await issue.json()).code,'confirmation_already_active');
+    const candidates=await (await transact({action:'recovery_candidates',case_id:caseId})).json();
+    const source=candidates.result.find(item=>item.filename==='隔離見積書 日本語.pdf');
+    assert(source,'The fixture indexes the exact original from the estimate delivery');
+    const recovery=await transact({action:'recover_estimate',case_id:caseId,expected_revision:active.state.revision,
+      expected_current:previous,operation_id:randomUUID(),document_id:randomUUID(),mode:'current',
+      amount_minor:110000,currency:'JPY',tax_basis:'tax_included',conditions:{test:'alternative'},
+      gmail_message_id:source.gmail_message_id,gmail_attachment_id:source.gmail_attachment_id});
+    assert.equal((await recovery.json()).code,'confirmation_already_active');
+    assert.equal((await getCase()).summary.active_offer_id,active.summary.active_offer_id);
+    await click('送信済みメールから見積を登録');
+    const recoveryDialog=page.getByRole('dialog',{name:'送信済みメールから見積を登録'});
+    await recoveryDialog.getByRole('combobox',{name:'送信済みPDF'}).waitFor();
+    const sourceIndex=candidates.result.findIndex(item=>item===source);
+    await recoveryDialog.getByRole('combobox',{name:'送信済みPDF'}).selectOption(String(sourceIndex));
+    assert.equal(await recoveryDialog.getByRole('radio',{name:'現在の見積として登録'}).count(),0);
+    const manualAmount=recoveryDialog.getByLabel('見積金額（円）',{exact:false});
+    await page.waitForFunction(()=>!document.querySelector('.pa-recovery-dialog button[type=submit]')?.disabled||
+      !document.querySelector('.pa-recovery-dialog input[name=amount]')?.disabled);
+    if(await manualAmount.isVisible())await manualAmount.fill('110000');
+    await click('再送せず登録',recoveryDialog);
+    await recoveryDialog.waitFor({state:'hidden'});
+    await click('確認を失効して見積を改訂');
+    const revision=page.getByRole('dialog',{name:'正式受注確認の失効と見積改訂'});
+    await revision.getByLabel('改訂理由',{exact:false}).fill('隔離検証で顧客との条件を見直す');
+    await click('確認を失効して改訂を開始',revision);
+    await page.getByRole('button',{name:'見積原本を登録（送信しない）',exact:true}).waitFor();
+    const draft=await getCase();
+    assert.equal(draft.summary.active_offer_id,null);
+    assert.equal(draft.state.estimate_change_state,'reconfirming');
+    assert.equal(draft.summary.current_estimate_revision_id,previous);
+    assert.equal(draft.offers.find(offer=>offer.id===active.summary.active_offer_id).state,'revoked');
+    assert.equal(sent.length,4);
+    const evidence=await rows('select registration_mode from pa_estimate_delivery_evidence where inquiry_id=$1',[caseId]);
+    assert.deepEqual(evidence,[{registration_mode:'historical'}]);
+    await click('見積原本を登録（送信しない）');
+    const registration=page.getByRole('dialog',{name:'見積原本を登録',exact:true});
+    await click('金額を表示・入力',registration);
+    await registration.getByLabel('税込金額（円）').fill('110000');
+    await registration.locator('input[type=file]').setInputFiles({name:'隔離改訂見積.pdf',mimeType:'application/pdf',buffer:quote});
+    const readback=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>data.result.summary.current_estimate_revision_id!==previous));
+    await click('原本を登録（メールは送信しない）',registration);
+    await readback;
+    const next=await getCase();
+    assert(next.summary.current_estimate_version>active.summary.current_estimate_version);
+    assert.equal(next.estimates.find(estimate=>estimate.id===next.summary.current_estimate_revision_id).delivery,null);
+    assert.equal(next.estimates.find(estimate=>estimate.id===previous).delivery.state,'sent');
+    assert.equal(sent.length,4);
+    return {activeProtected:true,legacyPdfRecoveredAsHistory:true,explicitRevision:true,simulatedSends:sent.length};
+  }
   await click('正式受注確認を送る');
   assert.equal(sent.length, 4);
   review = page.locator('.pa-confirmation-preview-dialog');
@@ -168,13 +264,142 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   assert.equal(contract.snapshot.estimate.sha256, sha(quote));
 
   await page.reload();
+  await listCase.getByText('見積 第1版 / 同意 第1版',{exact:true}).waitFor();
+  const acceptedLabel='顧客同意済み / 見積 第1版';
+  await page.locator('#estimate-commercial').getByText(acceptedLabel,{exact:true}).waitFor();
+  const inspector=page.locator('#inspector');
+  if(await inspector.isVisible())await inspector.getByText(acceptedLabel,{exact:true}).waitFor();
+  const accepted=await getCase();
+  assert.equal(accepted.summary.accepted_contract_id,accepted.offers.find(offer=>offer.state==='accepted').id);
+  assert.equal(accepted.summary.accepted_estimate_revision_id,accepted.summary.current_estimate_revision_id);
+  if(legacyBridge){
+    const [preserved]=await rows('select estimate_approved_on::text,booking_confirmed_on::text from pa_case_progress where inquiry_id=$1',[caseId]);
+    assert.deepEqual(preserved,{estimate_approved_on:'2026-11-03',booking_confirmed_on:'2026-11-05'});
+    const legacyEvidence=await rows("select details from pa_inquiry_audit where inquiry_id=$1 and action='legacy_order_evidence_preserved'",[caseId]);
+    assert.equal(legacyEvidence.length,1);
+    assert.equal(legacyEvidence[0].details.previous_estimate_approved_on,'2026-11-03');
+    assert.equal(legacyEvidence[0].details.accepted_contract_id,accepted.summary.accepted_contract_id);
+    await click('見積・受注');
+    await page.locator('[data-legacy-order]').getByText('2026-11-05',{exact:true}).waitFor();
+  }
+  if(process.argv.includes('--paui114-change')){
+    const runSettlement=async amount=>{
+      await click('実施・精算を確認');
+      const panel=page.getByRole('dialog',{name:'実施・精算確認',exact:true});
+      await click('金額を表示・入力',panel);
+      assert.equal(await panel.getByLabel('最終精算額（円）').inputValue(),String(amount));
+      await panel.getByLabel('確認根拠').fill('実施・精算確認の合成記録');
+      const confirmed=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+        response.json().then(data=>Number(data.result.state.final_settlement_minor)===amount));
+      await click('実施・精算を確定',panel);
+      await confirmed;
+    };
+    await tab('請求・入金','請求・入金の操作');
+    await runSettlement(110000);
+    const unpreviewed=await transact({action:'create_confirmed_change_proposal',case_id:caseId});
+    assert.equal((await unpreviewed.json()).code,'invalid_confirmation');
+    await tab('見積・受注','正式受注の操作');
+    await click('受注後の変更提案');
+    const proposal=page.getByRole('dialog',{name:'受注後の変更提案'});
+    await click('金額を表示・入力',proposal);
+    await proposal.getByLabel('追加変更額（円）').fill('10000');
+    await proposal.getByLabel('変更条件').fill('隔離試験の追加機材');
+    await proposal.locator('input[type=file]').setInputFiles({name:'隔離変更見積.pdf',mimeType:'application/pdf',buffer:quote});
+    await click('送信内容を確認',proposal);
+    const preview=page.getByRole('dialog',{name:'変更提案の送付内容'});
+    const send=preview.getByRole('button',{name:'変更提案を送信する',exact:true});
+    await preview.getByText('隔離変更見積.pdf').waitFor();
+    assert.equal(await send.isDisabled(),true);
+    await click('本文・金額を表示',preview);
+    assert.equal(await preview.locator('iframe').getAttribute('sandbox'),'');
+    await send.click();
+    await page.getByRole('button',{name:'変更合意を記録',exact:true}).waitFor();
+    assert.equal(sent.length,7);
+    assert.equal(sent.at(-1).threadId,mainThread);
+    assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
+    const pending=await getCase();
+    assert.equal(pending.state.unresolved_changes,true);
+    assert.equal(pending.state.settlement_state,'unsettled');
+    assert.equal(pending.state.final_settlement_minor,null);
+    await click('変更合意を記録');
+    const agreement=page.getByRole('dialog',{name:'変更合意を記録'});
+    await agreement.getByLabel('合意根拠').selectOption('customer_email');
+    await agreement.getByLabel('メールID・記録番号').fill('隔離試験の顧客合意メール');
+    const agreedRequest=page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().postDataJSON()?.action==='record_change_agreement');
+    await click('確認した合意を記録',agreement);
+    const done=await agreedRequest;
+    assert.equal(done.status(),200,await done.text());
+    const committed=done.request().postDataJSON();
+    assert.equal((await (await transact(committed)).json()).result.already_committed,true);
+    const changedEvidence=await transact({...committed,evidence:{...committed.evidence,reference:'別の合意'}});
+    assert.equal((await changedEvidence.json()).code,'idempotency_payload_mismatch');
+    const agreed=await getCase();
+    assert.equal(agreed.change_orders[0].state,'agreed');
+    assert.equal(agreed.summary.accepted_contract_id,accepted.summary.accepted_contract_id);
+    assert.equal(agreed.summary.accepted_estimate_revision_id,accepted.summary.accepted_estimate_revision_id);
+    await tab('請求・入金','請求・入金の操作');
+    await runSettlement(120000);
+    await click('既存書類で請求管理');
+    const billing=page.getByRole('dialog',{name:'既存書類で請求管理',exact:true});
+    const invoiced=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>Number(data.result.summary.amount_minor)===120000));
+    await click('請求書を別途発行せずに登録',billing);
+    await invoiced;
+    assert.equal((await rows('select snapshot from pa_contracts where inquiry_id=$1',[caseId]))[0].snapshot.estimate.sha256,sha(quote));
+    assert.equal(sent.length,7);
+    return {confirmedChange:true,reasonRequired:true,priorSettlementInvalidated:true,unchangedAgreement:true,
+      revisedBillingAmount:120000,simulatedSends:sent.length};
+  }
   await tab('請求・入金', '請求・入金の操作');
+  if(multiplePayments){
+    await click('前払いを記録');
+    const prepayment=page.getByRole('dialog',{name:'前払いの手動確認'});
+    await click('金額を表示・入力',prepayment);
+    await prepayment.getByLabel('実際の入金日').fill('2026-11-01');
+    await prepayment.getByLabel('確認した前払い額（円）').fill('10000');
+    await prepayment.getByLabel('入金方法').selectOption('bank_transfer');
+    await prepayment.getByLabel('確認メモ').fill('隔離ブラウザで銀行振込を確認');
+    await click('前払いとして記録',prepayment);
+    await prepayment.waitFor({state:'hidden'});
+  }
   await click('実施・精算を確認');
   const settlement = page.getByRole('dialog', { name: '実施・精算確認', exact: true });
   await click('金額を表示・入力', settlement);
   assert.equal(await settlement.getByLabel('最終精算額（円）').inputValue(), '110000');
   await settlement.getByLabel('確認根拠').fill('隔離ブラウザで実施を確認');
+  let legacyPage;
+  if(process.argv.includes('--paui114-legacy-race')){
+    legacyPage=await page.context().newPage();
+    await legacyPage.route('**/js/pa-admin.js?**',route=>route.fulfill({
+      contentType:'text/javascript',
+      body:`import {renderCommercialWorkspace} from '/js/pa-commercial-admin.js';
+        document.getElementById('login-panel').classList.add('hidden');
+        for(const id of ['dashboard','detail-card'])document.getElementById(id).classList.remove('hidden');
+        const inquiry={id:${JSON.stringify(caseId)},status:'active'};
+        renderCommercialWorkspace({case:inquiry,getCurrentCase:()=>inquiry,getAccessToken:async()=>'fixture-admin'});`
+    }));
+    await legacyPage.goto(origin+'/pa-admin-legacy.html?case='+caseId);
+    await legacyPage.getByRole('tab',{name:'請求',exact:true}).click();
+    await legacyPage.getByRole('button',{name:'実施・精算を確認',exact:true}).click();
+    const legacySettlement=legacyPage.getByRole('dialog',{name:'実施・精算確認',exact:true});
+    await legacySettlement.getByLabel('最終精算額（円）').fill('125000');
+    await legacySettlement.getByLabel('確認根拠').fill('旧画面に残った隔離試験の確認');
+  }
+  const settlementWrite = () => page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+    response.request().method()==='POST'&&response.request().postDataJSON()?.action==='confirm_settlement');
+  const modernResult=legacyPage?settlementWrite():null;
   await click('実施・精算を確定', settlement);
+  if(legacyPage){
+    assert.equal((await modernResult).status(),200);
+    const legacyResult=legacyPage.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().method()==='POST'&&response.request().postDataJSON()?.action==='confirm_settlement');
+    await legacyPage.getByRole('button',{name:'実施・精算を確定',exact:true}).click();
+    assert.equal((await (await legacyResult).json()).code,'commercial_state_changed');
+    assert.equal(Number((await getCase()).state.final_settlement_minor),110000);
+    await legacyPage.close();
+    console.log('PAUI-114: verified that a stale legacy settlement cannot overwrite CASE DESK.');
+  }
   if (separateInvoice) {
     await reviewPdf(page, '請求書', quote, '隔離請求書 日本語.pdf');
     await page.getByText('請求書PDF・送信済み').waitFor();
@@ -188,26 +413,211 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     await click('請求書を別途発行せずに登録', billing);
     assert.equal(sent.length, 6);
   }
+  if(process.argv.includes('--paui114-overpay')){
+    await click('入金を記録');
+    const payment=page.getByRole('dialog',{name:'手動入金確認',exact:true});
+    await click('金額を表示・入力',payment);
+    await payment.getByLabel('実際の入金日').fill('2026-11-05');
+    await payment.getByLabel('確認した金額（円）').fill('111000');
+    await payment.getByLabel('入金方法').selectOption('bank_transfer');
+    await payment.getByLabel('確認メモ').fill('隔離試験の入金入力');
+    await click('入金のみ記録',payment);
+    await listCase.getByText(/過払あり/u).waitFor();
+    await page.locator('#commercial-actions-host').getByText('過払額：',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'案件完了を確認',exact:true}).count(),0);
+    const excess=await getCase();
+    assert.equal(Number(excess.summary.paid_minor),111000);
+    assert.equal(Number(excess.summary.balance_minor),-1000);
+    await click('誤登録を訂正');
+    const correction=page.getByRole('dialog',{name:'入金記録の訂正'});
+    await click('金額を表示・入力',correction);
+    await correction.getByLabel('対象記録').selectOption(excess.payments[0].id);
+    await correction.getByLabel('訂正差額（減額はマイナス）').fill('-1000');
+    await correction.getByLabel('訂正理由').fill('入力額を元の入金証拠と照合し訂正した隔離記録');
+    await click('追記で訂正',correction);
+    await listCase.getByText(/残額なし/u).waitFor();
+    await click('案件完了を確認');
+    const final=page.getByRole('dialog',{name:'入金確認と案件完了',exact:true});
+    assert.equal(await final.getByLabel('実際の追加入金日').count(),0);
+    await final.getByLabel('確認メモ').fill('訂正後の精算を確認した隔離記録');
+    await click('全条件を確認して完了',final);
+    await page.locator('#head-state').filter({hasText:/入金確認済みで完了/u}).waitFor();
+    const settled=await getCase();
+    assert.deepEqual(settled.payments,excess.payments);
+    assert.equal(settled.adjustments.length,1);
+    assert.equal(Number(settled.summary.balance_minor),0);
+    return {overpaidDisplayed:true,closeBlockedUntilCorrection:true,originalPaymentPreserved:true,
+      zeroBalanceClose:true,simulatedSends:sent.length};
+  }
 
+  if(multiplePayments){
+    await click('支払期限・予定日を変更');
+    const dates=page.getByRole('dialog',{name:'支払期限・予定日の変更'});
+    await dates.getByLabel('合意した支払期限（未確定の場合は空欄）').fill('2026-12-10');
+    await dates.getByLabel('先方から連絡された支払予定日').fill('2026-12-08');
+    await dates.getByLabel('変更理由').fill('隔離検証の期日変更');
+    await dates.getByLabel('合意または先方連絡の根拠').fill('合成の連絡記録 #2026-01');
+    const dateResponse=page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().postDataJSON()?.action==='change_billing_payment_dates');
+    await click('根拠を確認して変更',dates);
+    const dateResult=await dateResponse;
+    assert.equal(dateResult.status(),200,await dateResult.text());
+    const payload=dateResult.request().postDataJSON();
+    const repeat=await transact(payload);
+    assert.equal((await repeat.json()).result.already_committed,true);
+    const stale=await transact({...payload,operation_id:randomUUID(),due_date:'2026-12-11'});
+    assert.equal((await stale.json()).code,'billing_revision_changed');
+    const [dateAudit]=await rows("select details from pa_inquiry_audit where inquiry_id=$1 and action='billing_payment_dates_updated'",[caseId]);
+    assert.equal(dateAudit.details.previous.due_date,'2026-11-30');
+    assert.equal(dateAudit.details.requested.planned_date,'2026-12-08');
+    assert.equal(dateAudit.details.requested.reason,'隔離検証の期日変更');
+    const [actualDates]=await rows('select due_date::text,customer_planned_payment_on::text from pa_billings where inquiry_id=$1',[caseId]);
+    assert.deepEqual(actualDates,{due_date:'2026-12-10',customer_planned_payment_on:'2026-12-08'});
+
+    await click('入金を記録');
+    const payment=page.getByRole('dialog',{name:'手動入金確認'});
+    await click('金額を表示・入力',payment);
+    await payment.getByLabel('実際の入金日').fill('2026-11-05');
+    await payment.getByLabel('確認した金額（円）').fill('20000');
+    await payment.getByLabel('入金方法').selectOption('other');
+    await payment.getByLabel('確認メモ').fill('隔離ブラウザでその他の入金を確認');
+    await click('入金のみ記録',payment);
+    await click('誤登録を訂正');
+    const correction=page.getByRole('dialog',{name:'入金記録の訂正'});
+    const [partial]=await rows("select id from pa_payment_records where inquiry_id=$1 and payment_method='other'",[caseId]);
+    await click('金額を表示・入力',correction);
+    await correction.getByLabel('対象記録').selectOption(partial.id);
+    await correction.getByLabel('訂正差額（減額はマイナス）').fill('-3000');
+    await correction.getByLabel('訂正理由').fill('隔離ブラウザで入金額の誤入力を訂正');
+    const refreshed=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>Number(data.result.summary.balance_minor)===83000));
+    await click('追記で訂正',correction);
+    await refreshed;
+    await correction.waitFor({state:'hidden'});
+    await page.locator('#commercial-actions-host').getByText('残額：',{exact:true}).waitFor();
+    await listCase.getByText(/残額あり/u).waitFor();
+    const corrected=await getCase();
+    assert.equal(Number(corrected.summary.paid_minor),27000);
+    assert.equal(Number(corrected.summary.balance_minor),83000);
+    const invoice=page.locator('#invoice-commercial');
+    await invoice.getByText('有効入金額',{exact:true}).waitFor();
+    assert.doesNotMatch(await invoice.innerText(),/27,000|83,000/u);
+    await click('この画面の金額を表示');
+    await invoice.getByText(/83,000/u).waitFor();
+    await page.locator('#commercial-actions-host p').filter({hasText:/残額：.*83,000/u}).waitFor();
+  }
   await click('案件完了を確認');
   const close = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
   await click('金額を表示・入力', close);
-  await close.getByLabel('追加入金確認日').fill('2026-11-12');
-  await close.getByLabel('確認メモ').fill('隔離ブラウザで銀行振込を確認');
+  await close.getByLabel('実際の追加入金日').fill('2026-11-12');
+  if(multiplePayments)assert.equal(await close.getByLabel('今回確認した金額（円）').inputValue(),'83000');
+  await close.getByLabel('入金方法').selectOption('cash');
+  await close.getByLabel('確認メモ').fill('隔離ブラウザで現金の入金を確認');
   await click('全条件を確認して完了', close);
   const closed = page.locator('#head-state').filter({ hasText: /^入金確認済みで完了$/u });
   await closed.waitFor();
   await page.reload();
   await closed.waitFor();
+  await page.locator('#toggle-filters').click();
+  await page.locator('#filter').selectOption('completed');
+  await listCase.getByText(/残額なし/u).waitFor();
+  assert.equal(Number((await getCase()).summary.balance_minor),0);
   const [billing] = await rows('select invoice_policy,state from pa_billings where inquiry_id=$1', [caseId]);
   assert.equal(billing.invoice_policy, separateInvoice ? 'separate_pdf' : 'no_separate_invoice');
   assert.equal(billing.state, 'paid');
   assert.equal((await rows('select status from pa_inquiries where id=$1', [caseId]))[0].status, 'closed');
-  assert.equal((await rows('select count(*)::int as count from pa_payment_records where inquiry_id=$1', [caseId]))[0].count, 1);
+  const recorded=await rows('select payment_method,payment_date,amount from pa_payment_records where inquiry_id=$1 order by payment_date',[caseId]);
+  assert.deepEqual(recorded.map(row=>[row.payment_method,Number(row.amount)]),
+    multiplePayments?[['bank_transfer',10000],['other',20000],['cash',83000]]:[['cash',110000]]);
+  if(multiplePayments){
+    const [correction]=await rows('select delta_minor,reason from pa_payment_adjustments where inquiry_id=$1',[caseId]);
+    assert.equal(Number(correction.delta_minor),-3000);
+    assert.match(correction.reason,/誤入力を訂正/);
+  }
+  const testReopen=process.argv.includes('--paui114-reopen');
+  if(testReopen){
+    const savedSchedule=process.argv.includes('--paui114-reopen-scheduled');
+    if(savedSchedule){
+      const [delivery]=await rows(`insert into pa_email_deliveries(
+        inquiry_id,message_type,dedupe_key,recipient,subject,body,status,sent_at,gmail_message_id
+      ) values($1,'schedule_result_confirmed',$2,'fixture@example.invalid','隔離日程確認','合成通知の原文','sent',now(),'fixture-schedule-proof')
+      returning id`,[caseId,'fixture-reopen-schedule-'+caseId]);
+      await rows('update pa_inquiries set schedule_result_delivery_id=$2 where id=$1',[caseId,delivery.id]);
+    }
+    await assert.rejects(rows("update pa_inquiries set status='reviewing' where id=$1",[caseId]),/paid case cannot be reopened/);
+    const before=await getCase();
+    const input={action:'reopen_paid_case',case_id:caseId,billing_id:before.summary.billing_id,
+      expected_revision:before.state.revision,operation_id:randomUUID(),reason:'隔離試験の入金訂正'};
+    assert.equal((await transact(input,'not-the-owner')).status(),401);
+    const owner=process.env.PA_MAIL_OWNER_USER_ID;
+    process.env.PA_MAIL_OWNER_USER_ID=randomUUID();
+    try{
+      assert.equal((await transact(input)).status(),401);
+      assert.equal((await getCase()).can_reopen_paid_case,false);
+    }finally{process.env.PA_MAIL_OWNER_USER_ID=owner;}
+    assert.equal((await transact({...input,reason:'  '})).status(),400);
+    const stale=await transact({...input,expected_revision:before.state.revision-1});
+    assert.equal((await stale.json()).code,'billing_revision_changed');
+    const foreign=await transact({...input,billing_id:randomUUID()});
+    assert.equal((await foreign.json()).code,'case_reopen_not_allowed');
+    assert.equal((await getCase()).summary.case_status,'closed');
+
+    await click('請求・入金の操作');
+    await click('入金訂正のため案件を再開');
+    const reopen=page.getByRole('dialog',{name:'入金訂正のため案件を再開'});
+    await reopen.getByLabel('再開理由').fill(input.reason);
+    const saved=page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().postDataJSON()?.action==='reopen_paid_case');
+    await click('理由を確認して再開',reopen);
+    const reopened=await saved;
+    assert.equal(reopened.status(),200,await reopened.text());
+    const savedInput=reopened.request().postDataJSON();
+    assert.equal((await (await transact(savedInput)).json()).result.already_committed,true);
+    assert.equal((await (await transact({...savedInput,reason:'理由が異なります'})).json()).code,'idempotency_payload_mismatch');
+    await page.getByRole('button',{name:'誤登録を訂正',exact:true}).waitFor();
+    const after=await getCase();
+    assert.equal(after.summary.case_status,savedSchedule?'schedule_confirmed':'reviewing');
+    assert.equal((await rows('select current_step from pa_case_progress where inquiry_id=$1',[caseId]))[0].current_step,13);
+    assert.equal(after.summary.billing_state,'open');
+    assert.deepEqual(after.payments,before.payments);
+    assert.deepEqual(after.adjustments,before.adjustments);
+    assert.equal(after.summary.accepted_contract_id,before.summary.accepted_contract_id);
+    const audit=await rows("select details from pa_inquiry_audit where action='case_reopened_v5' and inquiry_id=$1",[caseId]);
+    assert.equal(audit.length,1);
+    assert.equal(audit[0].details.reason,input.reason);
+    assert.equal(audit[0].details.payments_preserved,true);
+    assert.equal(audit[0].details.contract_preserved,true);
+    const notClosed=await transact({...savedInput,expected_revision:after.state.revision,operation_id:randomUUID()});
+    assert.equal((await notClosed.json()).code,'case_reopen_not_allowed');
+    await click('誤登録を訂正');
+    const correction=page.getByRole('dialog',{name:'入金記録の訂正'});
+    await click('金額を表示・入力',correction);
+    await correction.getByLabel('対象記録').selectOption(after.payments.find(row=>row.payment_method==='cash').id);
+    await correction.getByLabel('訂正差額（減額はマイナス）').fill('-1000');
+    await correction.getByLabel('訂正理由').fill('隔離試験の再開後に現金の記録を訂正');
+    const corrected=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>Number(data.result.summary.balance_minor)===1000));
+    await click('追記で訂正',correction);
+    await corrected;
+    await click('案件完了を確認');
+    await click('金額を表示・入力',close);
+    assert.equal(await close.getByLabel('今回確認した金額（円）').inputValue(),'1000');
+    await close.getByLabel('実際の追加入金日').fill('2026-11-13');
+    await close.getByLabel('入金方法').selectOption('cash');
+    await close.getByLabel('確認メモ').fill('隔離試験で訂正後の入金を再確認');
+    await click('全条件を確認して完了',close);
+    await closed.waitFor();
+    const reclosed=await getCase();
+    assert.equal(Number(reclosed.summary.balance_minor),0);
+    assert.equal(reclosed.payments.length,before.payments.length+1);
+    assert.equal(reclosed.adjustments.length,before.adjustments.length+1);
+    assert.equal(reclosed.summary.accepted_contract_id,before.summary.accepted_contract_id);
+  }
   assert.equal(sent.length, separateInvoice ? 7 : 6);
   return {
     policy: billing.invoice_policy, customerConsent: true, quoteDownloadMatches: true,
-    receiptPdfDownload: true, closedAfterReload: true, simulatedSends: sent.length
+    receiptPdfDownload: true, closedAfterReload: true, commercialReadbackShared: true, reopenedInDesk:testReopen,legacyEvidencePreserved:legacyBridge,
+    simulatedSends: sent.length
   };
 }
 
@@ -217,20 +627,30 @@ async function main() {
   const transport = caseTransport(fixture);
   const oldFetch = global.fetch;
   let failOAuth = false;
+  let failFollowUpRead = false;
+  let failAttachmentRead = false;
   global.fetch = (target, options) => {
-    if (failOAuth && new URL(target).hostname === 'oauth2.googleapis.com') {
+    const url = new URL(target);
+    if (failOAuth && url.hostname === 'oauth2.googleapis.com') {
+      return Promise.resolve({ ok:false, status:503, json:async () => ({}) });
+    }
+    if (failFollowUpRead && url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/messages/fixture_sent_3')) {
       return Promise.resolve({ ok:false, status:503, json:async () => ({}) });
     }
     return transport.fetchImpl(target, options);
   };
+  const mailProvider = createProvider(transport.fetchImpl);
   const readonlyHandler = createReadHandler({
     key:'sb_publishable_fixture',
-    provider:createProvider(transport.fetchImpl),
+    provider:{...mailProvider,attachment:args=>{
+      if(failAttachmentRead)throw Error('Fixture attachment read unavailable');
+      return mailProvider.attachment(args);
+    }},
     fetchImpl:async (target,options)=>{
       const source=new URL(target);
       assert.equal(source.origin,'https://kogbnremsouajxxsgxro.supabase.co');
       assert.equal(options.method,'GET');
-      assert.equal(options.headers.authorization,'Bearer '+readonlyToken);
+      assert(['Bearer '+readonlyToken,'Bearer fixture-admin'].includes(options.headers.authorization));
       return fixture.fetchImpl('https://fixture.invalid'+source.pathname+source.search,{
         ...options,headers:{...options.headers,authorization:'Bearer fixture-admin'}
       });
@@ -246,6 +666,7 @@ async function main() {
     ['/api/pa-inquiry', publicIntake], ['/api/pa-mail', paMail],
     ['/api/pa-gmail', paGmail], ['/api/pa-contract', contract]
   ]);
+  handlers.set('/api/pa-schedule-response',scheduleResponse);
   // Model the Desk's GET projections from the same isolated database.
   // Public registration, preview, dispatch and linked sync use the actual HTTP handlers.
   async function readProjection(route) {
@@ -293,28 +714,55 @@ async function main() {
     if (surface === 'case' && detail === 'payments') {
       return rows('select * from pa_payment_records where inquiry_id=$1', [id]);
     }
+    if (surface === 'case' && detail === 'tokens') {
+      return rows('select id,issued_at,expires_at,revoked_at,answered_at from pa_schedule_tokens where inquiry_id=$1 order by issued_at desc,id desc',[id]);
+    }
+    if (surface === 'case' && detail === 'responses') {
+      return rows('select * from pa_schedule_responses where inquiry_id=$1 order by submitted_at desc',[id]);
+    }
     if (surface === 'mail-candidates') return { candidates: [], matching_case_count: 1 };
     return [];
   }
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     try {
+      if(url.pathname==='/fixture-schedule-admin'&&process.argv.includes('--paui114-scheduling')){
+        const chunks=[];
+        for await(const chunk of request)chunks.push(chunk);
+        const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        try{
+          const [entry]=await rows('select public.paui114_manage_schedule_link($1,$2,$3,$4,$5,$6,$7) as result',
+            [data.p_case,data.p_expected_revision,data.p_expected_token,data.p_action,
+              data.p_public_fields?JSON.stringify(data.p_public_fields):null,data.p_token,data.p_expires_at]);
+          return jsonAdapter(response).json({ok:true,result:entry.result});
+        }catch(error){return jsonAdapter(response).status(400).json({ok:false,code:error.message});}
+      }
       const handler = url.pathname === '/api/pa-mail' && url.searchParams.get('surface') === 'commercial'
         ? commercial : handlers.get(url.pathname);
       if (handler) {
-        const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
-        request.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if(request.method==='POST'){
+          const chunks = [];
+          for await (const chunk of request) chunks.push(chunk);
+          request.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        }
+        if(handler===commercial&&request.method==='GET'&&request.headers.authorization==='Bearer '+readonlyToken){
+          request.headers.authorization='Bearer fixture-admin';
+        }
         if (handler === paGmail) syncCalls.push(request.body);
         return await handler(request, jsonAdapter(response));
       }
       if (url.pathname === '/api/pa-workspace-read') {
         assert.equal(request.method, 'GET');
-        if(intakeReplyWidth&&url.searchParams.get('path')?.startsWith('/data/mail-intake-reply/')){
+        const workspacePath=url.searchParams.get('path');
+        if(/^\/data\/mail-(?:intake-)?attachment\//.test(workspacePath||'')){
+          if(request.headers.authorization==='Bearer fixture-admin')request.headers.authorization='Bearer '+readonlyToken;
+          return readonlyHandler(request,response);
+        }
+        if(intakeReplyWidth&&workspacePath?.startsWith('/data/mail-intake-reply/')){
           return readonlyHandler(request,response);
         }
         const auth=request.headers.authorization;
-        assert(auth==='Bearer fixture-admin'||intakeReplyWidth&&auth==='Bearer '+readonlyToken);
+        assert(auth==='Bearer fixture-admin'||(intakeReplyWidth||intakeHistoryWidth)&&auth==='Bearer '+readonlyToken);
         return jsonAdapter(response).json({ ok: true, result: await readProjection(url.searchParams.get('path')) });
       }
       const file = path.resolve(root, '.' + decodeURIComponent(url.pathname));
@@ -332,29 +780,66 @@ async function main() {
   try {
     // The isolated REST adapter represents the server's service role.
     await installCommercialMigrations(db);
+    const [acl]=(await db.query(`select
+      has_table_privilege('anon','public.paui114_desk_commercial_summary','SELECT') as anon,
+      has_table_privilege('authenticated','public.paui114_desk_commercial_summary','SELECT') as authenticated,
+      has_table_privilege('service_role','public.paui114_desk_commercial_summary','SELECT') as service`)).rows;
+    assert.deepEqual(acl,{anon:false,authenticated:false,service:true});
+    await db.exec('set role service_role; select inquiry_id from public.paui114_desk_commercial_summary; reset role');
+    const [reopenAcl]=(await db.query(`select
+      has_function_privilege('anon','public.paui114_reopen_paid_case(uuid,uuid,uuid,bigint,uuid,text)','EXECUTE') as anon,
+      has_function_privilege('authenticated','public.paui114_reopen_paid_case(uuid,uuid,uuid,bigint,uuid,text)','EXECUTE') as authenticated,
+      has_function_privilege('service_role','public.paui114_reopen_paid_case(uuid,uuid,uuid,bigint,uuid,text)','EXECUTE') as service`)).rows;
+    assert.deepEqual(reopenAcl,{anon:false,authenticated:false,service:true});
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
     Object.assign(process.env, {
-      ALLOWED_ORIGINS: origin, PA_PUBLIC_ORIGIN: origin, PA_MAIL_ADAPTER: 'gmail', PA_COMMERCIAL_OUTBOX_KEY: '88'.repeat(32)
+      ALLOWED_ORIGINS: origin, PA_PUBLIC_ORIGIN: origin, PA_MAIL_ADAPTER: 'gmail',
+      PA_COMMERCIAL_OUTBOX_KEY: '88'.repeat(32), PA_MAIL_OWNER_USER_ID:actor
     });
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
-    const context = await browser.newContext({ viewport: { width: intakeReplyWidth || 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: intakeDraftWidth || intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440,
+      height:scale200?450:900 },deviceScaleFactor:scale200?2:1 });
+    const summaryRead=origin+'/api/pa-mail?surface=commercial&view=summary';
+    assert.equal((await context.request.get(summaryRead)).status(),401);
+    assert.equal((await context.request.get(summaryRead+'&view=summary',{
+      headers:{authorization:'Bearer fixture-admin'}
+    })).status(),400);
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({
       contentType: 'text/javascript',
       body: `
         const readonly=${Boolean(intakeReplyWidth)}&&new URL(location.href).searchParams.get('mail-view')==='readonly';
-        const session={user:{id:${JSON.stringify(actor)}},access_token:readonly?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
-        export const workspaceAuth={restore:async()=>session,current:async()=>session};
-        export const readUrl=p=>'/api/pa-workspace-read?path='+encodeURIComponent(p);
+        const session={user:{id:${JSON.stringify(actor)}},access_token:readonly||${Boolean(intakeHistoryWidth)}?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
+        let signedIn=true;
+        export const workspaceAuth={restore:async()=>signedIn?session:null,current:async()=>signedIn?session:null,
+          login:async()=>{signedIn=true;return session;},
+          subscribe:handler=>{window.endFixtureSession=()=>{signedIn=false;handler('SIGNED_OUT',null);};}};
+        export function readUrl(p){
+          if(p==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
+          if(p.startsWith('/data/desk-commercial-case/'))return '/api/pa-mail?surface=commercial&view=case&case_id='+p.split('/').at(-1);
+          return '/api/pa-workspace-read?path='+encodeURIComponent(p);
+        }
+        export async function updateScheduleLink({ownerId,stillCurrent,input}){
+          if(ownerId!==session.user.id||!stillCurrent())throw Error('login_required');
+          const data=await (await fetch('/fixture-schedule-admin',{method:'POST',body:JSON.stringify(input)})).json();
+          if(!data.ok)throw Error(data.code);
+          return data.result;
+        }
         export const legacyUrl=id=>'/pa-admin-legacy.html?case='+encodeURIComponent(id);
       `
     }));
     const page = await context.newPage();
     const pageErrors = [];
+    const attachmentReadErrors = [];
+    page.on('response',async response=>{
+      if(intakeHistoryWidth&&response.status()>=400&&/mail-(?:intake-)?attachment/.test(response.url())){
+        attachmentReadErrors.push({status:response.status(),code:(await response.json().catch(()=>null))?.code});
+      }
+    });
     page.on('pageerror', error => pageErrors.push(error.message));
     page.on('response', async response => {
       if (response.status() < 400 || !response.url().includes('surface=commercial')) return;
@@ -377,6 +862,156 @@ async function main() {
     const [inquiry] = await rows('select id, email, case_type from pa_inquiries where inquiry_number=$1', [inquiryNumber]);
     assert.equal(inquiry.email, email);
     assert.equal(inquiry.case_type, 'PA_EVENT');
+    if(process.argv.includes('--paui114-scheduling')){
+      await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=schedule');
+      const issue=page.getByRole('button',{name:'日程調整リンクを発行',exact:true});
+      await issue.click();
+      const editor=page.getByRole('dialog',{name:'日程調整リンクを発行',exact:true});
+      await editor.getByLabel('公開するイベント名').fill('隔離試験の公開催事');
+      await editor.getByLabel('開催希望日').fill('2027-01-15');
+      await editor.getByLabel('公開する会場').fill('隔離試験会場');
+      await editor.getByLabel('お客様に確認する条件').fill('隔離試験の公開条件');
+      const posting=page.waitForResponse(response=>response.url()===origin+'/fixture-schedule-admin');
+      await editor.getByRole('button',{name:'リンクを発行する'}).click();
+      const issued=await posting;
+      assert.equal(issued.status(),200);
+      const command=issued.request().postDataJSON();
+      const urlInput=page.getByLabel('発行した専用リンク');
+      const link=new URL(await urlInput.inputValue());
+      const rawToken=link.searchParams.get('token');
+      assert(rawToken&&rawToken===command.p_token);
+      const [publicCase]=await rows('select * from public.get_pa_schedule_case($1)',[rawToken]);
+      assert.equal(publicCase.access_state,'valid');
+      assert.equal(publicCase.event_name,'隔離試験の公開催事');
+      assert.equal(publicCase.conditions,'隔離試験の公開条件');
+      const replay=await page.request.post(origin+'/fixture-schedule-admin',{data:{...command,p_token:'Y'.repeat(43)}});
+      assert.equal((await replay.json()).code,'schedule_link_changed');
+      await page.getByRole('button',{name:'日程調整リンクを再発行',exact:true}).click();
+      const reissued=page.waitForResponse(response=>response.url()===origin+'/fixture-schedule-admin');
+      await editor.getByRole('button',{name:'リンクを発行する'}).click();
+      const second=await reissued;
+      assert.equal(second.status(),200,second.status()===200?'':await second.text());
+      await editor.waitFor({state:'hidden'});
+      const replacement=new URL(await urlInput.inputValue()).searchParams.get('token');
+      assert(replacement&&replacement!==rawToken);
+      assert.equal((await rows('select access_state from public.get_pa_schedule_case($1)',[rawToken]))[0].access_state,'invalid');
+      assert.equal((await rows('select access_state from public.get_pa_schedule_case($1)',[replacement]))[0].access_state,'valid');
+      await page.getByRole('button',{name:'日程案内を送る',exact:true}).click();
+      const mailDraft=page.getByRole('dialog',{name:'日程調整のご案内',exact:true});
+      const previewing=page.waitForResponse(response=>response.url()===origin+'/api/pa-mail'&&
+        response.request().postDataJSON()?.action==='preview_schedule_mail');
+      await mailDraft.getByRole('button',{name:'送信内容を確認'}).click();
+      const previewResponse=await previewing;
+      assert.equal(previewResponse.status(),200);
+      const signed=await previewResponse.json();
+      const sendInput={...previewResponse.request().postDataJSON(),action:'send_confirmed_schedule_mail',
+        confirmation_token:signed.confirmation_token};
+      const directSend=(data)=>page.request.post(origin+'/api/pa-mail',{data,headers:{origin,authorization:'Bearer fixture-admin'}});
+      assert.equal((await (await directSend({...sendInput,subject:sendInput.subject+' 変更'})).json()).code,'invalid_confirmation');
+      assert.equal((await (await directSend({...sendInput,confirmation_token:undefined})).json()).code,'invalid_confirmation');
+      assert.equal(transport.sent.length,2);
+      const mailPreview=page.getByRole('dialog',{name:'日程調整のご案内の送信前プレビュー',exact:true});
+      const sendButton=mailPreview.getByRole('button',{name:'確認した内容で送信する'});
+      assert.equal(await sendButton.isDisabled(),true);
+      await mailPreview.getByRole('button',{name:'本文を表示',exact:true}).click();
+      assert.equal(await mailPreview.locator('iframe').getAttribute('sandbox'),'');
+      await sendButton.click();
+      await page.getByText('Gmailへの送達記録を確認しました。',{exact:true}).waitFor();
+      const repeat=await directSend(sendInput);
+      assert.equal(repeat.status(),200);
+      assert.equal(transport.sent.length,3);
+      await page.reload();
+      await page.getByText('有効（保存済み状態）',{exact:true}).waitFor();
+      assert.equal(await urlInput.count(),0);
+      await page.getByRole('button',{name:'日程調整リンクを失効',exact:true}).click();
+      const revoke=page.getByRole('dialog',{name:'日程調整リンクを失効',exact:true});
+      await revoke.getByRole('button',{name:'リンクを失効する'}).click();
+      await page.getByText('日程調整リンクを失効しました。',{exact:true}).waitFor();
+      const [closedLink]=await rows('select * from public.get_pa_schedule_case($1)',[replacement]);
+      assert.equal(closedLink.access_state,'invalid');
+      assert.equal((await rows('select count(*)::int as count from pa_schedule_tokens where inquiry_id=$1',[inquiry.id]))[0].count,2);
+      assert.equal(transport.sent.length,3);
+      await issue.click();
+      await editor.getByRole('button',{name:'リンクを発行する'}).click();
+      await editor.waitFor({state:'hidden'});
+      const answeredToken=new URL(await urlInput.inputValue()).searchParams.get('token');
+      const response=await page.request.post(origin+'/api/pa-schedule-response',{headers:{origin},data:{
+        token:answeredToken,submission_key:randomUUID(),response:{
+          respondent_name:'隔離試験の申込者',email,phone:'00000000000',relationship:'organizer',authority:'yes',decision:'agree',
+          confirmation_name:'隔離試験の申込者',terms_version:'ARA-20260723-002',
+          agreements:['not-secured','adjustment-starts','completion-notice','schedule-fee','cancellation-fee','no-fee-if-unsecured','authorized']
+        }
+      }});
+      assert.equal(response.status(),200,await response.text());
+      assert.equal((await response.json()).result,'accepted');
+      await page.reload();
+      const unavailable=process.argv.includes('--paui114-scheduling-unavailable');
+      const outcome=unavailable?'schedule_unavailable':'schedule_confirmed';
+      const notice=unavailable?'日程を確保できない場合のご連絡':'日程確保のご連絡';
+      await page.getByRole('button',{name:unavailable?'日程確保不可を知らせる':'日程確保を知らせる',exact:true}).click();
+      const resultDraft=page.getByRole('dialog',{name:notice,exact:true});
+      await resultDraft.getByRole('button',{name:'送信内容を確認',exact:true}).click();
+      const resultPreview=page.getByRole('dialog',{name:notice+'の送信前プレビュー',exact:true});
+      await resultPreview.getByRole('button',{name:'本文を表示',exact:true}).click();
+      const confirming=page.waitForResponse(event=>event.url()===origin+'/api/pa-mail'&&
+        event.request().postDataJSON()?.action==='send_confirmed_schedule_result');
+      await resultPreview.getByRole('button',{name:'確認した内容で送信する',exact:true}).click();
+      const confirmationResponse=await confirming;
+      const confirmationResult=await confirmationResponse.json();
+      assert.equal(confirmationResponse.status(),200,confirmationResult.code);
+      assert.equal(confirmationResult.case_state?.result_status,outcome,confirmationResult.code);
+      await page.getByText('Gmailへの送達記録を確認しました。',{exact:true}).waitFor();
+      const [confirmed]=await rows('select status,schedule_result_delivery_id from pa_inquiries where id=$1',[inquiry.id]);
+      assert.equal(confirmed.status,outcome);
+      const [resultDelivery]=await rows('select message_type,status from pa_email_deliveries where id=$1',[confirmed.schedule_result_delivery_id]);
+      assert.deepEqual(resultDelivery,{message_type:unavailable?'schedule_result_unavailable':'schedule_result_confirmed',status:'sent'});
+      assert.equal(transport.sent.length,6);
+      assert.deepEqual(serverErrors,[]);
+      assert.deepEqual(pageErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_SCHEDULE_LINK',issued:true,verifiedPublicFields:true,
+        staleIssueRejected:true,reissued:true,revoked:true,secretNotRestoredOnReload:true,
+        signedSchedulePreview:true,confirmedScheduleMail:true,idempotentMail:true,deskResult:outcome,
+        realSends:0,productionWrites:0}));
+      return;
+    }
+    if(intakeFormWidth){
+      await db.query("update pa_inquiries set event_name='確認後に確定した催事名' where id=$1",[inquiry.id]);
+      const verifyForm=async host=>{
+        const original=host.locator('[data-intake-field="event_overview"]');
+        await original.waitFor();
+        assert.equal(await host.locator('[data-intake-field]').count(),35);
+        assert.equal(await host.locator('[data-intake-field="event_name"]').textContent(),eventName);
+        assert.equal(await host.locator('[data-intake-field="event_time"]').textContent(),'未定');
+        assert.equal(await original.textContent(),longInquiry);
+        if(scale200){
+          for(const [key,expected] of [['venue_address',longVenueAddress],['organizer_name',longOrganization]]){
+            const note=host.locator('[data-intake-field="'+key+'"]');
+            assert.equal(await note.textContent(),expected);
+            assert.equal(await note.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true);
+          }
+          assert.equal(await page.evaluate(()=>devicePixelRatio),2);
+        }
+        const layout=await original.evaluate(node=>{
+          const style=getComputedStyle(node);
+          return {whiteSpace:style.whiteSpace,fontSize:parseFloat(style.fontSize),
+            hasHorizontalOverflow:node.scrollWidth>node.clientWidth+1};
+        });
+        assert.deepEqual(layout,{whiteSpace:'pre-wrap',fontSize:15,hasHorizontalOverflow:false});
+      };
+      await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=overview');
+      await verifyForm(page.locator('[data-original-inquiry]'));
+      assert(await page.getByText('確認後に確定した催事名',{exact:true}).count()>0);
+      if(scale200){
+        await page.locator('[data-tab=conversation]').focus();
+        await page.keyboard.press('Enter');
+      }else await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=conversation');
+      await verifyForm(page.locator('[data-timeline-kind="form"]'));
+      assert.deepEqual(pageErrors,[]);
+      assert.deepEqual(serverErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INQUIRY_FORM',width:intakeFormWidth,fields:35,
+        originalAndCurrentSeparated:true,longTextAndLineBreaks:true,realSends:0}));
+      return;
+    }
     const readonlyFirst = await context.newPage();
     await readonlyFirst.goto(origin + '/pa-admin.html?case=' + inquiry.id + '&tab=conversation&mail-view=readonly');
     await readonlyFirst.locator('[data-mail-sync-state="readonly"]').waitFor();
@@ -389,6 +1024,72 @@ async function main() {
     await formCard.getByRole('button', { name: 'お客様に返信' }).click();
     assert.equal(await formCard.locator('textarea[name=body]').inputValue(),'');
     const composer = page.locator('#intake-composer-host form');
+    if(intakeDraftWidth){
+      const draftSubject='案件の下書き件名';
+      const draftBody='初回返信の長文下書き。\n\n'+('一続きのプレビューを確認します。\n'.repeat(49))+'初回返信の文末です。';
+      const testFile={name:'保持確認.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF- fixture')};
+      const openIntake=()=>page.locator('[data-intake-reply]').click();
+      const preview=()=>composer.getByRole('button',{name:'プレビュー',exact:true}).click();
+      const verifyDraft=async()=>{
+        assert.equal(await composer.getByLabel('件名',{exact:true}).inputValue(),draftSubject);
+        assert.equal(await composer.getByLabel('本文',{exact:true}).inputValue(),draftBody);
+        assert.equal(await composer.locator('[data-intake-review]').isHidden(),true);
+      };
+      await composer.getByLabel('件名',{exact:true}).fill(draftSubject);
+      await composer.getByLabel('本文',{exact:true}).fill(draftBody);
+      await composer.locator('input[type=file]').setInputFiles(testFile);
+      await preview();
+      await composer.frameLocator('iframe').getByText('初回返信の文末です。',{exact:false}).waitFor();
+      await composer.getByRole('checkbox').check();
+      await page.waitForFunction(()=>{
+        const frame=document.querySelector('[data-intake-review] iframe');
+        return frame.clientHeight>600&&frame.contentDocument?.scrollingElement.scrollHeight<=frame.clientHeight+1;
+      }).catch(async error=>{
+        console.error('Intake preview geometry',await composer.locator('iframe').evaluate(frame=>({
+          outer:frame.clientHeight,style:frame.style.height,root:frame.contentDocument.scrollingElement.scrollHeight,
+          body:frame.contentDocument.body.getBoundingClientRect().height,overflow:getComputedStyle(frame.contentDocument.body).overflow,
+          frameStyle:getComputedStyle(frame).height
+        })));
+        throw error;
+      });
+      await composer.getByRole('button',{name:'編集に戻る'}).click();
+      await verifyDraft();
+      await composer.getByRole('button',{name:'閉じる（下書きは保持）'}).click();
+      await openIntake();
+      await verifyDraft();
+      await composer.getByText(testFile.name,{exact:false}).waitFor();
+      await page.reload();
+      await openIntake();
+      await verifyDraft();
+      await composer.getByText('再選択が必要',{exact:false}).waitFor();
+      assert.equal(await composer.getByRole('button',{name:'プレビュー',exact:true}).isDisabled(),true);
+      await composer.locator('input[type=file]').setInputFiles(testFile);
+      await preview();
+      assert.equal(await composer.getByRole('checkbox').isChecked(),false);
+      await page.locator('[data-tab=overview]').click();
+      await page.locator('[data-tab=conversation]').click();
+      await verifyDraft();
+      await composer.getByText(testFile.name,{exact:false}).waitFor();
+      await preview();
+      await composer.getByRole('checkbox').check();
+      await page.evaluate(()=>window.endFixtureSession());
+      await page.locator('#workspace').waitFor({state:'hidden'});
+      assert.equal(await composer.count(),0,'Sign-out removes private composer contents');
+      const login=page.locator('#login-form');
+      await login.locator('input[name=email]').fill('fixture@example.invalid');
+      await login.locator('input[name=password]').fill('fixture-only');
+      await login.locator('button[type=submit]').click();
+      await openIntake();
+      await verifyDraft();
+      await composer.getByText('再選択が必要',{exact:false}).waitFor();
+      assert.equal(await composer.getByRole('button',{name:'プレビュー',exact:true}).isDisabled(),true);
+      assert.equal(transport.sent.length,2);
+      assert.deepEqual(pageErrors,[]);
+      assert.deepEqual(serverErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INTAKE_DRAFT',width:intakeDraftWidth,
+        reviewUsesOuterScroll:true,attachmentsRequireReselection:true,switchAndReload:true,authLossRecoversDraft:true,realSends:0}));
+      return;
+    }
     await composer.getByLabel('本文', { exact: true }).fill(replyBody);
     const pdf = await PDFDocument.create();
     pdf.addPage();
@@ -410,14 +1111,16 @@ async function main() {
     await composer.frameLocator('iframe').getByText(replyBody, { exact: true }).waitFor();
     await composer.locator('[data-intake-preview-files]').getByText(pdfName, { exact: false }).waitFor();
     assert.equal(await composer.locator('[data-intake-preview-files] li').count(), 2);
-    assert.equal(await composer.locator('iframe').getAttribute('sandbox'), '');
+    assert.equal(await composer.locator('iframe').getAttribute('sandbox'), 'allow-same-origin');
     assert.equal(transport.sent.length, 2);
     await composer.getByRole('checkbox').check();
+    await composer.getByRole('button', { name: '編集に戻る' }).click();
     await composer.getByLabel('本文', { exact: true }).fill(replyBody + '（編集）');
     assert.equal(await composer.locator('[data-intake-review]').isVisible(), false);
     await composer.getByLabel('本文', { exact: true }).fill(replyBody);
     await composer.getByRole('button', { name: 'プレビュー' }).click();
     await composer.getByRole('checkbox').check();
+    await composer.getByRole('button', { name: '編集に戻る' }).click();
     await composer.getByRole('button', { name: '補足.txt を外す' }).click();
     assert.equal(await composer.locator('[data-intake-review]').isVisible(), false);
     await fileInput.setInputFiles({ name: '補足.txt', mimeType: 'text/plain', buffer: secondBytes });
@@ -436,8 +1139,12 @@ async function main() {
     await composer.getByRole('checkbox').check();
     const sendResponse = page.waitForResponse(response => response.url() === origin + '/api/pa-mail'
       && response.request().postDataJSON().action === 'send_content_hearing_confirmed');
+    // The existing PAUI-095/098 cases exercise recovery when Gmail is
+    // unavailable at first and the sent message has no attached thread yet.
+    failFollowUpRead = !intakeHistoryWidth;
     await composer.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
     const sent = await sendResponse;
+    failFollowUpRead = false;
     assert.equal(sent.status(), 200, await sent.text());
     await composer.waitFor({ state: 'hidden' });
     await page.getByText('送信しました。', { exact: true }).waitFor();
@@ -458,6 +1165,68 @@ async function main() {
     assert.equal(delivery.body.split('\n')[0], replyBody);
     assert.match(delivery.body, /ARA-TECH/u);
     assert.equal((await rows('select status from pa_inquiries where id=$1', [inquiry.id]))[0].status, 'waiting_customer_reply');
+
+    if(intakeHistoryWidth){
+      const card=page.locator('[data-message="' + followUp.id + '"]');
+      assert.deepEqual(delivery.attachment_manifest.files.map(({filename,size,sha256})=>({filename,size,sha256})),[
+        {filename:pdfName,size:pdfBytes.length,sha256:sha(pdfBytes)},
+        {filename:'補足.txt',size:secondBytes.length,sha256:sha(secondBytes)}
+      ]);
+      assert.equal(delivery.attachment_readback_state,'verified');
+      assert.deepEqual(delivery.attachment_matches,['1','2']);
+      const linked = await rows('select gmail_thread_id from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]);
+      assert.deepEqual(linked,[{gmail_thread_id:followUp.threadId}]);
+      const verifiedCard=()=>page.waitForFunction(({messageId,deliveryId})=>{
+        const cards=[...document.querySelectorAll('[data-message]')].filter(node=>node.dataset.message===messageId);
+        return cards.length===1&&cards[0].querySelector('[data-intake-attachment-state]')?.textContent==='Gmail原本と照合済み'
+          &&![...document.querySelectorAll('[data-delivery-id]')].some(node=>node.dataset.deliveryId===deliveryId);
+      },{messageId:followUp.id,deliveryId:delivery.id}).catch(async error=>{
+        error.message+=' '+JSON.stringify({attachmentReadErrors,pageErrors,serverErrors,
+          intakeState:await page.locator('[data-intake-attachment-state]').allTextContents(),
+          mailCards:await page.locator('[data-message]').count()});
+        throw error;
+      });
+      await verifiedCard();
+      await page.reload();
+      await verifiedCard();
+      await card.getByRole('button',{name:pdfName+' の拡大プレビュー'}).click();
+      const pdfDialog=page.locator('dialog').filter({hasText:pdfName});
+      await pdfDialog.locator('canvas[aria-label="PDF 1ページ"]').waitFor();
+      await pdfDialog.getByRole('button',{name:'閉じる'}).click();
+      failAttachmentRead=true;
+      await card.getByRole('button',{name:'補足.txtを保存',exact:true}).click();
+      await page.locator('#modal-content .read-error').waitFor();
+      assert.equal(await card.locator('[data-intake-attachment-state]').textContent(),'Gmail原本と照合済み');
+      await page.locator('#modal-close-top').click();
+      failAttachmentRead=false;
+      for(const [filename,bytes] of [[pdfName,pdfBytes],['補足.txt',secondBytes]]){
+        const downloadEvent=page.waitForEvent('download');
+        await card.getByRole('button',{name:filename+'を保存',exact:true}).click();
+        const download=await downloadEvent;
+        assert.equal(download.suggestedFilename(),filename);
+        assert.ok(fs.readFileSync(await download.path()).equals(bytes));
+      }
+      const foreignCase=randomUUID();
+      await rows("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-FOREIGN-114','隔離別案件',$2,'PA_EVENT','new_inquiry')",[foreignCase,email]);
+      const foreign=await context.request.get(origin+'/api/pa-workspace-read?path='+encodeURIComponent('/data/mail-intake-attachment/'+foreignCase+'/'+delivery.id+'/0'),{
+        headers:{authorization:'Bearer '+readonlyToken}
+      });
+      assert.equal(foreign.status(),403);
+      const changedPart=state.messages.get(followUp.id).payload.parts.find(part=>part.partId==='2');
+      changedPart.body.data=Buffer.alloc(secondBytes.length,0x41).toString('base64url');
+      const changed=await context.request.get(origin+'/api/pa-workspace-read?path='+encodeURIComponent('/data/mail-intake-attachment/'+inquiry.id+'/'+delivery.id+'/1'),{
+        headers:{authorization:'Bearer '+readonlyToken}
+      });
+      assert.equal(changed.status(),409);
+      assert.equal(transport.sent.length,3);
+      assert.equal(syncCalls.some(call=>call.action==='link_intake_follow_up'),false);
+      assert.deepEqual(serverErrors,[]);
+      assert.deepEqual(pageErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INTAKE_HISTORY',width:intakeHistoryWidth,
+        files:2,verifiedAfterReload:true,pdfPreview:true,originalDownloads:2,afterReadFailure:true,foreignCaseDenied:true,
+        changedBytesRejected:true,manualLinks:0,realSends:0}));
+      return;
+    }
     await page.locator('[data-delivery-id="' + delivery.id + '"]').getByText(replyBody, { exact: false }).waitFor();
 
     if(intakeReplyWidth){
@@ -469,11 +1238,10 @@ async function main() {
       return;
     }
     const inbound = fixture.raw('fixture_browser_customer_reply', followUp.threadId, email, incomingBody);
+    inbound.internalDate = String(Date.now() + 1000);
     state.messages.set(inbound.id, inbound);
     state.threadMessages.get(followUp.threadId).push(inbound);
     assert.deepEqual(await rows('select gmail_thread_id from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]), []);
-    await page.locator('[data-mail-sync-state="unlinked"]').waitFor({ timeout: 5000 });
-    await page.getByRole('button', { name: 'この案件のメールを再取得' }).click();
     await page.locator('[data-mail-sync-state="unlinked"]').waitFor({ timeout: 5000 });
     assert.equal(syncCalls.length, 0, 'Desk stops before calling linked-only sync when the case has no approved thread');
     assert.equal(await page.locator('[data-message="' + inbound.id + '"]').count(), 0);
@@ -493,16 +1261,17 @@ async function main() {
     const providerMessage = state.messages.get(followUp.id);
     const subject = providerMessage.payload.headers.find(header => header.name === 'Subject');
     const originalSubject = subject.value;
-    const link = page.getByRole('button', { name: linkLabel });
     subject.value = '異なるメールの件名';
-    await link.click();
+    await page.reload();
     await page.getByText('初回返信の紐付けを確認できませんでした。', { exact: false }).waitFor();
     assert.deepEqual(await rows('select gmail_thread_id from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]), []);
     assert.equal(syncCalls.filter(call => call.action === 'sync').length, 0);
 
     subject.value = originalSubject;
+    // A delivery written by the old release has no attachment evidence columns populated.
+    await rows('update pa_email_deliveries set attachment_manifest=null, attachment_readback_state=null, attachment_matches=null where id=$1',[delivery.id]);
     const linkRequestsBefore = syncCalls.filter(call => call.action === command.action).length;
-    await link.evaluate(button => { button.click(); button.click(); });
+    await page.reload();
     await page.locator('[data-mail-sync-state="success"]').waitFor({ timeout: 5000 });
     assert.equal(syncCalls.filter(call => call.action === command.action).length, linkRequestsBefore + 1);
     const persisted = await rows('select * from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]);
@@ -515,19 +1284,32 @@ async function main() {
     const inboundCard = page.locator('[data-message="' + inbound.id + '"]');
     await inboundCard.waitFor({ timeout: 5000 });
     assert.match(await inboundCard.innerText(), /お客様からのメール/u);
+    await inboundCard.getByText('NEW・要確認', { exact: true }).waitFor();
     await inboundCard.getByRole('button', { name: '全文を表示' }).click({ timeout: 5000 });
     await inboundCard.getByText(incomingBody, { exact: true }).waitFor({ timeout: 5000 });
     assert.equal((await rows(
       'select count(*)::int as count from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',
       [inquiry.id, inbound.id]
     ))[0].count, 1);
-    assert.equal(await page.locator(`[data-message="${followUp.id}"],[data-delivery-id="${delivery.id}"]`).count(), 1);
+    const outboundCard=page.locator(`[data-message="${followUp.id}"],[data-delivery-id="${delivery.id}"]`);
+    assert.equal(await outboundCard.count(), 1);
+    await outboundCard.getByRole('button',{name:pdfName+' の拡大プレビュー'}).click();
+    const legacyPdf=page.getByRole('dialog');
+    await legacyPdf.locator('canvas').waitFor();
+    const [oldPdfDownload]=await Promise.all([
+      page.waitForEvent('download'),
+      legacyPdf.getByRole('link',{name:'原本をダウンロード'}).click()
+    ]);
+    assert.equal(oldPdfDownload.suggestedFilename(),pdfName);
+    assert.ok(fs.readFileSync(await oldPdfDownload.path()).equals(pdfBytes));
+    await legacyPdf.getByRole('button',{name:'閉じる',exact:true}).click();
     const actualSyncs = syncCalls.filter(call => call.action === 'sync');
     assert(actualSyncs.length > 0);
     assert(actualSyncs.every(call => call.linked_only && call.inquiry_id === inquiry.id));
     assert(state.network.every(call => call.host !== 'gmail.googleapis.com' || call.method === 'GET'));
     await page.reload();
     await page.locator('[data-message="' + inbound.id + '"]').waitFor();
+    assert.equal(syncCalls.filter(call => call.action === command.action).length, linkRequestsBefore + 2, 'The existing link survives reload without another automatic write');
     assert.equal(await page.locator('[data-intake-reply]').count(), 0);
     assert.equal(await page.getByRole('button', { name: linkLabel }).count(), 0);
     const callCount = transport.sent.length;
@@ -555,13 +1337,15 @@ async function main() {
     assert.equal(transport.sent.length, 3);
     const flow = await runCommerce({
       page, browser, origin, inquiry, rows, sent: transport.sent,
-      separateInvoice: !process.argv.includes('--no-separate-invoice')
+      separateInvoice: !process.argv.includes('--no-separate-invoice'),
+      multiplePayments:process.argv.includes('--paui114-payments')
     });
     assert.deepEqual(serverErrors, []);
     assert.deepEqual(pageErrors, []);
     console.log(JSON.stringify({
       publicForm: true, brandedPreview: true, firstReply: true,
-      firstReplyLinkRequiresOwnerAction: true, exactDeliveryLinkedInDesk: true, mismatchAndBadAuthRejected: true,
+      historicalIntakeRecoveredAutomatically: true, historicalPdfOriginalMatches: true, receivedReplyAttention: true,
+      exactDeliveryLinkedInDesk: true, mismatchAndBadAuthRejected: true,
       idempotent: true, readOnlyNoLink: true,
       singleSentCard: true, reload: true, commerce: flow, realSends: 0, productionWrites: 0
     }));

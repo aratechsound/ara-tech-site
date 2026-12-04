@@ -54,9 +54,10 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    const args={inquiryId:p.inquiry_id,actorId:f.actor,replySourceMessageId:p.reply_source_message_id,replySourceThreadId:p.reply_source_thread_id};
    if(p.action==='sync'){assert.equal(p.linked_only,true);const result=await syncCase({...args,linkedOnly:true},transport);if(holdSync)await new Promise(r=>{releaseSync=r;});return json({ok:true,result});}
    if(p.action==='reply_context')return json({ok:true,context:await replyContext(args,transport)});
-   if(p.action==='reply_preview')return json({ok:true,preview:await replyPreview({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode},transport)});
-   if(p.action==='send_reply'){
-    outgoingBody=p.body;const result=await sendReply({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,confirmationToken:p.confirmation_token},transport);
+   if(p.action==='reply_preview')return json({ok:true,preview:await replyPreview({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,operationProtocol:p.operation_protocol===1},transport)});
+   if(p.action==='reconcile_reply')return json({ok:true,result:{state:'unknown'}});
+   if(p.action==='send_confirmed_reply'){
+    outgoingBody=p.body;const result=await sendReply({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,confirmationToken:p.confirmation_token,deliveryOperation:{operationId:p.operation_id,requireOperationId:true}},transport);
     if(holdSend)await new Promise(r=>{releaseSend=r;});if(loseReply)return json({ok:false,code:'send_outcome_unknown'},502);return json({ok:true,result});
    }
    throw Error('FORBIDDEN_ACTION '+p.action);
@@ -111,7 +112,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
  }catch(e){console.error(e);res.writeHead(500);res.end(String(e));}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
  const browser=await chromium.launch({headless:true,...(process.env.PA_CHROME_EXECUTABLE?{executablePath:process.env.PA_CHROME_EXECUTABLE}:{})});
- const sendCount=()=>posts.filter(p=>p.action==='send_reply').length;
+ const sendCount=()=>posts.filter(p=>p.action==='send_confirmed_reply').length;
  async function pageAt(viewport,readonly=false){const page=await browser.newPage({viewport});page.errors=[];page.on('pageerror',e=>page.errors.push(e.message));await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());await page.goto(base+'/?case='+A+'&tab=conversation'+(readonly?'&mail-view=readonly':''));await page.locator('[data-mail-sync-state="'+(readonly?'readonly':'success')+'"]').waitFor();return page;}
  async function draft(page,body){await page.locator('[data-reply-message="source"]').click();await page.waitForFunction(()=>document.querySelector('[data-reply-to]').value==='customer@example.invalid');await page.locator('[data-reply-body]').fill(body);}
  async function approve(page){await page.locator('[data-reply-preview]').click();await page.locator('[data-reply-preview-box]').waitFor({state:'visible'});await page.locator('[data-reply-confirm]').check();}
@@ -206,8 +207,9 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await form.getByLabel('本文',{exact:true}).fill('Fixture follow-up body');
    await form.getByRole('button',{name:'プレビュー'}).click();
    await form.frameLocator('iframe').getByText('Fixture follow-up body',{exact:true}).waitFor();
-   assert.equal(await form.locator('iframe').getAttribute('sandbox'),'');
+   assert.equal(await form.locator('iframe').getAttribute('sandbox'),'allow-same-origin');
    assert.equal(await form.getByRole('button',{name:'確認した内容で送信する'}).isDisabled(),true);
+   await form.getByRole('button',{name:'編集に戻る'}).click();
    await form.getByLabel('本文',{exact:true}).fill('Edited fixture follow-up');
    assert.equal(await form.getByRole('heading',{name:'送信前プレビュー'}).isHidden(),true);
    assert.equal(page.url(),beforeOpen);
@@ -233,7 +235,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
     expected_recipient:'other@example.invalid',subject:'お問い合わせについて｜PA-FIXTURE-B',body:'Edited fixture follow-up',
     attachments:[],confirmation_token:'fixture-preview-token'});
    assert.equal(await page.locator('[data-timeline-kind="delivery"] [data-intake-reply]').count(),0);
-   await page.getByText('内部通知・送信済み',{exact:false}).first().waitFor();
+   assert.equal(await page.getByText('内部通知・送信済み',{exact:false}).count(),0);
    await page.getByText('業務案内・配送・配送結果未確定',{exact:false}).first().waitFor();
    await page.getByText('業務案内・配送・送信失敗',{exact:false}).first().waitFor();
    await page.locator('[data-customer-mail-empty]').waitFor();
@@ -241,7 +243,13 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await page.getByRole('button',{name:'取込せず原本を確認'}).click();
    await page.getByText('Gmail取得失敗 / 最新は未確認',{exact:true}).waitFor();
    assert.equal(await page.getByText('お問い合わせ受付',{exact:true}).isVisible(),true);
-   await page.locator('[data-timeline-kind="delivery"] .mail-heading').filter({hasText:'受付確認メール・送信済み'}).waitFor();
+   const receipt=page.locator('[data-timeline-kind="form"] #inquiry-automatic-receipt');
+   assert.equal(await receipt.locator('article').count(),1);
+   await receipt.locator('summary').first().click();
+   await receipt.locator('article .mail-heading').filter({hasText:'受付確認メール・送信済み'}).waitFor();
+   await page.locator('[data-tab="history"]').click();
+   await page.getByText('内部通知・送信済み',{exact:true}).waitFor();
+   await page.locator('[data-tab="conversation"]').click();
    holdSend=false;releaseSend();
    assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),0);
    assert.equal(await page.locator('[data-reply-notice]').isHidden(),true);

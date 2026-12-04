@@ -1,4 +1,4 @@
-const { getAttachmentBinary, manualLink, portalDocuments, reconcileEstimateSubmission, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, validGmailId } = require("./_pa-gmail.cjs");
+const { getAttachmentBinary, manualLink, portalDocuments, reconcileEstimateSubmission, reconcileReply, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, validGmailId } = require("./_pa-gmail.cjs");
 const { listUnlinkedMail, syncUnlinkedMail, decideUnlinkedMail, reviewUnlinkedMail } = require("./_ara-unlinked-mail.cjs");
 const { verifyAdmin } = require("./_pa-mail.cjs");
 const { linkIntakeFollowUp, mailboxProfile } = require("./_pa-gmail.cjs");
@@ -24,6 +24,8 @@ const ACTION_POLICY = Object.freeze({
     reply_context: "PA_GMAIL_REPLY_PREVIEW",
     reply_preview: "PA_GMAIL_REPLY_PREVIEW",
     send_reply: "PA_GMAIL_SEND_REPLY",
+    send_confirmed_reply: "PA_GMAIL_SEND_REPLY",
+    reconcile_reply: "PA_GMAIL_REPLY_PREVIEW",
     reconcile_estimate_submission: "PA_GMAIL_RECONCILE_ESTIMATE"
 });
 
@@ -53,8 +55,11 @@ module.exports = async (request, response) => {
         return sendJson(response, 405, { ok: false, code: "method_not_allowed" });
     }
     if (!applyOriginPolicy(request, response)) return sendJson(response, 403, { ok: false, code: "invalid_origin" });
+    let replyTrace;
+    const rejection = code => ({ ok: false, code, ...(replyTrace && { delivery_attempt: "not_started" }) });
     try {
-        const user = await verifyAdmin(bearer(request));
+        const accessToken = bearer(request);
+        const user = await verifyAdmin(accessToken);
         const input = parseBody(request);
         // Keep mandatory admin/Origin checks. This diagnostic must not consume
         // a DB rate bucket; verifyAdmin's existing work_admins SELECT remains.
@@ -62,10 +67,11 @@ module.exports = async (request, response) => {
             ok: true, result: await mailboxProfile()
         });
         if (typeof input.action !== "string" || !Object.hasOwn(ACTION_POLICY, input.action)) throw new Error("invalid_action");
+        if (["send_reply", "send_confirmed_reply"].includes(input.action)) replyTrace = {};
         const rate = await checkRateLimit({ request, policyName: ACTION_POLICY[input.action], scope: user.id });
         if (!rate.allowed) {
             response.setHeader("Retry-After", String(Math.max(1, rate.retryAfter)));
-            return sendJson(response, 429, { ok: false, code: "rate_limited" });
+            return sendJson(response, 429, rejection("rate_limited"));
         }
         if (input.action === "inbox_list") return sendJson(response, 200, { ok: true, result: await listUnlinkedMail({actorId:user.id,cursor:input.cursor}) });
         if (input.action === "inbox_review") return sendJson(response, 200, {ok:true,result:await reviewUnlinkedMail({messageId:input.gmail_message_id})});
@@ -115,7 +121,7 @@ module.exports = async (request, response) => {
         if (input.action === "reply_preview") {
             const preview = await replyPreview({
                 inquiryId: input.inquiry_id, actorId: user.id, body: input.body, attachments: input.attachments, mode: input.mode,
-                ccAddresses: input.cc_addresses,
+                ccAddresses: input.cc_addresses, operationProtocol: input.operation_protocol === 1,
                 replySourceMessageId: input.reply_source_message_id, replySourceThreadId: input.reply_source_thread_id, replySourceDeliveryId: input.reply_source_delivery_id
             });
             return sendJson(response, 200, { ok: true, preview });
@@ -127,6 +133,10 @@ module.exports = async (request, response) => {
             });
             return sendJson(response, 200, { ok: true, result });
         }
+        if (input.action === "reconcile_reply") {
+            const result = await reconcileReply({ inquiryId: input.inquiry_id, actorId: user.id, lookupKey: input.lookup_key });
+            return sendJson(response, 200, { ok: true, result });
+        }
         const result = await sendReply({
             inquiryId: input.inquiry_id,
             actorId: user.id,
@@ -135,19 +145,32 @@ module.exports = async (request, response) => {
             mode: input.mode,
             ccAddresses: input.cc_addresses,
             confirmationToken: input.confirmation_token,
+            deliveryTrace: replyTrace,
+            deliveryOperation: input.action === "send_confirmed_reply"
+                ? { operationId:input.operation_id, requireOperationId:true }
+                : { lookupKey: input.lookup_key },
             replySourceMessageId: input.reply_source_message_id,
             replySourceThreadId: input.reply_source_thread_id,
-            replySourceDeliveryId: input.reply_source_delivery_id
+            replySourceDeliveryId: input.reply_source_delivery_id,
+            verifyDispatchActor: async () => {
+                if ((await verifyAdmin(accessToken)).id !== user.id) throw new Error("not_authorized");
+            }
         });
         return sendJson(response, 200, { ok: true, result });
     } catch (error) {
         const code = String(error?.message || "");
-        if (code === "intake_follow_up_not_linkable") return sendJson(response, 409, { ok: false, code });
+        if (replyTrace && code === "case_reply_unresolved") return sendJson(response, 409, rejection(code));
+        if (replyTrace && code === "mail_operation_conflict") return sendJson(response, 409, { ok: false, code });
+        if (replyTrace?.provider_request_started || replyTrace?.operation_reserved_or_pending) {
+            return sendJson(response, 409, { ok: false, code: "send_outcome_unknown" });
+        }
+        if (code === "invalid_mail_attempt") return sendJson(response, 400, rejection(code));
+        if (["intake_follow_up_not_linkable", "reply_case_closed"].includes(code)) return sendJson(response, 409, rejection(code));
         if (["mail_operation_conflict","mail_page_conflict","mail_link_conflict","inquiry_archived"].includes(code)) return sendJson(response, 409, { ok: false, code, phase:error.phase||'candidate_review', database_code:error.databaseCode||null });
         if (code === "gmail_mailbox_mismatch") return sendJson(response, 503, { ok: false, code });
-        if (code === "not_authorized") return sendJson(response, 401, { ok: false, code });
-        if (["invalid_mail_decision", "pa_only_operation", "invalid_input", "invalid_action", "invalid_gmail_thread", "invalid_gmail_attachment", "gmail_attachment_not_indexed", "gmail_attachment_not_found", "gmail_attachment_unavailable", "gmail_thread_not_linked", "invalid_reply_source", "reply_target_unavailable", "invalid_reply_cc", "invalid_confirmation", "invalid_reply_attachment", "invalid_reply_mode", "reply_attachments_too_large", "ambiguous_thread_link", "primary_conversation_exists", "inquiry_not_found", "invalid_estimate_reconciliation", "direct_gmail_message_not_indexed"].includes(code)) return sendJson(response, 400, { ok: false, code });
-        if (isRateLimitUnavailable(error)) return sendJson(response, 503, { ok: false, code: "service_unavailable" });
+        if (code === "not_authorized") return sendJson(response, 401, rejection(code));
+        if (["invalid_mail_decision", "pa_only_operation", "invalid_input", "invalid_action", "invalid_gmail_thread", "invalid_gmail_attachment", "gmail_attachment_not_indexed", "gmail_attachment_not_found", "gmail_attachment_unavailable", "gmail_thread_not_linked", "invalid_reply_source", "reply_target_unavailable", "invalid_reply_cc", "invalid_confirmation", "invalid_reply_attachment", "invalid_reply_mode", "reply_attachments_too_large", "ambiguous_thread_link", "primary_conversation_exists", "inquiry_not_found", "invalid_estimate_reconciliation", "direct_gmail_message_not_indexed"].includes(code)) return sendJson(response, 400, rejection(code));
+        if (isRateLimitUnavailable(error)) return sendJson(response, 503, rejection("service_unavailable"));
         const safe = /^(gmail_(?:read|send|oauth)_\d{3}|gmail_send_invalid|gmail_not_configured)$/u.test(code) ? code : "service_unavailable";
         const diagnostic = /^(?:gmail_(?:read|send|oauth)|supabase_)\d{3}$|^(?:gmail_send_invalid|gmail_not_configured|primary_conversation_exists|ambiguous_thread_link)$/u.test(code)
             ? code
@@ -157,7 +180,7 @@ module.exports = async (request, response) => {
             error_type: String(error?.name || "Error").replace(/[^A-Za-z0-9_]/gu, "").slice(0, 80),
             upstream_status: Number.isInteger(error?.status) ? error.status : null
         });
-        return sendJson(response, 503, { ok: false, code: safe });
+        return sendJson(response, 503, rejection(safe));
     }
 };
 
