@@ -672,8 +672,9 @@ function renderTimelineMail(entry, isNew) {
     body:escape(savedExcerpt({body_text:followUpBody(entry)})||savedExcerpt(r)),controls:(dir==='sent'?historyHtmlButton:'')+reply+(evidence?.content||'')});
   return `<article class="mail-row ${dir} ${atts.length?'has-attachments':'no-attachments'}" data-message="${escape(r.gmail_message_id)}" style="--attachment-slots:${Math.min(atts.length,4)}"><div class="mail-layout"><div class="mail-text">${content}</div>${atts.length?'<aside class="mail-attachments" aria-label="このメールの添付資料"><div class="mail-attachments-title"><strong>添付 '+atts.length+'件</strong>'+(atts.length>4?'<span class="carousel-arrows"><button type="button" class="carousel-arrow" data-carousel-left aria-label="添付を左へ" title="続きの添付を表示">‹</button><button type="button" class="carousel-arrow" data-carousel-right aria-label="添付を右へ" title="先頭の添付へ戻る">›</button></span>':'')+'</div><div class="attachment-strip" data-attachments="'+escape(r.gmail_message_id)+'"></div></aside>':''}</div>${deliveryAttempts(entry.deliveries)}</article>`;
 }
-function commercialControls(c,label){
-  if(passiveMail||c?.case_type!=='PA_EVENT'||isClosedCase(c)||c.status==='on_hold'||c.progress?.is_on_hold)return '';
+function commercialControls(c,label,{allowPaidCase=false}={}){
+  const paidCase=allowPaidCase&&c?.status==='closed'&&c.progress?.close_reason==='payment_received';
+  if(passiveMail||c?.case_type!=='PA_EVENT'||isClosedCase(c)&&!paidCase||c.status==='on_hold'||c.progress?.is_on_hold)return '';
   return `<div class="inlinebtns">${button(label,'commercial-actions','quiet')}</div><div id="commercial-actions-host"></div>`;
 }
 function estimateCommercial(c){
@@ -737,13 +738,13 @@ async function openDeskCommercial(){
         session=fresh;
         return fresh.access_token;
       },
-      refreshCommercial:async({closed=false}={})=>{
+      refreshCommercial:async({closed=false,reopened=false}={})=>{
         if(!stillCurrent())return;
         if(closed)panel.textContent='案件は完了しました。';
         const reload=[loadSurface('commercial','/data/commercial/'+c.id,epoch),
           loadDeskCommercial(c.id,epoch,{force:true}).catch(()=>{})];
         if(activeTab==='invoice')reload.push(loadSurface('payments','/data/case/'+c.id+'/payments',epoch));
-        if(closed)reload.push(reloadBilledCase(c.id,epoch),loadSurface('audit','/data/case/'+c.id+'/audit',epoch));
+        if(closed||reopened)reload.push(reloadBilledCase(c.id,epoch),loadSurface('audit','/data/case/'+c.id+'/audit',epoch));
         await Promise.all(reload);
         if(!closed&&stillCurrent())await openDeskCommercial();
       }
@@ -788,7 +789,7 @@ function invoice(c){
       readBlock('audit','完了の監査履歴',rows=>'<p class="stage-info">'+
         escape(paymentClosureBasis(c,rows)||'今回の完了の根拠を確認できる監査記録がありません')+'</p>')+'</div>'
     : '';
-  return moneyBar()+closure+`<h2 class="sectiontitle">請求状態</h2><div id="invoice-commercial">${invoiceCommercial(c)}</div><div class="group"><h2 class="sectiontitle">保存済み入金記録</h2>`+readBlock('payments','入金記録',rows=>rows.length?'<div class="rows">'+rows.map(p=>`<article class="record">${pair('実際の入金日',p.payment_date)+pair('確認日時',date(p.confirmed_at))}<div class="label-pair"><span>金額</span><b>${escape(privateMoney(p.amount,p.currency||'JPY'))}</b></div>${pair('入金方法',PAYMENT_METHOD_LABELS[p.payment_method])}</article>`).join('')+'</div>':'<div class="empty-state">取得成功 / 保存済み入金記録なし（未入金の判定ではありません）</div>')+`</div>`+commercialControls(c,'請求・入金の操作');
+  return moneyBar()+closure+`<h2 class="sectiontitle">請求状態</h2><div id="invoice-commercial">${invoiceCommercial(c)}</div><div class="group"><h2 class="sectiontitle">保存済み入金記録</h2>`+readBlock('payments','入金記録',rows=>rows.length?'<div class="rows">'+rows.map(p=>`<article class="record">${pair('実際の入金日',p.payment_date)+pair('確認日時',date(p.confirmed_at))}<div class="label-pair"><span>金額</span><b>${escape(privateMoney(p.amount,p.currency||'JPY'))}</b></div>${pair('入金方法',PAYMENT_METHOD_LABELS[p.payment_method])}</article>`).join('')+'</div>':'<div class="empty-state">取得成功 / 保存済み入金記録なし（未入金の判定ではありません）</div>')+`</div>`+commercialControls(c,'請求・入金の操作',{allowPaidCase:true});
 }
 const scheduleNoticeLabels = {
   schedule_request:'日程調整の案内',

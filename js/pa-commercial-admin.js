@@ -700,8 +700,8 @@ export async function renderDeskBillingActions(root, context) {
         if (context.signal.aborted) return;
         if (data.state?.inquiry_id !== context.case.id) throw Error("case_changed");
         const { accepted } = selectConfirmationContext(data);
-        if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
-            status.textContent = data.case_status === "closed" ? "案件は完了しました。" : "終了・保留中の案件です。";
+        if (["cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
+            status.textContent = "終了・保留中の案件です。";
             return;
         }
         if (!accepted) { status.textContent = "正式受注の成立後に請求・入金を操作できます。"; return; }
@@ -1061,14 +1061,20 @@ function renderBilling(billingRoot, context, data, { state, current, accepted, b
             if (context.signal && result.state !== "closed") throw Error("close_unconfirmed");
             await context.refreshCommercial({ closed: true });
         }, "button button--small"));
+    } else if (billing && data.can_reopen_paid_case && data.case_status === "closed" && state.closed_operation_id && billing.state === "paid") {
+        billingActions.append(billingButton("入金訂正のため案件を再開", async () => {
+            const values = await readForm("入金訂正のため案件を再開", [
+                { name:"reason",label:"再開理由",type:"textarea",required:true,maxLength:2000 }
+            ], "理由を確認して再開");
+            if (!values) return;
+            const result = await api(context, "reopen_paid_case", {
+                billing_id:billing.id,expected_revision:state.revision,operation_id:crypto.randomUUID(),reason:values.reason
+            });
+            if (result.state !== "reopened" || result.billing_id !== billing.id) throw Error("reopen_unconfirmed");
+            await context.refreshCommercial({ reopened:true });
+        }));
     } else if (billing && context.focusBilling) {
         billingActions.append(billingButton("入金記録を見る", () => context.focusBilling()));
-        billingActions.append(billingButton("案件を再開", async () => {
-            const values = await readForm("案件を再開", [{ name: "reason", label: "再開理由", type: "textarea", required: true }], "再開する");
-            if (!values) return;
-            await api(context, "reopen_case", { operation_id: crypto.randomUUID(), reason: values.reason });
-            await context.refreshCommercial();
-        }));
     } else if (!billing && context.focusBilling) billingActions.append(billingButton("請求・精算の詳細へ", () => context.focusBilling()));
     billingRoot.append(billingActions);
     if (context.signal) billingRoot.append(operationStatus);

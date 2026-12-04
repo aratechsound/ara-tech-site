@@ -101,6 +101,9 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   const tab = async (name, action) => { await click(name); await click(action); };
   const listCase=page.locator('[data-case="'+caseId+'"]');
   const caseRead=origin+'/api/pa-mail?surface=commercial&view=case&case_id='+caseId;
+  const transact=(data,token='fixture-admin')=>page.request.post(origin+'/api/pa-mail?surface=commercial',{
+    data,headers:{origin,authorization:'Bearer '+token}
+  });
   const getCase=async()=>{
     const response=await page.request.get(caseRead,{headers:{authorization:'Bearer fixture-admin'}});
     assert.equal(response.status(),200,await response.text());
@@ -232,9 +235,6 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     const dateResult=await dateResponse;
     assert.equal(dateResult.status(),200,await dateResult.text());
     const payload=dateResult.request().postDataJSON();
-    const transact=data=>page.context().request.post(origin+'/api/pa-mail?surface=commercial',{
-      data,headers:{origin,authorization:'Bearer fixture-admin'}
-    });
     const repeat=await transact(payload);
     assert.equal((await repeat.json()).result.already_committed,true);
     const stale=await transact({...payload,operation_id:randomUUID(),due_date:'2026-12-11'});
@@ -306,10 +306,90 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     assert.equal(Number(correction.delta_minor),-3000);
     assert.match(correction.reason,/誤入力を訂正/);
   }
+  const testReopen=process.argv.includes('--paui114-reopen');
+  if(testReopen){
+    const savedSchedule=process.argv.includes('--paui114-reopen-scheduled');
+    if(savedSchedule){
+      const [delivery]=await rows(`insert into pa_email_deliveries(
+        inquiry_id,message_type,dedupe_key,recipient,subject,body,status,sent_at,gmail_message_id
+      ) values($1,'schedule_result_confirmed',$2,'fixture@example.invalid','隔離日程確認','合成通知の原文','sent',now(),'fixture-schedule-proof')
+      returning id`,[caseId,'fixture-reopen-schedule-'+caseId]);
+      await rows('update pa_inquiries set schedule_result_delivery_id=$2 where id=$1',[caseId,delivery.id]);
+    }
+    await assert.rejects(rows("update pa_inquiries set status='reviewing' where id=$1",[caseId]),/paid case cannot be reopened/);
+    const before=await getCase();
+    const input={action:'reopen_paid_case',case_id:caseId,billing_id:before.summary.billing_id,
+      expected_revision:before.state.revision,operation_id:randomUUID(),reason:'隔離試験の入金訂正'};
+    assert.equal((await transact(input,'not-the-owner')).status(),401);
+    const owner=process.env.PA_MAIL_OWNER_USER_ID;
+    process.env.PA_MAIL_OWNER_USER_ID=randomUUID();
+    try{
+      assert.equal((await transact(input)).status(),401);
+      assert.equal((await getCase()).can_reopen_paid_case,false);
+    }finally{process.env.PA_MAIL_OWNER_USER_ID=owner;}
+    assert.equal((await transact({...input,reason:'  '})).status(),400);
+    const stale=await transact({...input,expected_revision:before.state.revision-1});
+    assert.equal((await stale.json()).code,'billing_revision_changed');
+    const foreign=await transact({...input,billing_id:randomUUID()});
+    assert.equal((await foreign.json()).code,'case_reopen_not_allowed');
+    assert.equal((await getCase()).summary.case_status,'closed');
+
+    await click('請求・入金の操作');
+    await click('入金訂正のため案件を再開');
+    const reopen=page.getByRole('dialog',{name:'入金訂正のため案件を再開'});
+    await reopen.getByLabel('再開理由').fill(input.reason);
+    const saved=page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().postDataJSON()?.action==='reopen_paid_case');
+    await click('理由を確認して再開',reopen);
+    const reopened=await saved;
+    assert.equal(reopened.status(),200,await reopened.text());
+    const savedInput=reopened.request().postDataJSON();
+    assert.equal((await (await transact(savedInput)).json()).result.already_committed,true);
+    assert.equal((await (await transact({...savedInput,reason:'理由が異なります'})).json()).code,'idempotency_payload_mismatch');
+    await page.getByRole('button',{name:'誤登録を訂正',exact:true}).waitFor();
+    const after=await getCase();
+    assert.equal(after.summary.case_status,savedSchedule?'schedule_confirmed':'reviewing');
+    assert.equal((await rows('select current_step from pa_case_progress where inquiry_id=$1',[caseId]))[0].current_step,13);
+    assert.equal(after.summary.billing_state,'open');
+    assert.deepEqual(after.payments,before.payments);
+    assert.deepEqual(after.adjustments,before.adjustments);
+    assert.equal(after.summary.accepted_contract_id,before.summary.accepted_contract_id);
+    const audit=await rows("select details from pa_inquiry_audit where action='case_reopened_v5' and inquiry_id=$1",[caseId]);
+    assert.equal(audit.length,1);
+    assert.equal(audit[0].details.reason,input.reason);
+    assert.equal(audit[0].details.payments_preserved,true);
+    assert.equal(audit[0].details.contract_preserved,true);
+    const notClosed=await transact({...savedInput,expected_revision:after.state.revision,operation_id:randomUUID()});
+    assert.equal((await notClosed.json()).code,'case_reopen_not_allowed');
+    await click('誤登録を訂正');
+    const correction=page.getByRole('dialog',{name:'入金記録の訂正'});
+    await click('金額を表示・入力',correction);
+    await correction.getByLabel('対象記録').selectOption(after.payments.find(row=>row.payment_method==='cash').id);
+    await correction.getByLabel('訂正差額（減額はマイナス）').fill('-1000');
+    await correction.getByLabel('訂正理由').fill('隔離試験の再開後に現金の記録を訂正');
+    const corrected=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>Number(data.result.summary.balance_minor)===1000));
+    await click('追記で訂正',correction);
+    await corrected;
+    await click('案件完了を確認');
+    await click('金額を表示・入力',close);
+    assert.equal(await close.getByLabel('今回確認した金額（円）').inputValue(),'1000');
+    await close.getByLabel('実際の追加入金日').fill('2026-11-13');
+    await close.getByLabel('入金方法').selectOption('cash');
+    await close.getByLabel('確認メモ').fill('隔離試験で訂正後の入金を再確認');
+    await click('全条件を確認して完了',close);
+    await closed.waitFor();
+    const reclosed=await getCase();
+    assert.equal(Number(reclosed.summary.balance_minor),0);
+    assert.equal(reclosed.payments.length,before.payments.length+1);
+    assert.equal(reclosed.adjustments.length,before.adjustments.length+1);
+    assert.equal(reclosed.summary.accepted_contract_id,before.summary.accepted_contract_id);
+  }
   assert.equal(sent.length, separateInvoice ? 7 : 6);
   return {
     policy: billing.invoice_policy, customerConsent: true, quoteDownloadMatches: true,
-    receiptPdfDownload: true, closedAfterReload: true, commercialReadbackShared: true, simulatedSends: sent.length
+    receiptPdfDownload: true, closedAfterReload: true, commercialReadbackShared: true, reopenedInDesk:testReopen,
+    simulatedSends: sent.length
   };
 }
 
@@ -452,10 +532,16 @@ async function main() {
       has_table_privilege('service_role','public.paui114_desk_commercial_summary','SELECT') as service`)).rows;
     assert.deepEqual(acl,{anon:false,authenticated:false,service:true});
     await db.exec('set role service_role; select inquiry_id from public.paui114_desk_commercial_summary; reset role');
+    const [reopenAcl]=(await db.query(`select
+      has_function_privilege('anon','public.paui114_reopen_paid_case(uuid,uuid,uuid,bigint,uuid,text)','EXECUTE') as anon,
+      has_function_privilege('authenticated','public.paui114_reopen_paid_case(uuid,uuid,uuid,bigint,uuid,text)','EXECUTE') as authenticated,
+      has_function_privilege('service_role','public.paui114_reopen_paid_case(uuid,uuid,uuid,bigint,uuid,text)','EXECUTE') as service`)).rows;
+    assert.deepEqual(reopenAcl,{anon:false,authenticated:false,service:true});
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
     Object.assign(process.env, {
-      ALLOWED_ORIGINS: origin, PA_PUBLIC_ORIGIN: origin, PA_MAIL_ADAPTER: 'gmail', PA_COMMERCIAL_OUTBOX_KEY: '88'.repeat(32)
+      ALLOWED_ORIGINS: origin, PA_PUBLIC_ORIGIN: origin, PA_MAIL_ADAPTER: 'gmail',
+      PA_COMMERCIAL_OUTBOX_KEY: '88'.repeat(32), PA_MAIL_OWNER_USER_ID:actor
     });
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
