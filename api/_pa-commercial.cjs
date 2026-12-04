@@ -101,7 +101,7 @@ const SAFE = new Set([
   'outbox_unknown_requires_reconciliation', 'outbox_lease_changed', 'invalid_outbox_result',
   'mail_outcome_unknown',
   'invalid_settlement', 'settlement_not_ready', 'contract_not_found', 'invalid_billing',
-  'invalid_billing_mail', 'due_date_evidence_required', 'invoice_document_not_allowed',
+  'invalid_billing_mail', 'due_date_evidence_required', 'invoice_document_not_allowed', 'billing_revision_changed',
   'billing_not_open', 'invalid_payment', 'payment_not_found', 'invalid_payment_adjustment',
   'accepted_contract_required', 'billing_already_exists',
   'case_not_ready_to_close', 'invoice_not_sent', 'payment_balance_not_zero',
@@ -536,6 +536,24 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     return {offers,readback};
   }
 
+  async function paymentHistory(table, caseId, timestamp) {
+    const all = [];
+    let cursor;
+    for (;;) {
+      const page = await rows(table,{
+        inquiry_id:'eq.'+caseId, select:'*', order:'id.asc', limit:'100',
+        ...(cursor&&{id:'gt.'+cursor})
+      });
+      if (!Array.isArray(page)) throw Error('service_unavailable');
+      if (!page.length) return all.sort((left,right)=>String(right[timestamp]).localeCompare(String(left[timestamp])));
+      for (const item of page) {
+        if (item.inquiry_id!==caseId||!mail.isUuid(item.id)||cursor&&item.id<=cursor) throw Error('service_unavailable');
+        cursor=item.id;
+      }
+      all.push(...page);
+    }
+  }
+
   async function snapshot(caseId) {
     uuid(caseId);
     const inquiry = await mail.getInquiry(caseId, fetchImpl);
@@ -546,8 +564,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       confirmationHistory(caseId),
       rows('pa_commercial_outbox', { inquiry_id: 'eq.' + caseId, select: '*', order: 'created_at.desc', limit: '200' }),
       rows('pa_billings', { inquiry_id: 'eq.' + caseId, select: '*', order: 'billing_number.desc', limit: '100' }),
-      rows('pa_payment_records', { inquiry_id: 'eq.' + caseId, select: '*', order: 'confirmed_at.desc', limit: '200' }),
-      rows('pa_payment_adjustments', { inquiry_id: 'eq.' + caseId, select: '*', order: 'adjusted_at.desc', limit: '200' }),
+      paymentHistory('pa_payment_records',caseId,'confirmed_at'),
+      paymentHistory('pa_payment_adjustments',caseId,'adjusted_at'),
       rows('pa_change_orders', { inquiry_id: 'eq.' + caseId, select: '*', order: 'created_at.desc', limit: '100' }),
       rows('pa_estimate_delivery_evidence', { inquiry_id: 'eq.' + caseId, select: '*', order: 'recorded_at.desc', limit: '200' }),
       rows('pa_estimate_import_corrections', { inquiry_id: 'eq.' + caseId, select: '*', order: 'recorded_at.desc', limit: '200' }),
@@ -1626,6 +1644,12 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
 
   return {
     snapshot, document, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, dispatch,
+    changeBillingPaymentDates: (input, actor) => rpc('paui114_change_billing_payment_dates', {
+      p_actor:actor.id, p_case:uuid(input.case_id), p_billing:uuid(input.billing_id),
+      p_expected_revision:integer(input.expected_revision,0), p_operation:uuid(input.operation_id),
+      p_due:text(input.due_date,10,true)||null, p_planned:text(input.customer_planned_payment_on,10,true)||null,
+      p_reason:text(input.reason,2000), p_evidence:text(input.evidence,2000)
+    }),
     recoveryCandidates, recoveryPreview, recoverEstimate, correctEstimate, remindConfirmation, createChangeProposal, recordChangeAgreement, composerPreview,
     createProductionE2eClone, armProductionE2eFailpoint, reconcileProductionE2eUnknown,
     productionE2eRecoveryPreview, recoverProductionE2eDelivery, archiveProductionE2eCase,

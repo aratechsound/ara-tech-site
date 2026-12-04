@@ -6,7 +6,7 @@ const { applyOriginPolicy, checkRateLimit } = require('./_request-security.cjs')
 const ACTIONS = new Set([
   'issue_direct_confirmation_and_send',
   'snapshot', 'document', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
-  'confirm_settlement', 'create_billing', 'record_payment', 'record_prepayment', 'adjust_payment',
+  'confirm_settlement', 'create_billing', 'change_billing_payment_dates', 'record_payment', 'record_prepayment', 'adjust_payment',
   'close_case', 'reopen_case', 'dispatch_outbox', 'recovery_candidates', 'recovery_preview', 'recover_estimate',
   'correct_estimate', 'remind_confirmation', 'create_change_proposal', 'record_change_agreement', 'composer_preview',
   'create_production_e2e_clone', 'arm_production_e2e_failpoint', 'reconcile_production_e2e_unknown',
@@ -53,6 +53,7 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         case 'revoke_confirmation': result = await service.revoke(input, actor); break;
         case 'confirm_settlement': result = await service.settle(input, actor); break;
         case 'create_billing': result = await service.createBilling(input, actor); break;
+        case 'change_billing_payment_dates': result = await service.changeBillingPaymentDates(input, actor); break;
         case 'record_payment': result = await service.recordPayment(input, actor); break;
         case 'record_prepayment': result = await service.recordPrepayment(input, actor); break;
         case 'adjust_payment': result = await service.adjustPayment(input, actor); break;

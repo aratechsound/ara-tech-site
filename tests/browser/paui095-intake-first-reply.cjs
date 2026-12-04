@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -91,7 +91,7 @@ function sentPdf(mime) {
   return Buffer.from(data.replace(/\s/gu, ''), 'base64');
 }
 
-async function runCommerce({ page, browser, origin, inquiry, rows, sent, separateInvoice }) {
+async function runCommerce({ page, browser, origin, inquiry, rows, sent, separateInvoice, multiplePayments }) {
   const caseId = inquiry.id;
   const pdf = await PDFDocument.create();
   pdf.addPage().drawText('Synthetic event JPY 110,000', { x: 45, y: 730 });
@@ -174,6 +174,17 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
 
   await page.reload();
   await tab('請求・入金', '請求・入金の操作');
+  if(multiplePayments){
+    await click('前払いを記録');
+    const prepayment=page.getByRole('dialog',{name:'前払いの手動確認'});
+    await click('金額を表示・入力',prepayment);
+    await prepayment.getByLabel('実際の入金日').fill('2026-11-01');
+    await prepayment.getByLabel('確認した前払い額（円）').fill('10000');
+    await prepayment.getByLabel('入金方法').selectOption('bank_transfer');
+    await prepayment.getByLabel('確認メモ').fill('隔離ブラウザで銀行振込を確認');
+    await click('前払いとして記録',prepayment);
+    await prepayment.waitFor({state:'hidden'});
+  }
   await click('実施・精算を確認');
   const settlement = page.getByRole('dialog', { name: '実施・精算確認', exact: true });
   await click('金額を表示・入力', settlement);
@@ -194,11 +205,57 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     assert.equal(sent.length, 6);
   }
 
+  if(multiplePayments){
+    await click('支払期限・予定日を変更');
+    const dates=page.getByRole('dialog',{name:'支払期限・予定日の変更'});
+    await dates.getByLabel('合意した支払期限（未確定の場合は空欄）').fill('2026-12-10');
+    await dates.getByLabel('先方から連絡された支払予定日').fill('2026-12-08');
+    await dates.getByLabel('変更理由').fill('隔離検証の期日変更');
+    await dates.getByLabel('合意または先方連絡の根拠').fill('合成の連絡記録 #2026-01');
+    const dateResponse=page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().postDataJSON()?.action==='change_billing_payment_dates');
+    await click('根拠を確認して変更',dates);
+    const dateResult=await dateResponse;
+    assert.equal(dateResult.status(),200,await dateResult.text());
+    const payload=dateResult.request().postDataJSON();
+    const transact=data=>page.context().request.post(origin+'/api/pa-mail?surface=commercial',{
+      data,headers:{origin,authorization:'Bearer fixture-admin'}
+    });
+    const repeat=await transact(payload);
+    assert.equal((await repeat.json()).result.already_committed,true);
+    const stale=await transact({...payload,operation_id:randomUUID(),due_date:'2026-12-11'});
+    assert.equal((await stale.json()).code,'billing_revision_changed');
+    const [dateAudit]=await rows("select details from pa_inquiry_audit where inquiry_id=$1 and action='billing_payment_dates_updated'",[caseId]);
+    assert.equal(dateAudit.details.previous.due_date,separateInvoice?null:'2026-11-30');
+    assert.equal(dateAudit.details.requested.planned_date,'2026-12-08');
+    assert.equal(dateAudit.details.requested.reason,'隔離検証の期日変更');
+    const [actualDates]=await rows('select due_date::text,customer_planned_payment_on::text from pa_billings where inquiry_id=$1',[caseId]);
+    assert.deepEqual(actualDates,{due_date:'2026-12-10',customer_planned_payment_on:'2026-12-08'});
+
+    await click('入金を記録');
+    const payment=page.getByRole('dialog',{name:'手動入金確認'});
+    await click('金額を表示・入力',payment);
+    await payment.getByLabel('実際の入金日').fill('2026-11-05');
+    await payment.getByLabel('確認した金額（円）').fill('20000');
+    await payment.getByLabel('入金方法').selectOption('other');
+    await payment.getByLabel('確認メモ').fill('隔離ブラウザでその他の入金を確認');
+    await click('入金のみ記録',payment);
+    await click('誤登録を訂正');
+    const correction=page.getByRole('dialog',{name:'入金記録の訂正'});
+    const [partial]=await rows("select id from pa_payment_records where inquiry_id=$1 and payment_method='other'",[caseId]);
+    await click('金額を表示・入力',correction);
+    await correction.getByLabel('対象記録').selectOption(partial.id);
+    await correction.getByLabel('訂正差額（減額はマイナス）').fill('-3000');
+    await correction.getByLabel('訂正理由').fill('隔離ブラウザで入金額の誤入力を訂正');
+    await click('追記で訂正',correction);
+  }
   await click('案件完了を確認');
   const close = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
   await click('金額を表示・入力', close);
-  await close.getByLabel('追加入金確認日').fill('2026-11-12');
-  await close.getByLabel('確認メモ').fill('隔離ブラウザで銀行振込を確認');
+  await close.getByLabel('実際の追加入金日').fill('2026-11-12');
+  if(multiplePayments)assert.equal(await close.getByLabel('今回確認した金額（円）').inputValue(),'83000');
+  await close.getByLabel('入金方法').selectOption('cash');
+  await close.getByLabel('確認メモ').fill('隔離ブラウザで現金の入金を確認');
   await click('全条件を確認して完了', close);
   const closed = page.locator('#head-state').filter({ hasText: /^入金確認済みで完了$/u });
   await closed.waitFor();
@@ -208,7 +265,14 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   assert.equal(billing.invoice_policy, separateInvoice ? 'separate_pdf' : 'no_separate_invoice');
   assert.equal(billing.state, 'paid');
   assert.equal((await rows('select status from pa_inquiries where id=$1', [caseId]))[0].status, 'closed');
-  assert.equal((await rows('select count(*)::int as count from pa_payment_records where inquiry_id=$1', [caseId]))[0].count, 1);
+  const recorded=await rows('select payment_method,payment_date,amount from pa_payment_records where inquiry_id=$1 order by payment_date',[caseId]);
+  assert.deepEqual(recorded.map(row=>[row.payment_method,Number(row.amount)]),
+    multiplePayments?[['bank_transfer',10000],['other',20000],['cash',83000]]:[['cash',110000]]);
+  if(multiplePayments){
+    const [correction]=await rows('select delta_minor,reason from pa_payment_adjustments where inquiry_id=$1',[caseId]);
+    assert.equal(Number(correction.delta_minor),-3000);
+    assert.match(correction.reason,/誤入力を訂正/);
+  }
   assert.equal(sent.length, separateInvoice ? 7 : 6);
   return {
     policy: billing.invoice_policy, customerConsent: true, quoteDownloadMatches: true,
@@ -711,7 +775,8 @@ async function main() {
     assert.equal(transport.sent.length, 3);
     const flow = await runCommerce({
       page, browser, origin, inquiry, rows, sent: transport.sent,
-      separateInvoice: !process.argv.includes('--no-separate-invoice')
+      separateInvoice: !process.argv.includes('--no-separate-invoice'),
+      multiplePayments:process.argv.includes('--paui114-payments')
     });
     assert.deepEqual(serverErrors, []);
     assert.deepEqual(pageErrors, []);
