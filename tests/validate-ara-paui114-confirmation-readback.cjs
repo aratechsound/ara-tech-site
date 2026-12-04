@@ -60,20 +60,31 @@ async function main() {
         assert.equal(snapshot.offers.find(offer=>offer.state==='active').id,activeId);
         assert.equal(pages,3);
         assert.equal(display(snapshot).key,'delivery_ambiguous');
+        let desk=await service.deskCase(target);
+        assert.equal(desk.summary.active_offer_id,activeId);
+        assert.equal(desk.summary.confirmation_readback,'complete');
+        assert.equal(display({offers:[{id:activeId,state:'active',version:1,expires_at:'2000-01-01'}]}).key,'expired');
         assert.equal(display(await service.snapshot(empty)).key,'not_issued');
         interruption='partial';
         snapshot=await service.snapshot(target);
         assert.equal(snapshot.confirmation_readback,'incomplete');
         assert.equal(display(snapshot).key,'incomplete');
+        await assert.rejects(service.deskCase(target),/service_unavailable/);
         interruption='failure';
         snapshot=await service.snapshot(target);
         assert.equal(snapshot.confirmation_readback,'unavailable');
         assert.equal(display(snapshot).key,'unavailable');
+        await assert.rejects(service.deskCase(target),/service_unavailable/);
         await db.query(`insert into pa_contracts(id,inquiry_id,version,confirmed_at,snapshot,snapshot_sha256)
             select id,inquiry_id,version,now(),snapshot,snapshot_sha256 from pa_contract_offers where id=$1`,[activeId]);
         snapshot=await service.snapshot(target);
         assert.equal(selectConfirmationContext(snapshot).accepted.id,activeId);
         assert.equal(display(snapshot).key,'accepted');
+        interruption=null;
+        await db.query("update pa_contract_tokens set state='accepted' where offer_id=$1",[activeId]);
+        desk=await service.deskCase(target);
+        assert.equal(desk.summary.accepted_contract_id,activeId);
+        assert.equal(desk.summary.active_offer_id,null);
         console.log('PAUI-114 confirmation readback: 215 foreign offers, 123 case offers, missing/failed pages and accepted agreement PASS.');
     } finally {
         await db.close();

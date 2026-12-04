@@ -99,9 +99,18 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   const mainThread = sent.at(-1).threadId;
   const click = (name, scope = page) => scope.getByRole('button', { name, exact: true }).click();
   const tab = async (name, action) => { await click(name); await click(action); };
+  const listCase=page.locator('[data-case="'+caseId+'"]');
+  const caseRead=origin+'/api/pa-mail?surface=commercial&view=case&case_id='+caseId;
+  const getCase=async()=>{
+    const response=await page.request.get(caseRead,{headers:{authorization:'Bearer fixture-admin'}});
+    assert.equal(response.status(),200,await response.text());
+    return (await response.json()).result;
+  };
   await tab('見積・受注', '正式受注の操作');
   await reviewPdf(page, '見積書', quote, '隔離見積書 日本語.pdf');
   await page.getByText(/見積書送信済み/u).waitFor();
+  await listCase.getByText('見積 第1版',{exact:true}).waitFor();
+  await page.locator('#estimate-commercial').getByText('第1版（現行）',{exact:false}).waitFor();
   assert.equal(sent.length, 4);
   assert.equal(sent.at(-1).threadId, mainThread);
   assert.deepEqual(sentPdf(sent.at(-1).mime), quote);
@@ -173,6 +182,11 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   assert.equal(contract.snapshot.estimate.sha256, sha(quote));
 
   await page.reload();
+  await listCase.getByText('見積 第1版 / 同意 第1版',{exact:true}).waitFor();
+  await page.locator('#inspector').getByText('顧客同意済み / 見積 第1版',{exact:true}).waitFor();
+  const accepted=await getCase();
+  assert.equal(accepted.summary.accepted_contract_id,accepted.offers.find(offer=>offer.state==='accepted').id);
+  assert.equal(accepted.summary.accepted_estimate_revision_id,accepted.summary.current_estimate_revision_id);
   await tab('請求・入金', '請求・入金の操作');
   if(multiplePayments){
     await click('前払いを記録');
@@ -247,7 +261,22 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     await correction.getByLabel('対象記録').selectOption(partial.id);
     await correction.getByLabel('訂正差額（減額はマイナス）').fill('-3000');
     await correction.getByLabel('訂正理由').fill('隔離ブラウザで入金額の誤入力を訂正');
+    const refreshed=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>Number(data.result.summary.balance_minor)===83000));
     await click('追記で訂正',correction);
+    await refreshed;
+    await correction.waitFor({state:'hidden'});
+    await page.locator('#commercial-actions-host').getByText('残額：',{exact:true}).waitFor();
+    await listCase.getByText(/残額あり/u).waitFor();
+    const corrected=await getCase();
+    assert.equal(Number(corrected.summary.paid_minor),27000);
+    assert.equal(Number(corrected.summary.balance_minor),83000);
+    const invoice=page.locator('#invoice-commercial');
+    await invoice.getByText('有効入金額',{exact:true}).waitFor();
+    assert.doesNotMatch(await invoice.innerText(),/27,000|83,000/u);
+    await click('この画面の金額を表示');
+    await invoice.getByText(/83,000/u).waitFor();
+    await page.locator('#commercial-actions-host p').filter({hasText:/残額：.*83,000/u}).waitFor();
   }
   await click('案件完了を確認');
   const close = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
@@ -261,6 +290,10 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   await closed.waitFor();
   await page.reload();
   await closed.waitFor();
+  await page.locator('#toggle-filters').click();
+  await page.locator('#filter').selectOption('completed');
+  await listCase.getByText(/残額なし/u).waitFor();
+  assert.equal(Number((await getCase()).summary.balance_minor),0);
   const [billing] = await rows('select invoice_policy,state from pa_billings where inquiry_id=$1', [caseId]);
   assert.equal(billing.invoice_policy, separateInvoice ? 'separate_pdf' : 'no_separate_invoice');
   assert.equal(billing.state, 'paid');
@@ -276,7 +309,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   assert.equal(sent.length, separateInvoice ? 7 : 6);
   return {
     policy: billing.invoice_policy, customerConsent: true, quoteDownloadMatches: true,
-    receiptPdfDownload: true, closedAfterReload: true, simulatedSends: sent.length
+    receiptPdfDownload: true, closedAfterReload: true, commercialReadbackShared: true, simulatedSends: sent.length
   };
 }
 
@@ -376,9 +409,11 @@ async function main() {
       const handler = url.pathname === '/api/pa-mail' && url.searchParams.get('surface') === 'commercial'
         ? commercial : handlers.get(url.pathname);
       if (handler) {
-        const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
-        request.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if(request.method==='POST'){
+          const chunks = [];
+          for await (const chunk of request) chunks.push(chunk);
+          request.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        }
         if(intakeHistoryWidth&&request.headers.authorization==='Bearer '+readonlyToken){
           request.headers.authorization='Bearer fixture-admin';
         }
@@ -411,6 +446,12 @@ async function main() {
   try {
     // The isolated REST adapter represents the server's service role.
     await installCommercialMigrations(db);
+    const [acl]=(await db.query(`select
+      has_table_privilege('anon','public.paui114_desk_commercial_summary','SELECT') as anon,
+      has_table_privilege('authenticated','public.paui114_desk_commercial_summary','SELECT') as authenticated,
+      has_table_privilege('service_role','public.paui114_desk_commercial_summary','SELECT') as service`)).rows;
+    assert.deepEqual(acl,{anon:false,authenticated:false,service:true});
+    await db.exec('set role service_role; select inquiry_id from public.paui114_desk_commercial_summary; reset role');
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
     Object.assign(process.env, {
@@ -420,6 +461,11 @@ async function main() {
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
     const context = await browser.newContext({ viewport: { width: intakeDraftWidth || intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440, height: 900 } });
+    const summaryRead=origin+'/api/pa-mail?surface=commercial&view=summary';
+    assert.equal((await context.request.get(summaryRead)).status(),401);
+    assert.equal((await context.request.get(summaryRead+'&view=summary',{
+      headers:{authorization:'Bearer fixture-admin'}
+    })).status(),400);
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({

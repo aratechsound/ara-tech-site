@@ -63,7 +63,7 @@ export function displayStatus(c){
     if(TERMINAL_CASE_STATUSES.has(c.status))return c.status;
     if(p.closed_at)return 'closed';
     if(c.status==='on_hold'||p.is_on_hold)return 'on_hold';
-    if(p.formal_contract_id)return 'formal_order_confirmed';
+    if(c.commercialSummary ? c.commercialSummary.accepted_contract_id : p.formal_contract_id)return 'formal_order_confirmed';
     if(c.status==='formal_order_confirmed'||p.booking_confirmed_on&&p.estimate_approved_on)return 'legacy_order_review';
   }
   return c.status;

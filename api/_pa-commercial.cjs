@@ -536,7 +536,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     return {offers,readback};
   }
 
-  async function paymentHistory(table, caseId, timestamp) {
+  async function caseHistory(table, caseId, orderColumn) {
     const all = [];
     let cursor;
     for (;;) {
@@ -545,7 +545,10 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         ...(cursor&&{id:'gt.'+cursor})
       });
       if (!Array.isArray(page)) throw Error('service_unavailable');
-      if (!page.length) return all.sort((left,right)=>String(right[timestamp]).localeCompare(String(left[timestamp])));
+      if (!page.length) return all.sort((left,right)=>{
+        if (orderColumn==='billing_number') return right.billing_number-left.billing_number;
+        return String(right[orderColumn]).localeCompare(String(left[orderColumn]));
+      });
       for (const item of page) {
         if (item.inquiry_id!==caseId||!mail.isUuid(item.id)||cursor&&item.id<=cursor) throw Error('service_unavailable');
         cursor=item.id;
@@ -554,20 +557,73 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }
   }
 
+  async function deskSummaries(caseId) {
+    const result=[];
+    let cursor;
+    for (;;) {
+      const page=await rows('paui114_desk_commercial_summary',{
+        select:'*',order:'inquiry_id.asc',limit:'100',
+        ...(caseId?{inquiry_id:'eq.'+uuid(caseId)}:cursor?{inquiry_id:'gt.'+cursor}:{})
+      });
+      if (!Array.isArray(page)||caseId&&page.length>1) throw Error('service_unavailable');
+      if (!page.length) return result;
+      for (const item of page) {
+        if (!mail.isUuid(item.inquiry_id)||caseId&&item.inquiry_id!==caseId||cursor&&item.inquiry_id<=cursor)
+          throw Error('service_unavailable');
+        cursor=item.inquiry_id;
+      }
+      result.push(...page);
+      if(caseId)return result;
+    }
+  }
+
+  async function deskCase(caseId) {
+    const [{selectConfirmationContext, effectiveDeliveryState},{billingPayments}]=await Promise.all([
+      import('../js/pa-confirmation-display.mjs'),import('../js/pa-payment-display.mjs')
+    ]);
+    for(let attempt=0;attempt<2;attempt++){
+      const [detail,[summary]]=await Promise.all([snapshot(caseId),deskSummaries(caseId)]);
+      if(!summary)throw Error('case_unavailable');
+      const confirmation=selectConfirmationContext(detail);
+      const billing=detail.billings.find(row=>row.state==='open')||detail.billings[0];
+      const ledger=billingPayments(detail,billing);
+      const deliveryState=confirmation.delivery?effectiveDeliveryState(confirmation.delivery):null;
+      const currentEstimate=detail.estimates.find(row=>row.id===detail.state.current_estimate_revision_id);
+      const agreedEstimate=detail.estimates.find(row=>row.id===confirmation.accepted?.estimate_revision_id);
+      if(summary.case_status===detail.case_status&&Number(summary.revision)===Number(detail.state.revision)
+        &&summary.current_estimate_revision_id===(detail.state.current_estimate_revision_id||null)
+        &&summary.current_estimate_version===(currentEstimate?.revision_number||null)
+        &&summary.accepted_contract_id===(confirmation.accepted?.id||null)
+        &&summary.accepted_estimate_revision_id===(confirmation.accepted?.estimate_revision_id||null)
+        &&summary.accepted_estimate_version===(agreedEstimate?.revision_number||null)
+        &&summary.active_offer_id===(confirmation.active?.id||null)
+        &&summary.active_estimate_revision_id===(confirmation.active?.estimate_revision_id||null)
+        &&summary.confirmation_readback===confirmation.readback
+        &&summary.confirmation_delivery_state===deliveryState
+        &&summary.billing_id===(billing?.id||null)
+        &&(!billing||summary.billing_state===billing.state&&summary.currency===billing.currency
+          &&Number(summary.paid_minor)===ledger.total&&Number(summary.balance_minor)===ledger.balance
+          &&summary.due_date===billing.due_date&&summary.customer_planned_payment_on===billing.customer_planned_payment_on)){
+        return {...detail,summary};
+      }
+    }
+    throw Error('service_unavailable');
+  }
+
   async function snapshot(caseId) {
     uuid(caseId);
     const inquiry = await mail.getInquiry(caseId, fetchImpl);
     const [state, estimates, documents, confirmation, outbox, billings, payments, adjustments, changeOrders, deliveryEvidence, importCorrections, gmailMessages, portal, primaryThread, productionE2e] = await Promise.all([
       one('pa_case_commercial_state', { inquiry_id: 'eq.' + caseId, select: '*' }),
-      rows('pa_estimate_revisions', { inquiry_id: 'eq.' + caseId, select: '*', order: 'issued_at.desc', limit: '100' }),
+      caseHistory('pa_estimate_revisions',caseId,'issued_at'),
       rows('pa_commercial_documents', { inquiry_id: 'eq.' + caseId, select: 'id,inquiry_id,document_kind,source_kind,gmail_message_id,gmail_attachment_id,original_filename,mime_type,sha256,metadata,created_at', order: 'created_at.desc', limit: '200' }),
       confirmationHistory(caseId),
-      rows('pa_commercial_outbox', { inquiry_id: 'eq.' + caseId, select: '*', order: 'created_at.desc', limit: '200' }),
-      rows('pa_billings', { inquiry_id: 'eq.' + caseId, select: '*', order: 'billing_number.desc', limit: '100' }),
-      paymentHistory('pa_payment_records',caseId,'confirmed_at'),
-      paymentHistory('pa_payment_adjustments',caseId,'adjusted_at'),
+      caseHistory('pa_commercial_outbox',caseId,'created_at'),
+      caseHistory('pa_billings',caseId,'billing_number'),
+      caseHistory('pa_payment_records',caseId,'confirmed_at'),
+      caseHistory('pa_payment_adjustments',caseId,'adjusted_at'),
       rows('pa_change_orders', { inquiry_id: 'eq.' + caseId, select: '*', order: 'created_at.desc', limit: '100' }),
-      rows('pa_estimate_delivery_evidence', { inquiry_id: 'eq.' + caseId, select: '*', order: 'recorded_at.desc', limit: '200' }),
+      caseHistory('pa_estimate_delivery_evidence',caseId,'recorded_at'),
       rows('pa_estimate_import_corrections', { inquiry_id: 'eq.' + caseId, select: '*', order: 'recorded_at.desc', limit: '200' }),
       rows('pa_gmail_message_index', { inquiry_id: 'eq.' + caseId, select: 'gmail_message_id,gmail_thread_id,direction,sent_at,received_at,indexed_at,attachment_metadata', order: 'indexed_at.desc', limit: '200' }),
       one('pa_portals', { case_id: 'eq.' + caseId, select: 'id' }),
@@ -583,6 +639,9 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const effectiveState = state || { inquiry_id: caseId, revision: 0, estimate_change_state: 'ready', fulfillment_state: 'not_confirmed', settlement_state: 'unsettled', unresolved_changes: false };
     const {offers,readback}=confirmation;
     const safeOutbox = outbox.map(({ body_text: _bodyText, secret_envelope: _secretEnvelope, ...item }) => item);
+    let terms=null;
+    try{terms=issuanceTermsV4(inquiry.event_date);}
+    catch(error){if(error.message!=='payment_calendar_unavailable')throw error;}
     return {
       case_status: inquiry.status,
       state: effectiveState,
@@ -598,8 +657,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         delivery_outcome_unresolved: outbox.some(job => deliveryConflicts(job, {
           estimateId: effectiveState.current_estimate_revision_id, offers
         })),
-        payment_due_date: issuanceTermsV4(inquiry.event_date).payment_due_date,
-        cancellation_terms: issuanceTermsV4(inquiry.event_date).cancellation_terms
+        payment_due_date: terms?.payment_due_date||null,
+        cancellation_terms: terms?.cancellation_terms||null
       },
       production_e2e_test: productionE2e ? { state: productionE2e.state, allowed_recipient: productionE2e.allowed_recipient } : null,
       related_materials: buildRelatedMaterials({ caseId, state: effectiveState, estimates, documents, gmailMessages, portalCards, portalVersions: casePortalVersions, portalPhotos })
@@ -1643,7 +1702,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   });
 
   return {
-    snapshot, document, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, dispatch,
+    snapshot, deskSummaries, deskCase, document, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, dispatch,
     changeBillingPaymentDates: (input, actor) => rpc('paui114_change_billing_payment_dates', {
       p_actor:actor.id, p_case:uuid(input.case_id), p_billing:uuid(input.billing_id),
       p_expected_revision:integer(input.expected_revision,0), p_operation:uuid(input.operation_id),

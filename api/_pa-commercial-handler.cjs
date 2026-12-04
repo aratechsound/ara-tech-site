@@ -20,17 +20,29 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     const json = (status, data) => res.status(status).json(data);
-    if (req.method !== 'POST') {
-      res.setHeader('Allow', 'POST');
+    if (!['GET','POST'].includes(req.method)) {
+      res.setHeader('Allow', 'GET, POST');
       return json(405, { ok: false, code: 'method_not_allowed' });
     }
     if (!applyOriginPolicy(req, res)) return json(403, { ok: false, code: 'invalid_origin' });
     try {
+      const bearer = String(req.headers?.authorization || '').match(/^Bearer (\S+)$/u)?.[1];
+      if(req.method==='GET'){
+        const query=new URL(req.url,'https://ara-tech.cc').searchParams;
+        const view=query.get('view');
+        if(req.headers['sec-fetch-site']==='cross-site'||query.getAll('surface').length!==1||query.get('surface')!=='commercial'
+          ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id'].includes(key))
+          ||!(view==='summary'&&!query.has('case_id')||view==='case'&&query.getAll('case_id').length===1)){
+          throw Error('invalid_commercial_request');
+        }
+        await admin(bearer);
+        const result=view==='case'?await service.deskCase(query.get('case_id')):await service.deskSummaries();
+        return json(200,{ok:true,result});
+      }
       const input = typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? req.body : JSON.parse(String(req.body || ''));
       if (!input || Array.isArray(input) || !ACTIONS.has(input.action) || Buffer.byteLength(JSON.stringify(input)) > 8_000_000) {
         throw Error('invalid_commercial_request');
       }
-      const bearer = String(req.headers?.authorization || '').match(/^Bearer (\S+)$/u)?.[1];
       const actor = await admin(bearer);
       const limit = await rate({ request: req, policyName: 'PA_COMMERCIAL_ADMIN', scope: actor.id });
       if (!limit.allowed) {

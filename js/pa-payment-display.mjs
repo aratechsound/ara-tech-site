@@ -10,7 +10,7 @@ export function billingPayments({ payments = [], adjustments = [] }, billing = n
     const recordIds = new Set(records.map(payment => payment.id));
     const corrections = adjustments.filter(adjustment => (billingId !== null && adjustment.billing_id === billingId)
         || (adjustment.billing_id == null && recordIds.has(adjustment.payment_id)));
-    const total = records.reduce((value,payment)=>value+Number(payment.amount_minor ?? payment.amount),0)
+    const total = records.reduce((value,payment)=>value+Math.round(Number(payment.amount_minor ?? payment.amount)),0)
         + corrections.reduce((value,adjustment)=>value+Number(adjustment.delta_minor),0);
     return {records,corrections,total,balance:billing?Number(billing.amount_minor)-total:null};
 }

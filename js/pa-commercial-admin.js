@@ -612,7 +612,7 @@ export async function renderDeskConfirmationActions(root, context) {
     status.setAttribute("role", "status");
     root.replaceChildren(status);
     try {
-        const data = await api(context, "snapshot");
+        const data = await context.readSnapshot();
         if (context.signal.aborted) return;
         if (data.state?.inquiry_id !== context.case.id) throw Error("case_changed");
         const confirmation = selectConfirmationContext(data);
@@ -620,7 +620,11 @@ export async function renderDeskConfirmationActions(root, context) {
         const current = data.estimates.find(estimate => estimate.id === data.state.current_estimate_revision_id);
         const unresolved = data.confirmation_preflight?.delivery_outcome_unresolved;
         status.textContent = confirmationDisplayState(confirmation).label;
-        if (accepted) return;
+        if (accepted) {
+            const agreed = data.summary.accepted_estimate_version;
+            appendLine(root, "同意した見積", agreed ? `第${agreed}版` : "版情報未取得");
+            return;
+        }
         if (readback !== "complete") return;
         if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
             status.textContent = "終了・保留中の案件では正式受注確認を操作できません。";
@@ -670,7 +674,7 @@ export async function renderDeskConfirmationActions(root, context) {
                 action("正式受注確認として送信", () => openConfirmationPreview(context, null, null, DIRECT_CONFIRM_WITH_ESTIMATE));
             }
         } else if (active.estimate_revision_id === current.id) {
-            if (delivery?.state === "queued") {
+            if (delivery?.state === "queued" && Date.parse(active.expires_at) > Date.now()) {
                 action("正式受注確認を送る", () => openConfirmationPreview(context, {
                     offer_id: active.id, outbox_id: delivery.id, version: active.version
                 }));
@@ -692,7 +696,7 @@ export async function renderDeskBillingActions(root, context) {
     status.setAttribute("role", "status");
     root.replaceChildren(status);
     try {
-        const data = await api(context, "snapshot");
+        const data = await context.readSnapshot();
         if (context.signal.aborted) return;
         if (data.state?.inquiry_id !== context.case.id) throw Error("case_changed");
         const { accepted } = selectConfirmationContext(data);
