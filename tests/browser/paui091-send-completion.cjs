@@ -54,10 +54,10 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    const args={inquiryId:p.inquiry_id,actorId:f.actor,replySourceMessageId:p.reply_source_message_id,replySourceThreadId:p.reply_source_thread_id};
    if(p.action==='sync'){assert.equal(p.linked_only,true);const result=await syncCase({...args,linkedOnly:true},transport);if(holdSync)await new Promise(r=>{releaseSync=r;});return json({ok:true,result});}
    if(p.action==='reply_context')return json({ok:true,context:await replyContext(args,transport)});
-   if(p.action==='reply_preview')return json({ok:true,preview:await replyPreview({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode},transport)});
+   if(p.action==='reply_preview')return json({ok:true,preview:await replyPreview({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,operationProtocol:p.operation_protocol===1},transport)});
    if(p.action==='reconcile_reply')return json({ok:true,result:{state:'unknown'}});
-   if(p.action==='send_reply'){
-    outgoingBody=p.body;const result=await sendReply({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,confirmationToken:p.confirmation_token},transport);
+   if(p.action==='send_confirmed_reply'){
+    outgoingBody=p.body;const result=await sendReply({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,confirmationToken:p.confirmation_token,deliveryOperation:{operationId:p.operation_id,requireOperationId:true}},transport);
     if(holdSend)await new Promise(r=>{releaseSend=r;});if(loseReply)return json({ok:false,code:'send_outcome_unknown'},502);return json({ok:true,result});
    }
    throw Error('FORBIDDEN_ACTION '+p.action);
@@ -112,7 +112,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
  }catch(e){console.error(e);res.writeHead(500);res.end(String(e));}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
  const browser=await chromium.launch({headless:true,...(process.env.PA_CHROME_EXECUTABLE?{executablePath:process.env.PA_CHROME_EXECUTABLE}:{})});
- const sendCount=()=>posts.filter(p=>p.action==='send_reply').length;
+ const sendCount=()=>posts.filter(p=>p.action==='send_confirmed_reply').length;
  async function pageAt(viewport,readonly=false){const page=await browser.newPage({viewport});page.errors=[];page.on('pageerror',e=>page.errors.push(e.message));await page.route('**/*',r=>new URL(r.request().url()).hostname==='127.0.0.1'?r.continue():r.abort());await page.goto(base+'/?case='+A+'&tab=conversation'+(readonly?'&mail-view=readonly':''));await page.locator('[data-mail-sync-state="'+(readonly?'readonly':'success')+'"]').waitFor();return page;}
  async function draft(page,body){await page.locator('[data-reply-message="source"]').click();await page.waitForFunction(()=>document.querySelector('[data-reply-to]').value==='customer@example.invalid');await page.locator('[data-reply-body]').fill(body);}
  async function approve(page){await page.locator('[data-reply-preview]').click();await page.locator('[data-reply-preview-box]').waitFor({state:'visible'});await page.locator('[data-reply-confirm]').check();}

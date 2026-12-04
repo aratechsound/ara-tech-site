@@ -4,7 +4,6 @@ const validMailId=value=>typeof value==='string'&&MAIL_ID.test(value);
 const sameAddress=(a,b)=>typeof a==='string'&&a.trim().toLowerCase()===b.trim().toLowerCase();
 const keyFor='paui089-send-attempts-v1';
 export const parseCc=value=>[...new Set(String(value||'').split(/[;,\n]/).map(v=>v.trim().toLowerCase()).filter(Boolean))];
-export const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,'0')).join('');
 
 // Only hashes, case/message/thread IDs, outcomes and timestamps survive a reload. No body,
 // recipient, attachment bytes, Auth token or confirmation_token is stored.
@@ -50,7 +49,7 @@ export function verifiedSentMail(receipt,value){
   return {...value,messages:[...unique.values()].sort((a,b)=>time(b)-time(a)||a.gmail_message_id.localeCompare(b.gmail_message_id))};
 }
 
-export function createReplyState({request,attempts,readSent=async()=>{throw Error('sent_readback_unavailable');},applySent=()=>{},changed=()=>{},now=Date.now,hash=digest,readOnly=false}){
+export function createReplyState({request,attempts,readSent=async()=>{throw Error('sent_readback_unavailable');},applySent=()=>{},changed=()=>{},now=Date.now,readOnly=false}){
   const drafts=new Map(),sentJobs=new Map(),sendingCases=new Set();let generation=0,revision=0,authGeneration=0,listener=()=>{};
   let state={caseId:null,open:false,phase:'idle',body:'',cc:'',attachments:[],context:null,source:null,preview:null,confirmed:false,error:null,history:null};
   const notify=()=>{changed(state);listener(state);};
@@ -132,10 +131,10 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
       if(!state.context||blocked()||this.pending(state.caseId)||state.phase==='preview-loading')return;
       invalidate();state.phase='preview-loading';state.error=null;const g=generation,r=revision,c=state.caseId,payload=content(),context=state.context;notify();
       if(!payload.body||payload.body.length>20000){state.phase='editing';state.error='body_required';notify();return;}
-      try{const data=await request({action:'reply_preview',...payload},()=>valid(g,r,c));if(!valid(g,r,c))return;const p=data.preview;
+      try{const data=await request({action:'reply_preview',operation_protocol:1,...payload},()=>valid(g,r,c));if(!valid(g,r,c))return;const p=data.preview;
         if(!boundContext(p)||p.recipient!==context.recipient||p.subject!==context.subject||p.reply_source_authority_hash!==context.reply_source_authority_hash||p.mode!=='normal'||!p.confirmation_token||!p.html||Date.parse(p.expires_at)<=now()||JSON.stringify(p.cc_addresses)!==JSON.stringify(payload.cc_addresses))throw Error('invalid_reply_binding');
-        const key=await hash({payload,recipient:p.recipient,subject:p.subject});if(!valid(g,r,c))return;
-        state.preview={...p,payload,key};state.phase='ready';state.confirmed=false;
+        if(!/^[a-f0-9]{64}$/.test(p.operation_id||''))throw Error('reply_protocol_unavailable');
+        state.preview={...p,payload,key:p.operation_id};state.phase='ready';state.confirmed=false;
       }catch(e){if(!valid(g,r,c))return;state.preview=null;state.phase='editing';state.error=e.message||'preview_unavailable';}
       notify();
     },
@@ -146,7 +145,7 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
       // Lock synchronously before awaiting authentication or starting a POST.
       try{attempts.begin(p.key,c);}catch{state.error='send_lock_unavailable';state.confirmed=false;notify();return;}
       sendingCases.add(c);state.phase='sending';state.confirmed=false;notify();
-      try{const data=await request({action:'send_reply',...p.payload,lookup_key:p.key,confirmation_token:p.confirmation_token},()=>valid(g,r,c));
+      try{const data=await request({action:'send_confirmed_reply',...p.payload,operation_id:p.key,confirmation_token:p.confirmation_token},()=>valid(g,r,c));
         if(!validMailId(data.result?.gmail_message_id)||!validMailId(data.result?.gmail_thread_id)||data.result.gmail_thread_id!==p.gmail_thread_id)throw Error('send_outcome_unknown');
         const receipt={caseId:c,messageId:data.result.gmail_message_id,threadId:data.result.gmail_thread_id,repairPending:data.result.readback_pending===true};
         try{attempts.finish(p.key,'sent',receipt);}catch{}

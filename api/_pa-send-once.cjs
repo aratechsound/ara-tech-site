@@ -15,26 +15,35 @@ function envelopeHash({ to, cc, subject, attachments }) {
     return hash([mailbox(to), mailbox(cc), String(subject).normalize('NFC'), files]);
 }
 
-function mailAttempt({ inquiryId, actorId, outboxId, lookupKey, messageId, preview, attachments }) {
+function mailAttempt({ inquiryId, actorId, outboxId, lookupKey, messageId, preview, attachments, confirmationFingerprint }) {
     if (!isUuid(inquiryId) || !isUuid(actorId) || outboxId && !isUuid(outboxId)
         || lookupKey != null && !hex.test(lookupKey)) throw Error('invalid_mail_attempt');
     const envelope = envelopeHash({ to: [preview.recipient], cc: preview.cc_addresses || [], subject: preview.subject, attachments });
     const thread = preview.gmail_thread_id || null;
-    // For direct replies, independently derive the key; a client nonce or a new
-    // preview of the same content must never grant another provider invocation.
     const binding = preview.reply_source_message_id || null;
     const attachmentContent = attachments.map(a => hash([a.filename, a.mime_type, a.data])).sort();
     const key = outboxId
         ? hash(['outbox', outboxId.toLowerCase()])
-        : hash(['reply', inquiryId.toLowerCase(), thread, binding, envelope, preview.body, attachmentContent]);
+        : confirmationFingerprint ? lookupKey : hash(['reply', inquiryId.toLowerCase(), thread, binding, envelope, preview.body, attachmentContent]);
     return {
         operation_key: key, inquiry_id: inquiryId, actor_id: actorId, outbox_id: outboxId || null,
         lookup_key: lookupKey || null, rfc_message_id: messageId || '<pa-once-' + key + '@ara-tech.cc>',
-        envelope_hash: envelope, thread_id: thread
+        envelope_hash: envelope, thread_id: thread,
+        ...(confirmationFingerprint && { confirmation_fingerprint: confirmationFingerprint })
     };
 }
 
 async function reserveMailAttempt(row, fetchImpl) {
+    if (row.reply_audit_details) {
+        const decision = await supabaseRequest('/rest/v1/rpc/paui114_reserve_confirmed_reply', {
+            method: 'POST', body: JSON.stringify({ p_attempt:row })
+        }, fetchImpl);
+        if (decision === 'created') return { created:true, row };
+        if (decision === 'existing') return { created:false, row };
+        if (decision === 'conflict') throw Error('mail_operation_conflict');
+        if (decision === 'unresolved') throw Error('case_reply_unresolved');
+        throw Error('mail_outcome_unknown');
+    }
     if (row.lookup_key) {
         const bound = await readMailAttempt({ inquiryId: row.inquiry_id, actorId: row.actor_id, lookupKey: row.lookup_key }, fetchImpl);
         if (bound && bound.operation_key !== row.operation_key) throw Error('mail_operation_conflict');

@@ -1184,14 +1184,14 @@ async function authenticatedMailRequest(input,isCurrent,{track=requests,timeout=
     if(epoch===authEpoch&&session?.access_token===fresh.access_token&&requiresReauthentication(data.code,response.status))signOut(false);
     if(!response.ok||data.ok!==true&&!(endpoint==='/api/pa-mail'&&data.delivery)){
       const error=Error(data.code||'reply_request_failed');
-      error.beforeDispatch=input.action==='send_reply'&&data.delivery_attempt==='not_started';
+      error.beforeDispatch=input.action==='send_confirmed_reply'&&(data.delivery_attempt==='not_started'||data.code==='invalid_action');
       throw error;
     }
     return data;
   }finally{clearTimeout(timer);track.delete(controller);}
 }
 async function replyRequest(input,isCurrent){
-  if(!passiveMail)return authenticatedMailRequest(input,isCurrent,{track:replyRequests,timeout:input.action==='send_reply'?65000:25000});
+  if(!passiveMail)return authenticatedMailRequest(input,isCurrent,{track:replyRequests,timeout:input.action==='send_confirmed_reply'?65000:25000});
   if(input.action!=='reply_context'||!input.reply_source_delivery_id||input.inquiry_id!==selected||!isCurrent())throw Error('mail_readonly');
   return api('/data/mail-intake-reply/'+encodeURIComponent(input.inquiry_id)+'/'+encodeURIComponent(input.reply_source_delivery_id),{track:replyRequests});
 }

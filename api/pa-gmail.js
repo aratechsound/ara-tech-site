@@ -24,6 +24,7 @@ const ACTION_POLICY = Object.freeze({
     reply_context: "PA_GMAIL_REPLY_PREVIEW",
     reply_preview: "PA_GMAIL_REPLY_PREVIEW",
     send_reply: "PA_GMAIL_SEND_REPLY",
+    send_confirmed_reply: "PA_GMAIL_SEND_REPLY",
     reconcile_reply: "PA_GMAIL_REPLY_PREVIEW",
     reconcile_estimate_submission: "PA_GMAIL_RECONCILE_ESTIMATE"
 });
@@ -66,7 +67,7 @@ module.exports = async (request, response) => {
             ok: true, result: await mailboxProfile()
         });
         if (typeof input.action !== "string" || !Object.hasOwn(ACTION_POLICY, input.action)) throw new Error("invalid_action");
-        if (input.action === "send_reply") replyTrace = {};
+        if (["send_reply", "send_confirmed_reply"].includes(input.action)) replyTrace = {};
         const rate = await checkRateLimit({ request, policyName: ACTION_POLICY[input.action], scope: user.id });
         if (!rate.allowed) {
             response.setHeader("Retry-After", String(Math.max(1, rate.retryAfter)));
@@ -120,7 +121,7 @@ module.exports = async (request, response) => {
         if (input.action === "reply_preview") {
             const preview = await replyPreview({
                 inquiryId: input.inquiry_id, actorId: user.id, body: input.body, attachments: input.attachments, mode: input.mode,
-                ccAddresses: input.cc_addresses,
+                ccAddresses: input.cc_addresses, operationProtocol: input.operation_protocol === 1,
                 replySourceMessageId: input.reply_source_message_id, replySourceThreadId: input.reply_source_thread_id, replySourceDeliveryId: input.reply_source_delivery_id
             });
             return sendJson(response, 200, { ok: true, preview });
@@ -145,7 +146,9 @@ module.exports = async (request, response) => {
             ccAddresses: input.cc_addresses,
             confirmationToken: input.confirmation_token,
             deliveryTrace: replyTrace,
-            deliveryOperation: { lookupKey: input.lookup_key },
+            deliveryOperation: input.action === "send_confirmed_reply"
+                ? { operationId:input.operation_id, requireOperationId:true }
+                : { lookupKey: input.lookup_key },
             replySourceMessageId: input.reply_source_message_id,
             replySourceThreadId: input.reply_source_thread_id,
             replySourceDeliveryId: input.reply_source_delivery_id,
@@ -156,6 +159,7 @@ module.exports = async (request, response) => {
         return sendJson(response, 200, { ok: true, result });
     } catch (error) {
         const code = String(error?.message || "");
+        if (replyTrace && code === "case_reply_unresolved") return sendJson(response, 409, rejection(code));
         if (replyTrace && code === "mail_operation_conflict") return sendJson(response, 409, { ok: false, code });
         if (replyTrace?.provider_request_started || replyTrace?.operation_reserved_or_pending) {
             return sendJson(response, 409, { ok: false, code: "send_outcome_unknown" });

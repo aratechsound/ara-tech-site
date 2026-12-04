@@ -54,6 +54,19 @@ async function main() {
         }
         return fetchImpl(target, options);
     };
+    const sentOriginal = (id, body, subject) => {
+        const original = fixture.raw(id,'thread_1',state.mailbox,body);
+        original.labelIds = ['SENT'];
+        original.internalDate = String(Date.now());
+        for (const header of original.payload.headers) {
+            if (header.name === 'To') header.value = 'customer@example.invalid';
+            if (header.name === 'Subject') header.value = subject;
+            if (header.name === 'Message-ID') header.value = messageIdHeader;
+        }
+        state.messages.set(id,original);
+        state.threadMessages.get('thread_1').push(original);
+        return original;
+    };
     try {
         for (const table of ['pa_mail_send_attempts','pa_mail_send_results']) {
             const {rows:[permissions]} = await db.query(`
@@ -104,6 +117,14 @@ async function main() {
         assert.deepEqual(await request(send),unknown);
         assert.equal(state.sendCount,1);
         loseResponse = false;
+        const blockedPreview=await request({...source,body:'別操作',action:'reply_preview',operation_protocol:1});
+        const blockedRequest={...source,body:'別操作',action:'send_confirmed_reply',
+            operation_id:blockedPreview.data.preview.operation_id,confirmation_token:blockedPreview.data.preview.confirmation_token};
+        assert.deepEqual((await request(blockedRequest)).data,{ok:false,code:'case_reply_unresolved',delivery_attempt:'not_started'});
+        assert.equal(state.sendCount,1);
+        await db.query("update pa_mail_send_attempts set started_at=now()-interval '70 second' where lookup_key=$1",[send.lookup_key]);
+        providerSent = sentOriginal('sent_1',source.body,preview.data.preview.subject);
+        assert.equal((await request({action:'reconcile_reply',inquiry_id:caseId,lookup_key:send.lookup_key})).data.result.readback_pending,false);
 
         const confirmBody = async (body, lookupKey) => {
             const next = await request({ ...source, body, action:'reply_preview' });
@@ -126,7 +147,7 @@ async function main() {
         const acceptedMessage = fixture.raw('sent_2','thread_1',state.mailbox,next.body);
         acceptedMessage.labelIds = ['SENT'];
         acceptedMessage.payload.headers.find(h=>h.name==='To').value = 'customer@example.invalid';
-        state.threadMessages.set('thread_1',[inbound,acceptedMessage]);
+        state.threadMessages.get('thread_1').push(acceptedMessage);
         const repair = {action:'reconcile_reply', inquiry_id:caseId, lookup_key:next.lookup_key};
         failIndex = true;
         failAudit = false;
@@ -155,23 +176,33 @@ async function main() {
         assert.equal((await request(recover)).data.result.state,'unknown');
         assert.equal(state.sendCount,3);
         await db.query("update pa_mail_send_attempts set started_at=now()-interval '70 second' where lookup_key=$1",[third.lookup_key]);
-        providerSent = fixture.raw('sent_3','thread_1',state.mailbox,'SENT原本による回復');
-        providerSent.labelIds = ['SENT'];
-        providerSent.internalDate = String(Date.now());
-        for (const header of providerSent.payload.headers) {
-            if (header.name === 'To') header.value = 'customer@example.invalid';
-            if (header.name === 'Subject') header.value = preview.data.preview.subject;
-            if (header.name === 'Message-ID') header.value = messageIdHeader;
-        }
-        state.messages.set(providerSent.id,providerSent);
-        state.threadMessages.set('thread_1',[inbound,acceptedMessage,providerSent]);
+        providerSent = sentOriginal('sent_3',third.body,preview.data.preview.subject);
         failReceipt = false;
         const recovered = await request(recover);
         assert.equal(recovered.data.result.gmail_message_id,'sent_3');
         assert.equal(recovered.data.result.readback_pending,false);
         assert.equal((await request(third)).data.result.gmail_message_id,'sent_3');
         assert.equal(state.sendCount,3);
-        console.log('PAUI-114: pre-dispatch refusal, concurrent single dispatch, saved receipt, UNKNOWN, and exact SENT recovery PASS. Real sends: 0.');
+        const newOperation = async () => {
+            const response=await request({...source,action:'reply_preview',operation_protocol:1});
+            assert.equal(response.status,200);
+            const {operation_id,confirmation_token}=response.data.preview;
+            assert.match(operation_id,/^[a-f0-9]{64}$/);
+            return {...source,action:'send_confirmed_reply',operation_id,confirmation_token};
+        };
+        const firstConfirmed=await newOperation();
+        assert.equal((await request({...firstConfirmed,body:'変更した本文'})).data.code,'invalid_confirmation');
+        assert.equal((await request({...firstConfirmed,operation_id:'f'.repeat(64)})).data.code,'invalid_confirmation');
+        assert.equal((await request({...firstConfirmed,action:'send_reply'})).data.code,'invalid_confirmation');
+        const confirmedResults=await Promise.all([request(firstConfirmed),request(firstConfirmed)]);
+        assert(confirmedResults.some(response=>response.data.result?.gmail_message_id==='sent_4'));
+        assert.equal(state.sendCount,4);
+        assert.equal((await request(firstConfirmed)).data.result.gmail_message_id,'sent_4');
+        const secondConfirmed=await newOperation();
+        assert.notEqual(firstConfirmed.operation_id,secondConfirmed.operation_id);
+        assert.equal((await request(secondConfirmed)).data.result.gmail_message_id,'sent_5');
+        assert.equal(state.sendCount,5);
+        console.log('PAUI-114: pre-dispatch refusal, confirmed operation identity, legitimate repeat, pending case lock, saved receipt, audit and index repair, and exact SENT recovery PASS. Real sends: 0.');
     } finally {
         global.fetch = originalFetch;
         await db.close();

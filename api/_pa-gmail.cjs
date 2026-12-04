@@ -804,8 +804,8 @@ const previewSecret = () => {
     return secret;
 };
 const EMPTY_REPLY_ATTACHMENTS_HASH = replyAttachmentsHash([]);
-const replyPreviewToken = ({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, body, mode, attachmentsHash, attachmentAuthorityHash, expiresAt }) => {
-    const payload = JSON.stringify({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, bodyHash: crypto.createHash("sha256").update(body).digest("hex"), mode, attachmentsHash, attachmentAuthorityHash, expiresAt });
+const replyPreviewToken = ({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, body, mode, attachmentsHash, attachmentAuthorityHash, expiresAt, operationId }) => {
+    const payload = JSON.stringify({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, bodyHash: crypto.createHash("sha256").update(body).digest("hex"), mode, attachmentsHash, attachmentAuthorityHash, expiresAt, operationId });
     const signature = crypto.createHmac("sha256", previewSecret()).update(payload).digest("base64url");
     return Buffer.from(payload).toString("base64url") + "." + signature;
 };
@@ -834,7 +834,7 @@ const verifyPreviewToken = (token, fields) => {
         || values.recipient !== fields.recipient || JSON.stringify(values.ccAddresses || []) !== JSON.stringify(fields.ccAddresses || [])
         || values.subject !== fields.subject || values.bodyHash !== bodyHash || values.mode !== fields.mode || values.attachmentsHash !== fields.attachmentsHash
         || values.attachmentAuthorityHash !== fields.attachmentAuthorityHash
-        || values.replySourceAuthorityHash !== fields.replySourceAuthorityHash) {
+        || values.replySourceAuthorityHash !== fields.replySourceAuthorityHash || values.operationId !== fields.operationId) {
         throw new Error("invalid_confirmation");
     }
 };
@@ -972,7 +972,7 @@ const readIntakeReplyContext = async input => {
     const {inquiry} = input;
     return replyContextFields(inquiry.id,source,guardReplySource(inquiry,source),authorityHash,true,delivery);
 };
-const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, issueConfirmationToken = true }, fetchImpl = fetch) => {
+const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, issueConfirmationToken = true, operationProtocol = false }, fetchImpl = fetch) => {
     if (replySourceDeliveryId !== undefined && (mode !== "normal" || subjectOverride != null)) throw new Error("invalid_reply_mode");
     const inquiry = await getInquiry(inquiryId, fetchImpl);
     if (inquiry.id !== inquiryId) throw new Error("invalid_reply_source");
@@ -1013,7 +1013,9 @@ const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], m
         attachments: normalizedAttachments.map(({ filename, mime_type, size }) => ({ filename, mime_type, size }))
     };
     if (issueConfirmationToken) {
-        preview.confirmation_token = replyPreviewToken({ inquiryId, actorId, threadId: source.thread_id, replySourceMessageId: source.id, replySourceExplicit: explicit, replySourceAuthorityHash: preview.reply_source_authority_hash, recipient, ccAddresses: requestedCc, subject, body: normalizedBody, mode: normalizedMode, attachmentsHash, expiresAt });
+        const operationId = operationProtocol ? crypto.randomBytes(32).toString("hex") : undefined;
+        if (operationId) preview.operation_id = operationId;
+        preview.confirmation_token = replyPreviewToken({ inquiryId, actorId, threadId: source.thread_id, replySourceMessageId: source.id, replySourceExplicit: explicit, replySourceAuthorityHash: preview.reply_source_authority_hash, recipient, ccAddresses: requestedCc, subject, body: normalizedBody, mode: normalizedMode, attachmentsHash, expiresAt, operationId });
         preview.expires_at = new Date(expiresAt).toISOString();
     }
     return preview;
@@ -1122,7 +1124,7 @@ const findStandaloneDelivery = async (input, fetchImpl = fetch) => {
     return evidence;
 };
 
-const verifyReplyPreview = ({ confirmationToken, preview, actorId, attachments }) => {
+const verifyReplyPreview = ({ confirmationToken, preview, actorId, attachments, operationId }) => {
     verifyPreviewToken(confirmationToken, {
         inquiryId: preview.inquiry_id,
         actorId,
@@ -1134,6 +1136,7 @@ const verifyReplyPreview = ({ confirmationToken, preview, actorId, attachments }
         subject: preview.subject,
         body: preview.body,
         mode: preview.mode,
+        operationId,
         attachmentsHash: replyAttachmentsHash(normalizeReplyAttachments(attachments))
     });
 };
@@ -1161,8 +1164,10 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     updateDeliveryTrace(deliveryTrace, { phase: "preview_validation" });
     const normalizedAttachments = normalizeReplyAttachments(attachments);
     const normalizedMode = replyMode(mode);
+    const operationId = deliveryOperation?.operationId;
+    if (deliveryOperation?.requireOperationId && !/^[a-f0-9]{64}$/u.test(operationId || "")) throw Error("invalid_mail_attempt");
     const preview = await replyPreview({ inquiryId, actorId, body, attachments: normalizedAttachments, mode: normalizedMode, ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride }, fetchImpl);
-    verifyReplyPreview({ confirmationToken, preview, actorId, attachments: normalizedAttachments });
+    verifyReplyPreview({ confirmationToken, preview, actorId, attachments: normalizedAttachments, operationId });
     updateDeliveryTrace(deliveryTrace, { phase: "reply_source_validation" });
     const implicitApproval = signedPreviewPayload(confirmationToken).replySourceExplicit === false;
     const thread = await gmailThread(preview.gmail_thread_id, fetchImpl);
@@ -1225,7 +1230,8 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     }
     if (verifyDispatchActor) await verifyDispatchActor();
     const attempt = deliveryOperation && mailAttempt({
-        inquiryId, actorId, lookupKey: deliveryOperation.lookupKey, preview, attachments: normalizedAttachments
+        inquiryId, actorId, lookupKey: operationId || deliveryOperation.lookupKey, preview, attachments: normalizedAttachments,
+        confirmationFingerprint: operationId ? crypto.createHash("sha256").update(confirmationToken).digest("hex") : undefined
     });
     const auditDetails = {
         reply_mode: normalizedMode,

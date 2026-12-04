@@ -4,7 +4,9 @@ const errors={intake_follow_up_not_linkable:'保存済みの初回返信とGmail
 Object.assign(errors,{
   reply_case_closed:'この案件は終了しています。最新の案件状態を確認してください。',
   invalid_confirmation:'送信前の確認が無効になりました。もう一度プレビューしてください。',
-  rate_limited:'送信を受け付けられませんでした。少し待ってからプレビューしてください。'
+  rate_limited:'送信を受け付けられませんでした。少し待ってからプレビューしてください。',
+  case_reply_unresolved:'この案件で結果を確認できていない送信があります。送信履歴を確認してください。',
+  reply_protocol_unavailable:'送信に必要な確認を取得できませんでした。画面を更新してからプレビューしてください。'
 });
 export function createReplyComposer({state,readHistory}){
   let detach=()=>{};
