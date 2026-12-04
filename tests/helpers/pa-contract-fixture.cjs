@@ -54,7 +54,7 @@ async function createFixture(){
    const name=u.pathname.split('/').at(-1);assert(/^pa_(?:contract|v5)_[a-z0-9_]+$/.test(name));const input=JSON.parse(options.body),keys=Object.keys(input);keys.forEach(k=>assert(/^p_[a-z0-9_]+$/.test(k)));
    try{const r=await db.query(`select public.${name}(${keys.map((k,i)=>`${k} => $${i+1}`).join(',')}) result`,Object.values(input));return json(r.rows[0].result);}catch(e){return json({message:e.message},400);}
   }
-  const table=u.pathname.split('/').at(-1);assert(/^(pa_[a-z0-9_]+|work_admins)$/.test(table));
+  const table=u.pathname.split('/').at(-1);assert(/^(pa_[a-z0-9_]+|work_admins|paui114_desk_commercial_summary)$/.test(table));
   const values=[],where=[];
   const uuidPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
   const read=(options.method||'GET')==='GET';
@@ -63,8 +63,9 @@ async function createFixture(){
    assert(/^[a-z0-9_]+$/.test(key));
    if(value==='is.null')where.push(`${key} is null`);
    else if(value.startsWith('eq.')){values.push(value.slice(3));where.push(`${key}=$${values.length}`);}
-   else if(read&&key==='id'&&['pa_estimate_revisions','pa_commercial_outbox','pa_billings','pa_payment_records',
-    'pa_payment_adjustments','pa_estimate_delivery_evidence'].includes(table)&&value.startsWith('gt.')&&uuidPattern.test(value.slice(3))){
+   else if(read&&((key==='id'&&['pa_estimate_revisions','pa_commercial_outbox','pa_billings','pa_payment_records',
+    'pa_payment_adjustments','pa_estimate_delivery_evidence'].includes(table))
+    ||(key==='inquiry_id'&&table==='paui114_desk_commercial_summary'))&&value.startsWith('gt.')&&uuidPattern.test(value.slice(3))){
     values.push(value.slice(3));where.push(`${key}>$${values.length}`);
    }else if(read&&key==='version'&&['pa_contract_offers','pa_contracts'].includes(table)&&/^lt\.\d+$/u.test(value)){
     values.push(Number(value.slice(3)));where.push(`${key}<$${values.length}`);

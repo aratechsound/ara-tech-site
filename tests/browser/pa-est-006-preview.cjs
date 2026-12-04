@@ -16,6 +16,10 @@ const out = process.env.PA_EST_006_OUTPUT_DIR || path.join(root, 'tmp', 'pa-est-
 fs.mkdirSync(out, { recursive: true });
 const readBody = (request) => new Promise((resolve, reject) => { const parts = []; request.on('data', (part) => parts.push(part)); request.on('end', () => { try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch (error) { reject(error); } }); request.on('error', reject); });
 const adapt = (response) => { response.status = (code) => { response.statusCode = code; return response; }; response.json = (value) => { response.setHeader('Content-Type', 'application/json; charset=utf-8'); response.end(JSON.stringify(value)); return response; }; return response; };
+async function installDeskReadback(db) {
+    await db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
+    await db.exec(read('20261204034220_paui114_desk_commercial_summary.sql'));
+}
 const harness = (caseId) => `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"><link rel="stylesheet" href="/pa-confirmation-preview.css"><style>body{padding:12px}.hidden{display:none!important}.button{border:1px solid #0877ea;border-radius:8px;background:#0877ea;color:white;padding:8px 12px}.button--secondary{background:white;color:#0877ea}</style></head><body><section id="pa-commercial-workspace" class="pa-commercial hidden"><button id="pa-commercial-refresh"></button><button id="pa-v5-reply"></button><button id="pa-v5-estimate"></button><button id="pa-v5-add-file"></button><button id="pa-v5-note"></button><div class="pa-commercial__cards"><section class="pa-commercial-card"><button id="pa-estimate-tab"></button><button id="pa-billing-tab"></button><div id="pa-estimate-summary"></div><div id="pa-billing-summary"></div></section><section class="pa-commercial-card"><div id="pa-contract-v5-summary"></div></section><section class="pa-commercial-card"><span id="pa-data-freshness"></span><div id="pa-next-action-summary"></div></section></div><button id="pa-related-left"></button><button id="pa-related-right"></button><button id="pa-related-all"></button><span id="pa-related-files-count"></span><div id="pa-related-files"></div></section><script type="module">import{renderCommercialWorkspace}from'/js/pa-commercial-admin.js';const current={id:'${caseId}',event_name:'龍姫湖まつり2026（検証用）'};renderCommercialWorkspace({case:current,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openComposer:()=>{},focusBilling:()=>{},focusNote:()=>{},openFileSearch:()=>{}});</script></body></html>`;
 async function counts(db, caseId) { const result = {}; for (const [key, sql] of Object.entries({ offers: 'select count(*) n from pa_contract_offers where inquiry_id=$1', tokens: 'select count(*) n from pa_contract_tokens t join pa_contract_offers o on o.id=t.offer_id where o.inquiry_id=$1', contracts: 'select count(*) n from pa_contracts where inquiry_id=$1', outbox: 'select count(*) n from pa_commercial_outbox where inquiry_id=$1', audit: "select count(*) n from pa_inquiry_audit where inquiry_id=$1 and action='formal_contract_issued'" })) result[key] = Number((await db.query(sql, [caseId])).rows[0].n); result.revision = Number((await db.query('select revision from pa_case_commercial_state where inquiry_id=$1', [caseId])).rows[0].revision); return result; }
 
@@ -43,6 +47,7 @@ async function main() {
             + read('20260914170000_pa_est_007r1_production_e2e.sql') + '\n'
             + r7.slice(0, r7Cut) + '\ncommit;\n'
             + read('20260915093000_pa_est_010r1_safe_confirmation_reissue.sql'));
+        await installDeskReadback(fixture.db);
         const service = createService({ fetchImpl: fixture.fetchImpl, sendTransport: async (job) => ({ gmail_message_id: `fake-${job.id}`, gmail_thread_id: 'thread_123' }) });
         const estimate = await service.issueEstimate({ case_id: fixture.inquiryId, expected_revision: 0, expected_current: null, operation_id: crypto.randomUUID(), document_id: crypto.randomUUID(), filename: '見積書 2026.09.11 龍姫湖まつり（改訂）.pdf', content_base64: fixture.quote.toString('base64'), sha256: sha(fixture.quote), amount_minor: 198550, currency: 'JPY', tax_basis: 'tax_included', conditions: { source: 'pa-est-006-browser' }, source_kind: 'managed_send', source_sent_at: '2026-09-11T12:00:00Z', body: '見積書を送付します。', cc_addresses: [] }, { id: fixture.actorId });
         await service.dispatch({ job_id: estimate.outbox_id }, { id: fixture.actorId });
@@ -84,22 +89,26 @@ async function main() {
             let result = target === '/data/cases' ? { cases: deskCases, progress: [] }
                 : target.startsWith('/data/commercial/') ? { estimates: [], offers: [], billings: [] }
                 : target.startsWith('/data/sent-estimates/') ? { messages: [], unknown: [] } : [];
-            const activeFixture = unknownFixture || pdfFixture || billingFixture;
-            if (activeFixture) {
-                const { db, inquiryId, service } = activeFixture;
-                if (target === '/data/cases') {
-                    const { rows } = await db.query('select id,status from pa_inquiries where id=$1', [inquiryId]);
-                    result = {
-                        cases: deskCases.map(item => item.id === rows[0].id ? { ...item, status: rows[0].status } : item),
-                        progress: (await db.query('select * from pa_case_progress')).rows
-                    };
-                } else if (target === '/data/commercial/' + inquiryId) {
-                    result = await service.snapshot(inquiryId);
-                } else if (target === '/data/case/' + inquiryId + '/payments') {
-                    result = (await db.query('select * from pa_payment_records where inquiry_id=$1', [inquiryId])).rows;
-                } else if (target === '/data/case/' + inquiryId + '/audit') {
-                    result = (await db.query('select occurred_at,action,details from pa_inquiry_audit where inquiry_id=$1 order by occurred_at desc', [inquiryId])).rows;
-                }
+            const activeFixture = unknownFixture || pdfFixture || billingFixture || { ...fixture, service };
+            const { db, inquiryId, service: deskService } = activeFixture;
+            if (target === '/data/cases') {
+                const { rows } = await db.query('select id,status from pa_inquiries where id=$1', [inquiryId]);
+                result = {
+                    cases: deskCases.map(item => item.id === rows[0].id ? { ...item, status: rows[0].status } : item),
+                    progress: (await db.query('select * from pa_case_progress')).rows
+                };
+            } else if (target === '/data/commercial/' + inquiryId) {
+                result = await deskService.snapshot(inquiryId);
+            } else if (target === '/data/desk-commercial-summary') {
+                result = await deskService.deskSummaries();
+            } else if (target.startsWith('/data/desk-commercial-case/')) {
+                const requestedCase = target.split('/').at(-1);
+                assert(deskCases.some(item => item.id === requestedCase));
+                result = await deskService.deskCase(requestedCase);
+            } else if (target === '/data/case/' + inquiryId + '/payments') {
+                result = (await db.query('select * from pa_payment_records where inquiry_id=$1', [inquiryId])).rows;
+            } else if (target === '/data/case/' + inquiryId + '/audit') {
+                result = (await db.query('select occurred_at,action,details from pa_inquiry_audit where inquiry_id=$1 order by occurred_at desc', [inquiryId])).rows;
             }
             if (hold) {
                 hold.start();
@@ -242,6 +251,7 @@ async function main() {
 
         billingFixture = await setup();
         const f = billingFixture;
+        await installDeskReadback(f.db);
         process.env.ALLOWED_ORIGINS = base;
         const case_id = f.inquiryId;
         await f.createEstimate();
@@ -274,8 +284,9 @@ async function main() {
             await page.getByRole('button', { name: button, exact: true }).click();
             const paymentForm = page.getByRole('dialog', { name: title, exact: true });
             await paymentForm.getByRole('button', { name: '金額を表示・入力' }).click();
-            await paymentForm.getByLabel('入金確認日').fill(date);
+            await paymentForm.getByLabel('実際の入金日').fill(date);
             await paymentForm.locator('input[type="number"]').fill(String(amount));
+            await paymentForm.getByLabel('入金方法').selectOption('bank_transfer');
             await paymentForm.getByLabel('確認メモ').fill('合成案件の確認済み入金');
             const response = entryResponse(action);
             await paymentForm.getByRole('button', { name: submit, exact: true }).click();
@@ -319,7 +330,8 @@ async function main() {
         await page.getByRole('button', { name: '案件完了を確認', exact: true }).click();
         form = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
         await form.getByRole('button', { name: '金額を表示・入力' }).click();
-        await form.getByLabel('追加入金確認日').fill('2026-11-10');
+        await form.getByLabel('実際の追加入金日').fill('2026-11-10');
+        await form.getByLabel('入金方法').selectOption('bank_transfer');
         assert.equal(await form.getByLabel('今回確認した金額（円）').inputValue(), '65000');
         await form.getByRole('button', { name: '全条件を確認して完了' }).click();
         assert.equal(apiActions.filter(action => action === 'close_case').length, 0);
@@ -365,8 +377,10 @@ async function main() {
         await page.reload();
         await page.waitForFunction(() => document.getElementById('head-state')?.textContent === '入金確認済みで完了');
         await page.getByRole('button', { name: '請求・入金', exact: true }).click();
-        await page.getByText('bank_transfer', { exact: true }).first().waitFor();
-        assert.equal(await page.getByRole('button', { name: '請求・入金の操作', exact: true }).count(), 0);
+        await page.getByText('銀行振込', { exact: true }).first().waitFor();
+        await page.getByRole('button', { name: '請求・入金の操作', exact: true }).click();
+        await page.locator('#commercial-actions-host').getByText('請求 #1', { exact: true }).waitFor();
+        assert.equal(await page.getByRole('button', { name: '案件完了を確認', exact: true }).count(), 0);
         console.log('PASS CASE DESK prepayment, append-only correction, partial payment, exact remaining balance, and closure without separate invoice or billing mail');
 
         const openDesk = async (testFixture, invoice) => {
@@ -397,6 +411,7 @@ async function main() {
         };
         pdfFixture = await setup();
         const pf = pdfFixture;
+        await installDeskReadback(pf.db);
         await openDesk(pf, false);
         const proof = {
             case_id: pf.inquiryId, body: '確認した内容', cc_addresses: [],
@@ -425,8 +440,8 @@ async function main() {
         const sendRevision = await reviewPdf(false, revisedPdf, revisedFilename);
         assert.equal(pf.state.sendCount, 1);
         await sendRevision.click();
-        await page.getByRole('cell', { name: /^版 2 \/ /u }).waitFor();
-        await page.getByRole('cell', { name: /^版 1 \/ /u }).waitFor();
+        await page.locator('#estimate-commercial').getByRole('cell', { name: /^第2版（現行） \/ /u }).waitFor();
+        await page.locator('#estimate-commercial').getByRole('cell', { name: /^第1版 \/ /u }).waitFor();
         const revisedSnapshot = await pf.service.snapshot(pf.inquiryId);
         const [original, revision] = [...revisedSnapshot.estimates].sort((a,b) => a.revision_number-b.revision_number);
         assert.deepEqual([original.revision_number, revision.revision_number], [1, 2]);
@@ -479,7 +494,8 @@ async function main() {
         await page.getByRole('button', { name: '案件完了を確認', exact: true }).click();
         const closeInvoice = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
         await closeInvoice.getByRole('button', { name: '金額を表示・入力' }).click();
-        await closeInvoice.getByLabel('追加入金確認日').fill('2026-11-12');
+        await closeInvoice.getByLabel('実際の追加入金日').fill('2026-11-12');
+        await closeInvoice.getByLabel('入金方法').selectOption('bank_transfer');
         await closeInvoice.getByLabel('確認メモ').fill('隔離案件の請求書に対する入金を確認');
         await closeInvoice.getByRole('button', { name: '全条件を確認して完了' }).click();
         await page.waitForFunction(() => document.getElementById('head-state')?.textContent === '入金確認済みで完了');
@@ -489,6 +505,7 @@ async function main() {
         console.log('PASS CASE DESK estimate and separate invoice PDFs, byte identity on delivery, payment and close');
 
         unknownFixture = await setup();
+        await installDeskReadback(unknownFixture.db);
         unknownFixture.state.transport = 'uncertain';
         await openDesk(unknownFixture, false);
         const sendUnknown = await reviewPdf(false, unknownFixture.quote, '送信結果照合テスト.pdf');
