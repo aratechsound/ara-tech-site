@@ -1306,11 +1306,12 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   async function createChangeProposal(input, actor) {
     const bytes = Buffer.from(text(input.content_base64, 8000000), 'base64');
     await pdf.validatePdf(bytes, text(input.sha256, 64));
-    const attachment = { filename: text(input.filename, 500), mime_type: 'application/pdf', data: bytes.toString('base64url') };
+    const attachment = pdfAttachment(input.filename,bytes);
     const preview = await mailPreview({
       caseId: input.case_id, actor, body: text(input.body, 20000), attachments: [attachment],
       replySource: input.reply_source || null, ccAddresses: input.cc_addresses || []
     });
+    verifyComposerPreview(input,actor,preview,attachment);
     return rpc('pa_v5_create_change_proposal', {
       p_actor: actor.id, p_case: uuid(input.case_id), p_expected_revision: integer(input.expected_revision),
       p_operation: uuid(input.operation_id), p_contract: uuid(input.contract_id),

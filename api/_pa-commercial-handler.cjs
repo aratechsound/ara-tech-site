@@ -12,7 +12,8 @@ const ACTIONS = new Set([
   'snapshot', 'document', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
   'confirm_settlement', 'create_billing', 'change_billing_payment_dates', 'record_payment', 'record_prepayment', 'adjust_payment',
   'close_case', 'reopen_case', 'reopen_paid_case', 'dispatch_outbox', 'recovery_candidates', 'recovery_preview', 'recover_estimate',
-  'correct_estimate', 'remind_confirmation', 'create_change_proposal', 'record_change_agreement', 'composer_preview',
+  'correct_estimate', 'remind_confirmation', 'create_change_proposal', 'create_confirmed_change_proposal',
+  'record_change_agreement', 'composer_preview',
   'create_production_e2e_clone', 'arm_production_e2e_failpoint', 'reconcile_production_e2e_unknown',
   'production_e2e_recovery_preview', 'recover_production_e2e_delivery', 'archive_production_e2e_case'
 ]);
@@ -86,6 +87,9 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         case 'correct_estimate': result = await service.correctEstimate(input, actor); break;
         case 'remind_confirmation': result = await service.remindConfirmation(input, actor); break;
         case 'create_change_proposal': result = await service.createChangeProposal(input, actor); break;
+        case 'create_confirmed_change_proposal':
+          if(typeof input.preview_token!=='string'||!input.preview_token)throw Error('invalid_confirmation');
+          result = await service.createChangeProposal(input, actor); break;
         case 'record_change_agreement': result = await service.recordChangeAgreement(input, actor); break;
         case 'composer_preview': result = await service.composerPreview(input, actor); break;
         case 'create_production_e2e_clone': result = await service.createProductionE2eClone(input, actor); break;

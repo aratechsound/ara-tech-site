@@ -250,6 +250,75 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   const accepted=await getCase();
   assert.equal(accepted.summary.accepted_contract_id,accepted.offers.find(offer=>offer.state==='accepted').id);
   assert.equal(accepted.summary.accepted_estimate_revision_id,accepted.summary.current_estimate_revision_id);
+  if(process.argv.includes('--paui114-change')){
+    const runSettlement=async amount=>{
+      await click('実施・精算を確認');
+      const panel=page.getByRole('dialog',{name:'実施・精算確認',exact:true});
+      await click('金額を表示・入力',panel);
+      assert.equal(await panel.getByLabel('最終精算額（円）').inputValue(),String(amount));
+      await panel.getByLabel('確認根拠').fill('実施・精算確認の合成記録');
+      const confirmed=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+        response.json().then(data=>Number(data.result.state.final_settlement_minor)===amount));
+      await click('実施・精算を確定',panel);
+      await confirmed;
+    };
+    await tab('請求・入金','請求・入金の操作');
+    await runSettlement(110000);
+    const unpreviewed=await transact({action:'create_confirmed_change_proposal',case_id:caseId});
+    assert.equal((await unpreviewed.json()).code,'invalid_confirmation');
+    await tab('見積・受注','正式受注の操作');
+    await click('受注後の変更提案');
+    const proposal=page.getByRole('dialog',{name:'受注後の変更提案'});
+    await click('金額を表示・入力',proposal);
+    await proposal.getByLabel('追加変更額（円）').fill('10000');
+    await proposal.getByLabel('変更条件').fill('隔離試験の追加機材');
+    await proposal.locator('input[type=file]').setInputFiles({name:'隔離変更見積.pdf',mimeType:'application/pdf',buffer:quote});
+    await click('送信内容を確認',proposal);
+    const preview=page.getByRole('dialog',{name:'変更提案の送付内容'});
+    const send=preview.getByRole('button',{name:'変更提案を送信する',exact:true});
+    await preview.getByText('隔離変更見積.pdf').waitFor();
+    assert.equal(await send.isDisabled(),true);
+    await click('本文・金額を表示',preview);
+    assert.equal(await preview.locator('iframe').getAttribute('sandbox'),'');
+    await send.click();
+    await page.getByRole('button',{name:'変更合意を記録',exact:true}).waitFor();
+    assert.equal(sent.length,7);
+    assert.equal(sent.at(-1).threadId,mainThread);
+    assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
+    const pending=await getCase();
+    assert.equal(pending.state.unresolved_changes,true);
+    assert.equal(pending.state.settlement_state,'unsettled');
+    assert.equal(pending.state.final_settlement_minor,null);
+    await click('変更合意を記録');
+    const agreement=page.getByRole('dialog',{name:'変更合意を記録'});
+    await agreement.getByLabel('合意根拠').selectOption('customer_email');
+    await agreement.getByLabel('メールID・記録番号').fill('隔離試験の顧客合意メール');
+    const agreedRequest=page.waitForResponse(response=>response.url().includes('surface=commercial')&&
+      response.request().postDataJSON()?.action==='record_change_agreement');
+    await click('確認した合意を記録',agreement);
+    const done=await agreedRequest;
+    assert.equal(done.status(),200,await done.text());
+    const committed=done.request().postDataJSON();
+    assert.equal((await (await transact(committed)).json()).result.already_committed,true);
+    const changedEvidence=await transact({...committed,evidence:{...committed.evidence,reference:'別の合意'}});
+    assert.equal((await changedEvidence.json()).code,'idempotency_payload_mismatch');
+    const agreed=await getCase();
+    assert.equal(agreed.change_orders[0].state,'agreed');
+    assert.equal(agreed.summary.accepted_contract_id,accepted.summary.accepted_contract_id);
+    assert.equal(agreed.summary.accepted_estimate_revision_id,accepted.summary.accepted_estimate_revision_id);
+    await tab('請求・入金','請求・入金の操作');
+    await runSettlement(120000);
+    await click('既存書類で請求管理');
+    const billing=page.getByRole('dialog',{name:'既存書類で請求管理',exact:true});
+    const invoiced=page.waitForResponse(response=>response.url()===caseRead&&response.status()===200&&
+      response.json().then(data=>Number(data.result.summary.amount_minor)===120000));
+    await click('請求書を別途発行せずに登録',billing);
+    await invoiced;
+    assert.equal((await rows('select snapshot from pa_contracts where inquiry_id=$1',[caseId]))[0].snapshot.estimate.sha256,sha(quote));
+    assert.equal(sent.length,7);
+    return {confirmedChange:true,reasonRequired:true,priorSettlementInvalidated:true,unchangedAgreement:true,
+      revisedBillingAmount:120000,simulatedSends:sent.length};
+  }
   await tab('請求・入金', '請求・入金の操作');
   if(multiplePayments){
     await click('前払いを記録');

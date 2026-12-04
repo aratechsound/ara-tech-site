@@ -103,6 +103,7 @@ async function installCommercialMigrations(db) {
   await db.exec(read('20260915093000_pa_est_010r1_safe_confirmation_reissue.sql'));
   await db.exec(read('20261008090000_pam025_direct_confirmation_with_estimate.sql'));
   await db.exec(read('20261204040858_paui114_preserve_active_confirmation.sql'));
+  await db.exec(read('20261204041245_paui114_change_agreement_settlement.sql'));
 }
 
 async function main() {
