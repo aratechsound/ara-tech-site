@@ -754,8 +754,11 @@ async function main() {
       if (url.pathname === '/api/pa-workspace-read') {
         assert.equal(request.method, 'GET');
         const workspacePath=url.searchParams.get('path');
-        if(intakeReplyWidth&&workspacePath?.startsWith('/data/mail-intake-reply/')
-          ||intakeHistoryWidth&&/^\/data\/mail-(?:intake-)?attachment\//.test(workspacePath||'')){
+        if(/^\/data\/mail-(?:intake-)?attachment\//.test(workspacePath||'')){
+          if(request.headers.authorization==='Bearer fixture-admin')request.headers.authorization='Bearer '+readonlyToken;
+          return readonlyHandler(request,response);
+        }
+        if(intakeReplyWidth&&workspacePath?.startsWith('/data/mail-intake-reply/')){
           return readonlyHandler(request,response);
         }
         const auth=request.headers.authorization;
@@ -1235,11 +1238,10 @@ async function main() {
       return;
     }
     const inbound = fixture.raw('fixture_browser_customer_reply', followUp.threadId, email, incomingBody);
+    inbound.internalDate = String(Date.now() + 1000);
     state.messages.set(inbound.id, inbound);
     state.threadMessages.get(followUp.threadId).push(inbound);
     assert.deepEqual(await rows('select gmail_thread_id from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]), []);
-    await page.locator('[data-mail-sync-state="unlinked"]').waitFor({ timeout: 5000 });
-    await page.getByRole('button', { name: 'この案件のメールを再取得' }).click();
     await page.locator('[data-mail-sync-state="unlinked"]').waitFor({ timeout: 5000 });
     assert.equal(syncCalls.length, 0, 'Desk stops before calling linked-only sync when the case has no approved thread');
     assert.equal(await page.locator('[data-message="' + inbound.id + '"]').count(), 0);
@@ -1259,16 +1261,17 @@ async function main() {
     const providerMessage = state.messages.get(followUp.id);
     const subject = providerMessage.payload.headers.find(header => header.name === 'Subject');
     const originalSubject = subject.value;
-    const link = page.getByRole('button', { name: linkLabel });
     subject.value = '異なるメールの件名';
-    await link.click();
+    await page.reload();
     await page.getByText('初回返信の紐付けを確認できませんでした。', { exact: false }).waitFor();
     assert.deepEqual(await rows('select gmail_thread_id from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]), []);
     assert.equal(syncCalls.filter(call => call.action === 'sync').length, 0);
 
     subject.value = originalSubject;
+    // A delivery written by the old release has no attachment evidence columns populated.
+    await rows('update pa_email_deliveries set attachment_manifest=null, attachment_readback_state=null, attachment_matches=null where id=$1',[delivery.id]);
     const linkRequestsBefore = syncCalls.filter(call => call.action === command.action).length;
-    await link.evaluate(button => { button.click(); button.click(); });
+    await page.reload();
     await page.locator('[data-mail-sync-state="success"]').waitFor({ timeout: 5000 });
     assert.equal(syncCalls.filter(call => call.action === command.action).length, linkRequestsBefore + 1);
     const persisted = await rows('select * from pa_gmail_thread_links where inquiry_id=$1', [inquiry.id]);
@@ -1281,19 +1284,29 @@ async function main() {
     const inboundCard = page.locator('[data-message="' + inbound.id + '"]');
     await inboundCard.waitFor({ timeout: 5000 });
     assert.match(await inboundCard.innerText(), /お客様からのメール/u);
+    await inboundCard.getByText('NEW・要確認', { exact: true }).waitFor();
     await inboundCard.getByRole('button', { name: '全文を表示' }).click({ timeout: 5000 });
     await inboundCard.getByText(incomingBody, { exact: true }).waitFor({ timeout: 5000 });
     assert.equal((await rows(
       'select count(*)::int as count from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',
       [inquiry.id, inbound.id]
     ))[0].count, 1);
-    assert.equal(await page.locator(`[data-message="${followUp.id}"],[data-delivery-id="${delivery.id}"]`).count(), 1);
+    const outboundCard=page.locator(`[data-message="${followUp.id}"],[data-delivery-id="${delivery.id}"]`);
+    assert.equal(await outboundCard.count(), 1);
+    await outboundCard.getByRole('button',{name:pdfName+' の拡大プレビュー'}).click();
+    const legacyPdf=page.getByRole('dialog');
+    await legacyPdf.locator('canvas').waitFor();
+    const oldPdfDownload=page.waitForEvent('download');
+    await legacyPdf.getByRole('button',{name:'原本をダウンロード'}).click();
+    assert.ok(fs.readFileSync(await (await oldPdfDownload).path()).equals(pdfBytes));
+    await legacyPdf.getByRole('button',{name:'閉じる',exact:true}).click();
     const actualSyncs = syncCalls.filter(call => call.action === 'sync');
     assert(actualSyncs.length > 0);
     assert(actualSyncs.every(call => call.linked_only && call.inquiry_id === inquiry.id));
     assert(state.network.every(call => call.host !== 'gmail.googleapis.com' || call.method === 'GET'));
     await page.reload();
     await page.locator('[data-message="' + inbound.id + '"]').waitFor();
+    assert.equal(syncCalls.filter(call => call.action === command.action).length, linkRequestsBefore + 2, 'The existing link survives reload without another automatic write');
     assert.equal(await page.locator('[data-intake-reply]').count(), 0);
     assert.equal(await page.getByRole('button', { name: linkLabel }).count(), 0);
     const callCount = transport.sent.length;

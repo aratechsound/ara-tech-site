@@ -247,16 +247,15 @@ function syncStatusHtml(){
 function unlinkedIntakeFollowUp(){
   const links=getRows('links'), deliveries=getRows('deliveries');
   if(current()?.submission_source!=='public_form'||!Array.isArray(links)||!Array.isArray(deliveries))return null;
-  const sent=deliveries.filter(row=>row.message_type===followUpType&&row.status==='sent');
+  const sent=deliveries.filter(row=>row.inquiry_id===selected&&row.message_type===followUpType&&row.status==='sent');
   if(sent.length!==1||!sent[0].gmail_message_id||!sent[0].gmail_thread_id||links.some(link=>
     link.conversation_role==='primary_conversation'||link.gmail_thread_id===sent[0].gmail_thread_id))return null;
   return sent[0];
 }
 function renderMailSyncStatus(){const host=$('case-mail-sync');if(host&&current()&&caseMailSync)host.innerHTML=syncStatusHtml();}
-async function linkIntakeFollowUp(){
-  const id=selected, epoch=selectionEpoch, followUp=unlinkedIntakeFollowUp();
-  if(passiveMail||!followUp||tab!=='conversation'||!session||detail.intakeThreadLink==='pending'||
-    caseMailSync.get(id).promise||replyState.pending(id))return;
+async function linkIntakeFollowUp(followUp){
+  const id=selected, epoch=selectionEpoch;
+  if(caseMailSync.get(id).promise)return;
   const sameCase=()=>id===selected&&epoch===selectionEpoch;
   detail.intakeThreadLink='pending';renderMailSyncStatus();
   try{
@@ -271,16 +270,20 @@ async function linkIntakeFollowUp(){
       throw Error('mail_link_readback_unverified');
     }
     delete detail.intakeThreadLink;renderMailSyncStatus();
-    await syncSelectedMail();
   }catch{
     if(sameCase()){detail.intakeThreadLink='error';renderMailSyncStatus();}
   }
 }
-async function syncSelectedMail(){
-  const id=selected,epoch=selectionEpoch;if(passiveMail||!id||tab!=='conversation'||!session||replyState.pending(id))return;
+async function syncSelectedMail({retryIntake=false}={}){
+  const id=selected,epoch=selectionEpoch;
+  const canSync=()=>id===selected&&epoch===selectionEpoch&&tab==='conversation'&&session&&
+    !replyState.pending(id)&&detail.intakeThreadLink!=='pending';
+  if(passiveMail||!id||!canSync())return;
   if(caseLoad?.id===id&&caseLoad.epoch===epoch)await caseLoad.promise;
-  if(id!==selected||epoch!==selectionEpoch||tab!=='conversation'||!session||replyState.pending(id)||detail.intakeThreadLink==='pending')return;
-  return caseMailSync.run(id);
+  if(!canSync())return;
+  const followUp=unlinkedIntakeFollowUp();
+  if(followUp&&(retryIntake||!detail.intakeThreadLink))await linkIntakeFollowUp(followUp);
+  if(canSync())return caseMailSync.run(id);
 }
 function persistCaseView(){
   const url=new URL(location.href);
@@ -1206,7 +1209,7 @@ async function selectCase(id,{restoreTab=false}={}){
   if(current().case_type==='PA_EVENT'&&['estimate','invoice'].includes(tab)){
     void loadDeskCommercial(id,epoch).catch(()=>{});
   }
-  // Read surfaces first. Restored conversation view then runs only its linked-case sync.
+  // Read delivery and thread evidence before recovering or syncing the restored conversation.
   const messages=loadSurface('messages','/data/mail/'+id,epoch);
   const promise=Promise.all(['tokens','responses','audit','deliveries','payments','links'].map(name=>loadSurface(name,'/data/case/'+id+'/'+name,epoch)).concat([messages,loadSurface('commercial','/data/commercial/'+id,epoch),loadSurface('materials','/data/materials/'+id,epoch)]));
   caseLoad={id,epoch,promise,messages};await promise;if(epoch===selectionEpoch){await replyState.resumeSent();if(tab==='conversation')void syncSelectedMail();}
@@ -1389,7 +1392,7 @@ document.addEventListener('click',e=>{
   const historyHtml=e.target.closest('[data-history-mail-html]');
   if(historyHtml){void openHistoryMailHtml(historyHtml);return;}
   const intakeLink=e.target.closest('[data-action="link-intake-follow-up"]');
-  if(intakeLink){if(!intakeLink.disabled)void linkIntakeFollowUp();return;}
+  if(intakeLink){if(!intakeLink.disabled)void syncSelectedMail({retryIntake:true});return;}
   const reply=e.target.closest('[data-reply-message],[data-reply-latest]');
   if(reply&&!reply.disabled&&!passiveMail){
     const rows=replyableMessages(),row=reply.dataset.replyMessage?rows.find(r=>r.gmail_message_id===reply.dataset.replyMessage):rows[0];
