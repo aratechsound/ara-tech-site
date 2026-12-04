@@ -247,14 +247,14 @@
     "name": "案件メモ・次の対応",
     "place": "顧客・案件情報",
     "status": "新UIから利用可能",
-    "scope": "保存済み案件概要・次アクションのみ参照。メモ編集は無効。",
+    "scope": "案件概要と次の対応を参照し、担当者が内部メモを編集する。",
     "target": "overview",
     "source": "pa-ui/js/desk.mjs",
-    "api": "GET /data/cases（案件・保存済み工程）",
-    "validation": "隔離ブラウザで次に必要な対応への案内を確認。",
+    "api": "GET /data/cases; Supabase UPDATE pa_inquiries.internal_memo",
+    "validation": "PAUI-114で案件版の照合と保留案件の編集拒否を検証。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
     "integration_verification": "隔離ブラウザで次に必要な対応への案内を確認。",
-    "current_control": "「概要」→「次に必要な対応」と「案件の基本情報」内の依頼概要"
+    "current_control": "「概要」→「内部メモを編集」"
   },
   {
     "id": "PAUI-B-004",
@@ -986,14 +986,14 @@
     "name": "資料ポータルへの案件導線",
     "place": "資料ポータル",
     "status": "新UIから利用可能",
-    "scope": "既存の /pa/cases/:id/portal へ新タブで遷移。リンク発行なし。",
+    "scope": "選択案件の管理者向け資料ポータルを開き、登録・版・主催者共有を管理する。",
     "target": null,
     "source": "pa-ui/js/desk.mjs; js/pa-case-portal.js",
     "api": "/api/pa-portal read / pa_portals; pa_portal_*",
     "validation": "隔離ブラウザで選択案件へのリンクと閲覧モードでの非表示を確認。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
     "integration_verification": "隔離ブラウザで選択案件へのリンクと閲覧モードでの非表示を確認。",
-    "current_control": "案件上部の「資料ポータル」。通常モードで、選択中の案件を新しいタブに開きます"
+    "current_control": "「資料」→「資料の登録・版と共有を管理」"
   },
   {
     "id": "PAUI-G-003",

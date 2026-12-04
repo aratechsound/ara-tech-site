@@ -15,7 +15,8 @@
 .case-basics-dialog::backdrop{background:rgb(0 0 0 / .72)}
 .case-basics-dialog h3{margin:0 0 8px}.case-basics-dialog label{display:grid;gap:4px;margin:9px 0}
 .case-basics-dialog fieldset{border:0;padding:0;margin:0;min-width:0}
-.case-basics-dialog input{padding:8px;background:#191919;color:#eee;border:1px solid #666;border-radius:4px}
+.case-basics-dialog input,.case-basics-dialog textarea{padding:8px;background:#191919;color:#eee;border:1px solid #666;border-radius:4px}
+.case-basics-dialog textarea{max-width:100%;resize:vertical;font:inherit}
 .manual-intake-dialog select,.manual-intake-dialog textarea{padding:8px;background:#191919;color:#eee;border:1px solid #666;border-radius:4px;font:inherit;min-width:0}
 .manual-intake-dialog textarea{resize:vertical}
 #manual-intake-status:not(:empty){margin:5px 0;color:var(--text);overflow-wrap:anywhere}
