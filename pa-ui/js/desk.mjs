@@ -716,7 +716,13 @@ function estimateCommercial(c){
       body:offer=>'有効期限 '+date(offer.expires_at),
       time:offer=>offer.issued_at
     });
-    return pair('現行見積',estimateVersion(summary.current_estimate_version))+pair('正式受注',formalOrderReadback(c,summary))+
+    const progress=c.progress||{};
+    const legacyEvidence=progress.estimate_approved_on&&progress.booking_confirmed_on?`<div class="group" data-legacy-order>
+      <h3 class="sectiontitle">旧工程の受注記録</h3>${pair('旧見積承認日',String(progress.estimate_approved_on).slice(0,10))}
+      ${pair('旧予約確定日',String(progress.booking_confirmed_on).slice(0,10))}
+      ${summary.accepted_contract_id?'':'<p class="hint">送信済み見積の原本と顧客の回答を照合してください。新しい正式受注確認が必要な場合は、正式受注の操作から顧客本人へ確認を依頼できます。</p>'}
+    </div>`:'';
+    return pair('現行見積',estimateVersion(summary.current_estimate_version))+pair('正式受注',formalOrderReadback(c,summary))+legacyEvidence+
       `<div class="tablewrap"><table class="table"><thead><tr><th>見積版 / 発行</th><th>金額</th><th>送達</th></tr></thead><tbody>${estimates.map(e=>`<tr><td>${tx(estimateVersion(e.revision_number))}${e.id===summary.current_estimate_revision_id?'（現行）':''} / ${tx(date(e.issued_at))}</td><td>${escape(privateMoney(e.amount_minor,e.currency||'JPY'))}</td><td>${tx(e.delivery?labels[e.delivery.state]||e.delivery.state:'登録済み / 送信記録なし')}</td></tr>`).join('')||'<tr><td colspan="3">保存済み見積なし</td></tr>'}</tbody></table></div><div class="group"><h2 class="sectiontitle">正式確認の履歴</h2>${confirmationHistory}</div>`;
   });
 }

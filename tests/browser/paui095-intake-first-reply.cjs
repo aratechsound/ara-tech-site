@@ -110,7 +110,21 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     assert.equal(response.status(),200,await response.text());
     return (await response.json()).result;
   };
+  const legacyBridge=process.argv.includes('--paui114-legacy-bridge');
+  if(legacyBridge){
+    await rows("update pa_case_progress set estimate_approved_on='2026-11-03',booking_confirmed_on='2026-11-05' where inquiry_id=$1",[caseId]);
+    await page.reload();
+    await page.locator('#head-state').getByText('旧工程の受注記録・正式確認待ち',{exact:true}).waitFor();
+    assert.equal((await getCase()).summary.accepted_contract_id,null);
+    await click('請求・入金');
+    await click('請求・入金の操作');
+    await page.getByText('正式受注の成立後に請求・入金を操作できます。',{exact:true}).waitFor();
+  }
   await tab('見積・受注', '正式受注の操作');
+  if(legacyBridge){
+    await page.locator('[data-legacy-order]').getByText('2026-11-03',{exact:true}).waitFor();
+    await page.locator('[data-legacy-order]').getByText('2026-11-05',{exact:true}).waitFor();
+  }
   await reviewPdf(page, '見積書', quote, '隔離見積書 日本語.pdf');
   await page.getByText(/見積書送信済み/u).waitFor();
   await listCase.getByText('見積 第1版',{exact:true}).waitFor();
@@ -251,6 +265,16 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   const accepted=await getCase();
   assert.equal(accepted.summary.accepted_contract_id,accepted.offers.find(offer=>offer.state==='accepted').id);
   assert.equal(accepted.summary.accepted_estimate_revision_id,accepted.summary.current_estimate_revision_id);
+  if(legacyBridge){
+    const [preserved]=await rows('select estimate_approved_on::text,booking_confirmed_on::text from pa_case_progress where inquiry_id=$1',[caseId]);
+    assert.deepEqual(preserved,{estimate_approved_on:'2026-11-03',booking_confirmed_on:'2026-11-05'});
+    const legacyEvidence=await rows("select details from pa_inquiry_audit where inquiry_id=$1 and action='legacy_order_evidence_preserved'",[caseId]);
+    assert.equal(legacyEvidence.length,1);
+    assert.equal(legacyEvidence[0].details.previous_estimate_approved_on,'2026-11-03');
+    assert.equal(legacyEvidence[0].details.accepted_contract_id,accepted.summary.accepted_contract_id);
+    await click('見積・受注');
+    await page.locator('[data-legacy-order]').getByText('2026-11-05',{exact:true}).waitFor();
+  }
   if(process.argv.includes('--paui114-change')){
     const runSettlement=async amount=>{
       await click('実施・精算を確認');
@@ -350,6 +374,42 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     await billing.getByLabel('合意した支払期限（未確定の場合は空欄）').fill('2026-11-30');
     await click('請求書を別途発行せずに登録', billing);
     assert.equal(sent.length, 6);
+  }
+  if(process.argv.includes('--paui114-overpay')){
+    await click('入金を記録');
+    const payment=page.getByRole('dialog',{name:'手動入金確認',exact:true});
+    await click('金額を表示・入力',payment);
+    await payment.getByLabel('実際の入金日').fill('2026-11-05');
+    await payment.getByLabel('確認した金額（円）').fill('111000');
+    await payment.getByLabel('入金方法').selectOption('bank_transfer');
+    await payment.getByLabel('確認メモ').fill('隔離試験の入金入力');
+    await click('入金のみ記録',payment);
+    await listCase.getByText(/過払あり/u).waitFor();
+    await page.locator('#commercial-actions-host').getByText('過払額：',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'案件完了を確認',exact:true}).count(),0);
+    const excess=await getCase();
+    assert.equal(Number(excess.summary.paid_minor),111000);
+    assert.equal(Number(excess.summary.balance_minor),-1000);
+    await click('誤登録を訂正');
+    const correction=page.getByRole('dialog',{name:'入金記録の訂正'});
+    await click('金額を表示・入力',correction);
+    await correction.getByLabel('対象記録').selectOption(excess.payments[0].id);
+    await correction.getByLabel('訂正差額（減額はマイナス）').fill('-1000');
+    await correction.getByLabel('訂正理由').fill('入力額を元の入金証拠と照合し訂正した隔離記録');
+    await click('追記で訂正',correction);
+    await listCase.getByText(/残額なし/u).waitFor();
+    await click('案件完了を確認');
+    const final=page.getByRole('dialog',{name:'入金確認と案件完了',exact:true});
+    assert.equal(await final.getByLabel('実際の追加入金日').count(),0);
+    await final.getByLabel('確認メモ').fill('訂正後の精算を確認した隔離記録');
+    await click('全条件を確認して完了',final);
+    await page.locator('#head-state').filter({hasText:/入金確認済みで完了/u}).waitFor();
+    const settled=await getCase();
+    assert.deepEqual(settled.payments,excess.payments);
+    assert.equal(settled.adjustments.length,1);
+    assert.equal(Number(settled.summary.balance_minor),0);
+    return {overpaidDisplayed:true,closeBlockedUntilCorrection:true,originalPaymentPreserved:true,
+      zeroBalanceClose:true,simulatedSends:sent.length};
   }
 
   if(multiplePayments){
@@ -518,7 +578,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   assert.equal(sent.length, separateInvoice ? 7 : 6);
   return {
     policy: billing.invoice_policy, customerConsent: true, quoteDownloadMatches: true,
-    receiptPdfDownload: true, closedAfterReload: true, commercialReadbackShared: true, reopenedInDesk:testReopen,
+    receiptPdfDownload: true, closedAfterReload: true, commercialReadbackShared: true, reopenedInDesk:testReopen,legacyEvidencePreserved:legacyBridge,
     simulatedSends: sent.length
   };
 }

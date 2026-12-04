@@ -84,6 +84,7 @@ const auditLabels=Object.freeze({
   gmail_case_reply_sent:'お客様へ返信を送信',
   schedule_result_finalized:'日程調整の結果を記録',
   billing_payment_dates_updated:'支払期限と予定日を更新',
+  legacy_order_evidence_preserved:'正式受注の照合時に旧工程の証拠を保全',
   payment_confirmed_and_closed:'入金を確認して完了',
   payment_confirmed_and_closed_v5:'入金を確認して完了',
   owner_payment_completion_confirmed:'Ownerの確認で完了',
