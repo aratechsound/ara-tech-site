@@ -8,6 +8,9 @@ const { chromium } = require('playwright');
 
 async function run() {
   const { A, B, values, pdf } = await import('./paui027-fixture.mjs');
+  values['/data/commercial/'+A]={...values['/data/commercial/'+A],
+    offers:[{id:'offer',version:1,estimate_revision_id:'e1',issued_at:'2026-10-03T00:00:00Z'}],
+    billings:[{id:'fixture-billing',invoice_document_id:'d2',state:'open',created_at:'2026-10-04T00:00:00Z'}]};
   const root = path.resolve(__dirname, '..');
   const server = http.createServer((request, response) => {
     const file = path.join(root, new URL(request.url, 'http://localhost').pathname);
@@ -66,18 +69,22 @@ async function run() {
         for (const id of [A, B]) {
           if (name === '/data/desk-commercial-case/' + id) return route.fulfill({ json: { ok: true, result: {
             ...values['/data/commercial/' + id],
+            estimates:values['/data/commercial/' + id].estimates.map(e=>e.id==='e3'?{...e,delivery:{state:'sent'}}:e),
             state: { inquiry_id: id },
-            summary: { inquiry_id: id, confirmation_readback: 'complete' }
+            summary: { inquiry_id: id, confirmation_readback: 'complete',
+              current_estimate_revision_id:id===A?'e3':null,accepted_estimate_revision_id:id===A?'e1':null }
           } } });
         }
         if (name === originalPath) {
           ++originalReads;
           return route.fulfill({ contentType: 'application/pdf', body: pdf() });
         }
+        if(['/data/document/'+A+'/d1','/data/document/'+A+'/d2','/data/document/'+A+'/d3'].includes(name))return route.fulfill({contentType:'application/pdf',body:pdf()});
         return route.fulfill({ json: { ok: true, result: values[name] ?? [] } });
       });
       try {
         await page.goto(host + '/pa-admin.html?mail-view=readonly');
+        if (mobile) await page.locator('#mobile-case-list').click();
         await page.locator('[data-case="' + A + '"]').click();
         await page.locator('[data-tab="estimate"]').click();
         await page.getByText('商務・原本を取得中…', { exact: true }).waitFor();
@@ -92,7 +99,7 @@ async function run() {
         if (mobile) {
           await page.locator('#estimate-commercial .read-error').filter({ hasText: '商務・原本 読取に失敗しました' }).waitFor();
         } else {
-          await page.locator('#estimate-commercial').getByText('正式確認の履歴', { exact: true }).waitFor();
+          await page.locator('#estimate-commercial').getByText('現行見積', { exact: true }).waitFor();
         }
         assert(await preview.isVisible(), 'Independent commercial read closed the Gmail-original preview');
         assert(await focus.evaluate(element => element === document.activeElement), 'Preview focus was lost');
@@ -105,11 +112,26 @@ async function run() {
         assert.equal(originalReads, 1, 'Independent read must not refetch the selected Gmail original');
 
         await preview.getByRole('button', { name: '閉じる', exact: true }).click();
+        if(!mobile){
+          const originals=page.locator('#estimate-original-grid');
+          assert.equal(await page.locator('#estimate-commercial th').getByText('金額',{exact:true}).count(),0);
+          assert.equal(await originals.locator('.material-card').count(),3);
+          assert.match(await originals.locator('.material-card').first().innerText(),/顧客合意版/);
+          assert.match(await originals.locator('.material-card').last().innerText(),/現行/);
+          assert.match(await originals.locator('.material-card').last().innerText(),/送付済み/);
+          await originals.getByRole('button',{name:'見積書_第3版.pdf の拡大プレビュー'}).click();
+          await preview.locator('canvas[aria-label="PDF 1ページ"]').waitFor();
+          const currentDownload=page.waitForEvent('download');
+          await preview.getByRole('link',{name:'原本をダウンロード'}).click();
+          assert.deepEqual(fs.readFileSync(await (await currentDownload).path()),Buffer.from(pdf()));
+          await preview.getByRole('button',{name:'閉じる',exact:true}).click();
+        }
         const views = mobile
           ? [['estimate', '#sent-estimate-grid', 'cases'], ['documents', '#material-grid', 'files']]
           : [
               ['overview', '#overview-next-action', 'cases'],
               ['estimate', '#sent-estimate-grid', 'cases'],
+              ['formal', '#formal-commercial', 'cases'],
               ['invoice', '#detail-card h2:has-text("請求状態")', 'cases'],
               ['conversation', '#case-mail-sync', 'inbox'],
               ['schedule', '.schedule-hero', 'cases'],
@@ -133,6 +155,16 @@ async function run() {
           assert.equal(await page.locator('dialog[open]').count(), 0);
         }
 
+        if(!mobile){
+          for(const [tabName,filename] of [['formal','見積書_第1版.pdf'],['invoice','見積書_第2版.pdf']]){
+            await page.locator('[data-tab="'+tabName+'"]').click();
+            const button=page.locator('#commercial-original-grid').getByRole('button',{name:filename+' の拡大プレビュー'});
+            await button.click();await preview.locator('canvas[aria-label="PDF 1ページ"]').waitFor();
+            await preview.getByRole('button',{name:'閉じる',exact:true}).click();
+          }
+        }
+
+        if (mobile) await page.locator('#mobile-case-list').click();
         await page.locator('[data-case="' + B + '"]').click();
         assert.equal(await page.locator('.globalnav button.active').getAttribute('data-top'), 'cases');
         assert.equal(new URL(page.url()).searchParams.get('tab'), null);

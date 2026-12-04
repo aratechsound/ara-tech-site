@@ -1022,8 +1022,8 @@ async function main() {
     const formCard = page.locator('[data-timeline-kind="form"]');
     await formCard.getByText(eventName, { exact: true }).waitFor();
     await formCard.getByRole('button', { name: 'お客様に返信' }).click();
-    assert.equal(await formCard.locator('textarea[name=body]').inputValue(),'');
     const composer = page.locator('#intake-composer-host form');
+    assert.equal(await composer.locator('textarea[name=body]').inputValue(),'');
     if(intakeDraftWidth){
       const draftSubject='案件の下書き件名';
       const draftBody='初回返信の長文下書き。\n\n'+('一続きのプレビューを確認します。\n'.repeat(49))+'初回返信の文末です。';

@@ -164,6 +164,7 @@ async function main(){
     const manager=page.getByRole('link',{name:'資料の登録・版と共有を管理',exact:false});
     assert.equal(await manager.getAttribute('href'),'/pa/cases/'+first+'/portal');
     assert.equal(await manager.getAttribute('rel'),'noopener noreferrer');
+    await page.locator('#mobile-case-list').click();
     await page.locator('[data-case="'+other+'"]').click();
     await page.locator('[data-tab="documents"]').click();
     assert.equal(await manager.getAttribute('href'),'/pa/cases/'+other+'/portal');

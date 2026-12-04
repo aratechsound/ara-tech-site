@@ -108,7 +108,7 @@ const root=path.resolve(__dirname,'..');
    r.fulfill({contentType:'application/json',body:JSON.stringify({ok:true,result:value})});
   });
   await page.reload();await page.locator('[data-case="'+C+'"]').click();
-  await page.getByRole('button',{name:'見積・受注',exact:true}).click();
+  await page.getByRole('button',{name:'見積',exact:true}).click();
   await page.getByText('Fixture sent estimate',{exact:true}).waitFor();
   assert((await page.locator('#detail-card').innerText()).includes('宛先 fixture@example.invalid'));
   assert.deepEqual(errors,[]);

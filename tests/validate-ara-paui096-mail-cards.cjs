@@ -123,6 +123,7 @@ async function main() {
       assert.equal(await page.locator('[data-message]').count(),12);
       for (const card of await page.locator('[data-message]').all()) await folded(card);
 
+      if(width<=760)await page.locator('#mobile-case-list').click();
       await page.locator('[data-case="'+deliveredId+'"]').click();
       await page.getByRole('button',{name:'やり取り',exact:true}).click();
       const outgoing = page.locator('[data-delivery-id="delivery-0"]');
