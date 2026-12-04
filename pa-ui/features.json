@@ -174,7 +174,8 @@
     "api": "paui114_manage_schedule_link / pa_schedule_tokens; pa_inquiry_audit",
     "validation": "PAUI-114の受入表A16で検証状況を管理。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
-    "integration_verification": "source preserved; business E2E NOT_RUN"
+    "integration_verification": "PAUI-114の受入表に隔離試験の根拠を記録。",
+    "current_control": "「日程調整」→「日程調整リンクを発行」「日程調整リンクを失効」"
   },
   {
     "id": "PAUI-A-014",
@@ -200,7 +201,8 @@
     "api": "/api/pa-mail preview_schedule_mail; send_confirmed_schedule_mail",
     "validation": "PAUI-114の受入表A16で検証状況を管理。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
-    "integration_verification": "source preserved; business E2E NOT_RUN"
+    "integration_verification": "PAUI-114の受入表に隔離試験の根拠を記録。",
+    "current_control": "「日程調整」→「日程案内を送る」"
   },
   {
     "id": "PAUI-A-016",
@@ -213,7 +215,8 @@
     "api": "/api/pa-mail send_confirmed_schedule_result; finalize_pa_schedule_result",
     "validation": "PAUI-114の受入表A16で検証状況を管理。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
-    "integration_verification": "source preserved; business E2E NOT_RUN"
+    "integration_verification": "PAUI-114の受入表に隔離試験の根拠を記録。",
+    "current_control": "「日程調整」→「日程確保を知らせる」「日程確保不可を知らせる」"
   },
   {
     "id": "PAUI-B-001",
@@ -775,7 +778,8 @@
     "api": "commercial create_confirmed_change_proposal/dispatch_outbox / pa_change_orders",
     "validation": "PAUI-114の受入表A16で検証状況を管理。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
-    "integration_verification": "source preserved; business E2E NOT_RUN"
+    "integration_verification": "PAUI-114の受入表に隔離試験の根拠を記録。",
+    "current_control": "「見積・受注」→「正式受注の操作」→「受注後の変更提案」"
   },
   {
     "id": "PAUI-E-014",
@@ -788,7 +792,8 @@
     "api": "commercial record_change_agreement / pa_change_orders; pa_v5_record_change_agreement",
     "validation": "PAUI-114の受入表A16で検証状況を管理。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
-    "integration_verification": "source preserved; business E2E NOT_RUN"
+    "integration_verification": "PAUI-114の受入表に隔離試験の根拠を記録。",
+    "current_control": "「見積・受注」→「正式受注の操作」→「変更合意を記録」"
   },
   {
     "id": "PAUI-E-015",
@@ -952,7 +957,8 @@
     "api": "commercial reopen_paid_case / paui114_reopen_paid_case",
     "validation": "PAUI-114の受入表A18で検証状況を管理。",
     "legacy_entry": "/pa-admin-legacy.html?case=<selected-case>",
-    "integration_verification": "source preserved; business E2E NOT_RUN"
+    "integration_verification": "PAUI-114の受入表に隔離試験の根拠を記録。",
+    "current_control": "「請求・入金」→「請求・入金の操作」→「入金訂正のため案件を再開」"
   },
   {
     "id": "PAUI-F-012",

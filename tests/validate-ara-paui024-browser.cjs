@@ -11,6 +11,13 @@ const root=path.resolve(__dirname,'..');
  const page=await browser.newPage({viewport:{width:1440,height:900},timezoneId:'UTC'}),errors=[],counts={},methods=[];let active=0,maxActive=0,scheduleFixture=false,closureFixture=null,formalFixture=null;
  page.on('pageerror',e=>errors.push(e.message));
  const C='11111111-1111-4111-8111-111111111111';
+ const formalSummary=()=>{
+   const accepted=formalFixture?.progress?.formal_contract_id||null;
+   const active=formalFixture?.offers?.find(offer=>offer.id!==accepted);
+   return {inquiry_id:C,accepted_contract_id:accepted,accepted_estimate_version:accepted?1:null,
+     current_estimate_version:null,active_offer_id:active?.id||null,active_offer_expires_at:active?.expires_at,
+     confirmation_readback:'complete',confirmation_delivery_state:null,billing_id:null};
+ };
  const closedAt='2026-11-13T05:00:00.321456+00:00';
  const attestation={action:'owner_payment_completion_confirmed',details:{confirmation_source:'owner_attestation'},occurred_at:closedAt};
  const ledger={action:'payment_confirmed_and_closed_v5',occurred_at:closedAt};
@@ -29,6 +36,14 @@ const root=path.resolve(__dirname,'..');
  const p=new URL(r.request().url()).searchParams.get('path');methods.push(r.request().method());let value=[];
  if(p==='/data/cases')value={cases:[{id:C,event_name:'第8回広島都市学園大学みやこ祭',status:closureFixture?'closed':formalFixture?'waiting_customer_reply':'new',case_type:'PA_EVENT',event_date:'2026-11-01'}],progress:closureFixture?[{inquiry_id:C,close_reason:'payment_received',closed_at:closedAt}]:
    formalFixture?.progress?[{inquiry_id:C,...formalFixture.progress}]:[]};
+ else if(p==='/data/desk-commercial-summary'||p==='/data/desk-commercial-case/'+C){
+   if(formalFixture?.error)return r.fulfill({status:503,json:{ok:false,code:'read_unavailable'}});
+   const summary=formalSummary();
+   value=p.endsWith('summary')?[summary]:{
+     summary,state:{inquiry_id:C},estimates:[],billings:[],
+     offers:(formalFixture?.offers||[]).map(offer=>({...offer,state:offer.id===summary.accepted_contract_id?'accepted':'active'}))
+   };
+ }
  else if(p==='/data/case/'+C+'/audit'&&closureFixture){
    if(closureFixture==='failed')return r.fulfill({status:503,json:{ok:false,error:'read_unavailable'}});
    const prior={...attestation,occurred_at:'2026-11-13T05:00:00.321455+00:00'};
@@ -87,7 +102,7 @@ const root=path.resolve(__dirname,'..');
  assert.equal(catalogReads,2,'The guide recovers in place after an explicit retry');
  const feature=page.locator('.feature').filter({hasText:'PAUI-F-006'});
  assert.match(await feature.innerText(),/新UIから利用可能/u);
- assert.match(await page.locator('.feature').filter({hasText:'PAUI-F-011'}).innerText(),/現時点で無効/u);
+ assert.match(await page.locator('.feature').filter({hasText:'PAUI-F-011'}).innerText(),/新UIから利用可能/u);
  await feature.getByRole('button',{name:'対応を見る ›'}).click();
  const guide=page.locator('#modal-content');
  await guide.getByText('CASE DESKの操作場所',{exact:true}).waitFor();
@@ -107,7 +122,7 @@ const root=path.resolve(__dirname,'..');
    const entries=await fetch('/pa-ui/features.json').then(response=>response.json());
    return entries.filter(entry=>entry.status==='新UIから利用可能').map(entry=>({id:entry.id,control:entry.current_control||''}));
  });
- assert.equal(availableGuides.length,38);
+ assert.equal(availableGuides.length,44);
  assert.deepEqual(availableGuides.filter(entry=>!entry.control).map(entry=>entry.id),[],'Every available item needs a current CASE DESK control');
  const showGuide=async id=>{
    await page.locator('#features-trigger').click();
@@ -117,7 +132,7 @@ const root=path.resolve(__dirname,'..');
  };
  const currentControls=[
    ['PAUI-A-004','受付順'],['PAUI-A-005','開催日順'],['PAUI-A-006','詳細条件'],['PAUI-A-007','案件一覧の最下部'],
-   ['PAUI-A-009','正式確認の履歴'],['PAUI-G-002','資料ポータル'],['PAUI-H-001','ログアウト']
+   ['PAUI-A-009','正式確認の履歴'],['PAUI-G-002','資料の登録・版と共有を管理'],['PAUI-H-001','ログアウト']
  ];
  for(const [id,label] of currentControls){
    await showGuide(id);
@@ -128,7 +143,7 @@ const root=path.resolve(__dirname,'..');
    await page.getByRole('heading',{name:'請求状態',exact:true}).waitFor();
  }
  assert.equal(await page.locator('#open-portal').getAttribute('href'),'/pa/cases/'+C+'/portal');
- for(const [id,status] of [['PAUI-F-011','現時点で無効'],['PAUI-H-002','内部機能']]){
+ for(const [id,status] of [['PAUI-F-011','新UIから利用可能'],['PAUI-H-002','内部機能']]){
    await showGuide(id);
    assert((await guide.innerText()).includes(status));
    assert.equal(await guide.locator('[data-legacy]').count(),0);
@@ -137,7 +152,7 @@ const root=path.resolve(__dirname,'..');
  }
  for(const id of ['PAUI-A-010','PAUI-B-003']){
    await showGuide(id);
-   assert((await guide.innerText()).includes('次に必要な対応'));
+   assert((await guide.innerText()).includes(id==='PAUI-B-003'?'内部メモを編集':'次に必要な対応'));
    await page.locator('#modal-close-top').click();
    await page.getByText('次に必要な対応',{exact:true}).waitFor();
    assert.equal(await page.locator('.workflow span').count(),14);
@@ -147,7 +162,7 @@ const root=path.resolve(__dirname,'..');
  await page.locator('#modal-close-top').click();
  await page.getByRole('heading',{name:'案件・工程・メール監査',exact:true}).waitFor();
  assert.equal(gmailPosts.length,0,'Guide entries cannot start any mail action');
- console.log('PASS CASE DESK catalog locations cover all 38 available features; global and informational guides leave the selected tab in place; delayed load and retry recover in place');
+ console.log('PASS CASE DESK catalog locations cover available features; global and informational guides leave the selected tab in place; delayed load and retry recover in place');
  await page.getByRole('button',{name:'やり取り',exact:true}).click();
  const card=page.locator('[data-message="purpose"]'),body=card.locator('.mail-excerpt');
  await page.waitForFunction(()=>document.querySelector('[data-message="purpose"] .mail-excerpt').textContent.startsWith('今回は11万円'));
@@ -203,15 +218,15 @@ const root=path.resolve(__dirname,'..');
  }
  closureFixture=null;
  await page.setViewportSize({width:1440,height:900});
- const firstOffer={id:'offer-1',version:1,issued_at:'2026-11-12T10:00:00Z',expires_at:'2026-11-19T10:00:00Z'};
+ const firstOffer={id:'offer-1',version:1,issued_at:'2026-11-12T10:00:00Z',expires_at:'2099-11-19T10:00:00Z'};
  const secondOffer={...firstOffer,id:'offer-2',version:2};
  const orderSummary=page.locator('#inspector .label-pair').filter({has:page.getByText('正式受注',{exact:true})});
  for(const [fixture,label] of [
-   [{offers:[firstOffer,secondOffer],progress:{formal_contract_id:firstOffer.id}},'顧客同意の記録あり'],
-   [{offers:[firstOffer],progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり'],
-   [{offers:[firstOffer]},'発行記録あり・同意未確認'],
-   [{offers:[]},'保存済み発行記録なし'],
-   [{error:true},'発行記録を取得できません']
+   [{offers:[firstOffer,secondOffer],progress:{formal_contract_id:firstOffer.id}},'顧客同意済み / 見積 第1版'],
+   [{offers:[],progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり'],
+   [{offers:[firstOffer]},'送信結果確認中'],
+   [{offers:[]},'未発行'],
+   [{error:true},'未取得']
  ]){
    formalFixture=fixture;
    await page.goto(origin+'/pa-admin.html?case='+C+'&mail-view=readonly');
@@ -219,8 +234,8 @@ const root=path.resolve(__dirname,'..');
    if(fixture.progress?.formal_contract_id){
      await page.setViewportSize({width:390,height:844});
      await page.getByRole('button',{name:'見積・受注',exact:true}).click();
-     await page.getByText('版 1 / 顧客同意の記録あり',{exact:true}).waitFor({timeout:3000});
-     await page.getByText('版 2 / 発行記録あり・同意未確認',{exact:true}).waitFor({timeout:3000});
+     await page.getByText('確認 第1版 / 顧客同意の記録あり',{exact:true}).waitFor({timeout:3000});
+     await page.getByText('確認 第2版 / 発行記録あり・同意未確認',{exact:true}).waitFor({timeout:3000});
      await page.setViewportSize({width:1440,height:900});
    }
  }

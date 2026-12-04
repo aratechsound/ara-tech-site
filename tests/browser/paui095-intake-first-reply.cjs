@@ -26,7 +26,8 @@ const root = path.resolve(__dirname, '../..');
 const email = 'public-customer@example.invalid';
 const intakeReplyWidth = Number(process.argv.find(arg=>arg.startsWith('--paui098='))?.split('=')[1]||0);
 const intakeHistoryWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114='))?.split('=')[1]||0);
-const intakeFormWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-form='))?.split('=')[1]||0);
+const scale200=process.argv.includes('--paui114-scale200');
+const intakeFormWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-form='))?.split('=')[1]||(scale200?720:0));
 const intakeDraftWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-draft='))?.split('=')[1]||0);
 const readonlyToken = 'fixture-admin-workspace-proof';
 const eventName = 'ブラウザ総合検証の合成イベント';
@@ -34,6 +35,8 @@ const replyBody = 'お問い合わせありがとうございます。会場に�
 const incomingBody = 'ご返信ありがとうございます。見積書をお願いします。';
 const longInquiry = '第1段落。日本語の住所と依頼内容を説明します。\n\n'+
   '非常に長い催事の準備とご相談。'.repeat(46)+'\n\n末尾を確認します。';
+const longVenueAddress='広島県架空市検証地区中央公園運営管理棟'.repeat(7)+'末尾';
+const longOrganization='架空地域文化芸術企画運営協議会'.repeat(9)+'末尾';
 const types = {
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
   '.css': 'text/css', '.json': 'application/json'
@@ -51,18 +54,19 @@ function jsonAdapter(response) {
 async function fillIntake(page) {
   for (const [id, value] of Object.entries({
     'event-name': eventName, 'event-date': '2026-11-01',
-    'venue-name': '隔離検証会場', 'venue-address': '隔離検証住所',
+    'venue-name': '隔離検証会場', 'venue-address': scale200?longVenueAddress:'隔離検証住所',
     'event-overview': intakeFormWidth ? longInquiry : '公開フォームから登録する隔離試験です。',
-    'organizer-name': '検証担当者', 'organizer-email': email, 'organizer-phone': '0000000000'
+    'organizer-name': scale200?longOrganization:'検証担当者', 'organizer-email': email, 'organizer-phone': '0000000000'
   })) await page.locator('#' + id).fill(value);
   await page.locator('#time-undecided').check();
   await page.locator('#attendance').selectOption('21〜50名');
   await page.locator('#requester-relation').selectOption('主催者本人');
   for (const [name, value] of Object.entries({
     venue_type: '屋内', event_status: '検討中', requested_services: 'PA・音響',
-    organizer_type: '個人', requester_authority: 'ある', contact_source: 'organizer',
+    organizer_type: scale200?'団体・事業者':'個人', requester_authority: 'ある', contact_source: 'organizer',
     preferred_contact_method: 'メール', payer_source: 'contact'
   })) await page.locator(`[name="${name}"][value="${value}"]`).check();
+  if(scale200)await page.locator('#organizer-representative').fill('検証担当者');
   await page.locator('#confirmation-consent').check();
   await page.getByRole('button', { name: '入力内容を確認する' }).click();
 }
@@ -754,7 +758,8 @@ async function main() {
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
-    const context = await browser.newContext({ viewport: { width: intakeDraftWidth || intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: intakeDraftWidth || intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440,
+      height:scale200?450:900 },deviceScaleFactor:scale200?2:1 });
     const summaryRead=origin+'/api/pa-mail?surface=commercial&view=summary';
     assert.equal((await context.request.get(summaryRead)).status(),401);
     assert.equal((await context.request.get(summaryRead+'&view=summary',{
@@ -933,6 +938,14 @@ async function main() {
         assert.equal(await host.locator('[data-intake-field="event_name"]').textContent(),eventName);
         assert.equal(await host.locator('[data-intake-field="event_time"]').textContent(),'未定');
         assert.equal(await original.textContent(),longInquiry);
+        if(scale200){
+          for(const [key,expected] of [['venue_address',longVenueAddress],['organizer_name',longOrganization]]){
+            const note=host.locator('[data-intake-field="'+key+'"]');
+            assert.equal(await note.textContent(),expected);
+            assert.equal(await note.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true);
+          }
+          assert.equal(await page.evaluate(()=>devicePixelRatio),2);
+        }
         const layout=await original.evaluate(node=>{
           const style=getComputedStyle(node);
           return {whiteSpace:style.whiteSpace,fontSize:parseFloat(style.fontSize),
@@ -943,7 +956,10 @@ async function main() {
       await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=overview');
       await verifyForm(page.locator('[data-original-inquiry]'));
       assert(await page.getByText('確認後に確定した催事名',{exact:true}).count()>0);
-      await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=conversation');
+      if(scale200){
+        await page.locator('[data-tab=conversation]').focus();
+        await page.keyboard.press('Enter');
+      }else await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=conversation');
       await verifyForm(page.locator('[data-timeline-kind="form"]'));
       assert.deepEqual(pageErrors,[]);
       assert.deepEqual(serverErrors,[]);
