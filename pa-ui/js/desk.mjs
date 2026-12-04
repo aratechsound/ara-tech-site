@@ -150,6 +150,11 @@ function renderList(){
 }
 function renderHeader(){
   const c=current();$('case-ref').textContent=c?'受付 '+(c.inquiry_number||'番号未提供'):'CASE —';
+  const headerDate=$('header-date'), rawDate=c?String(eventDate(c)||''):'';
+  const dateParts=rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  headerDate.hidden=!c;
+  headerDate.setAttribute('aria-label','開催日 '+(rawDate||'未定'));
+  headerDate.innerHTML=dateParts?`<span>${escape(dateParts[1])}年</span><strong>${Number(dateParts[2])}/${Number(dateParts[3])}</strong>`:`<span>開催日</span><strong>${tx(rawDate||'未定')}</strong>`;
   $('title').textContent=privateText(c?.event_name||'案件を選択');
   $('head-state').textContent=c?statusText(c):'未選択';$('head-state').className='pill '+(c?statusColor(c):'blue');
   $('head-meta').innerHTML=c?`<span>開催 <b>${tx(eventDate(c)||'未定')}</b></span><span>会場 <b>${tx(c.venue||'未設定')}</b></span>`:'';

@@ -67,7 +67,14 @@ body { font-family: Inter, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; 
 .info-blurb, .lightbtn, .carousel-arrow { color: var(--fg); }
 .subtle, .month, .caseline, .casefoot, .headmeta, .hint, .record-body, .record-date, .material-info, .sectiontitle small,
 .mail-address, .mail-attachments-title, .table th { color: var(--muted); }
-.casehead { padding: 24px clamp(20px, 2.9vw, 54px) 18px; }
+.casehead { display: grid; grid-template-columns: 110px minmax(0, 1fr); column-gap: 24px; padding: 24px clamp(20px, 2.9vw, 54px) 18px; }
+.casehead .headref, .casehead .mobile-case-list { grid-column: 1 / -1; }
+.casehead .mobile-case-list { justify-self: start; }
+.casehead .header-date { grid-column: 1; grid-row: span 2; border-right: 1px solid var(--border); display: flex; flex-direction: column; color: var(--muted); font-size: 12px; }
+.casehead .header-date[hidden] { display: none; }
+.casehead .header-date strong { color: var(--fg); font-size: 32px; line-height: 1.25; overflow-wrap: anywhere; }
+.casehead .titleline, .casehead .headmeta { grid-column: 2; min-width: 0; }
+.casehead:has(.header-date[hidden]) .titleline, .casehead:has(.header-date[hidden]) .headmeta { grid-column: 1 / -1; }
 .central { padding: 24px clamp(20px, 2.9vw, 54px) 42px; }
 .headtitle { font-size: clamp(29px, 2.7vw, 49px); line-height: 1.3; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .tabs { padding-inline: clamp(20px, 2.9vw, 54px); border-color: var(--border); }
@@ -119,6 +126,8 @@ html[data-theme="light"] .timeline-attempts { color: var(--muted); }
   .globalnav button { padding-block: 6px; }
 }
 @media (max-width: 760px) {
+  .casehead { grid-template-columns: 70px minmax(0, 1fr); column-gap: 12px; }
+  .casehead .header-date strong { font-size: 24px; }
   #estimate-commercial .table td { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
   .app { display: block; }
   .shell { display: block; }
