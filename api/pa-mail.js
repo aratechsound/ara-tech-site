@@ -215,6 +215,7 @@ const paMailHandler = async (request, response) => {
         const code = String(error?.message || "");
         if (code === "not_authorized") return sendJson(response, 401, { ok: false, code });
         if (code === "send_already_attempted") return sendJson(response, 409, { ok: false, code });
+        if (code === "content_hearing_prepare_failed") return sendJson(response, 503, { ok: false, code });
         if (code === "schedule_token_not_available") return sendJson(response, 409, { ok: false, code });
         if ([
             "invalid_input",

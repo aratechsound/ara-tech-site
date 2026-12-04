@@ -216,7 +216,13 @@ async function main() {
   const { db, actor, state } = fixture;
   const transport = caseTransport(fixture);
   const oldFetch = global.fetch;
-  global.fetch = transport.fetchImpl;
+  let failOAuth = false;
+  global.fetch = (target, options) => {
+    if (failOAuth && new URL(target).hostname === 'oauth2.googleapis.com') {
+      return Promise.resolve({ ok:false, status:503, json:async () => ({}) });
+    }
+    return transport.fetchImpl(target, options);
+  };
   const readonlyHandler = createReadHandler({
     key:'sb_publishable_fixture',
     provider:createProvider(transport.fetchImpl),
@@ -415,6 +421,17 @@ async function main() {
     await composer.getByRole('button', { name: '補足.txt を外す' }).click();
     assert.equal(await composer.locator('[data-intake-review]').isVisible(), false);
     await fileInput.setInputFiles({ name: '補足.txt', mimeType: 'text/plain', buffer: secondBytes });
+    await composer.getByRole('button', { name: 'プレビュー' }).click();
+    await composer.getByRole('checkbox').check();
+    const preparationFailure = page.waitForResponse(response => response.url() === origin + '/api/pa-mail'
+      && response.request().postDataJSON().action === 'send_content_hearing');
+    failOAuth = true;
+    await composer.getByRole('button', { name: '確認した内容で送信する' }).click();
+    assert.equal((await preparationFailure).status(), 503);
+    failOAuth = false;
+    await composer.getByRole('status').getByText('添付付きメールの送信準備に失敗しました。', { exact:false }).waitFor();
+    assert.equal(await composer.locator('[data-intake-files] li').count(), 2);
+    assert.equal(transport.sent.length, 2);
     await composer.getByRole('button', { name: 'プレビュー' }).click();
     await composer.getByRole('checkbox').check();
     const sendResponse = page.waitForResponse(response => response.url() === origin + '/api/pa-mail'

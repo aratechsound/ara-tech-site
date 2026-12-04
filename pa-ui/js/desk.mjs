@@ -418,7 +418,7 @@ function openIntakeComposer() {
       if (selected===key) void refreshIntakeDelivery(key);
       return result;
     } catch (error) {
-      if (['follow_up_recipient_changed','invalid_confirmation'].includes(error.message)) intakeAttempts.release(key);
+      if (['follow_up_recipient_changed','invalid_confirmation','content_hearing_prepare_failed'].includes(error.message)) intakeAttempts.release(key);
       else intakeAttempts.finish(key,'unknown');
       throw error;
     }

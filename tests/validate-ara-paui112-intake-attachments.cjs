@@ -27,6 +27,7 @@ async function main() {
   let failOAuth = false;
   let failGmail = false;
   let loseReceipt = false;
+  let afterOAuth;
   const result = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
   global.fetch = async (target, options = {}) => {
     const url = new URL(target);
@@ -36,6 +37,7 @@ async function main() {
     if (url.hostname === 'fixture.invalid' && url.pathname.endsWith('/pa_email_deliveries') &&
         options.method === 'PATCH' && loseReceipt) return result({}, 503);
     if (url.hostname === 'oauth2.googleapis.com' && failOAuth) return result({}, 503);
+    if (url.hostname === 'oauth2.googleapis.com' && afterOAuth) await afterOAuth();
     if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/messages/send')) {
       providerCalls++;
       if (failGmail) throw Error('mock provider timeout');
@@ -107,20 +109,27 @@ async function main() {
     assert.equal(providerCalls, 1);
 
     failGmail = true;
-    assert.equal((await request(await confirm(b))).data.delivery.status, 'unknown');
+    const attachedUnknown = { ...b, attachments:[attachment(8)] };
+    assert.equal((await request(await confirm(attachedUnknown))).data.delivery.status, 'unknown');
     const unknown = await rowFor(b);
     await assertRejected({ action:'retry', inquiry_id:b.inquiry_id, delivery_id:unknown.id }, 'retry_not_allowed');
-    await assertRejected(await confirm(b), 'send_already_attempted');
+    await assertRejected(await confirm(attachedUnknown), 'send_already_attempted');
     assert.equal(providerCalls, 2);
     failGmail = false;
 
     const attachedFailure = { ...await newDraft(), attachments:[attachment(8)] };
     failOAuth = true;
-    const failed = (await request(await confirm(attachedFailure))).data.delivery;
-    assert.equal(failed.error_summary, 'content_hearing_attachments_unavailable');
-    await assertRejected({ action:'retry', inquiry_id:attachedFailure.inquiry_id, delivery_id:failed.id }, 'retry_not_allowed');
+    await assertRejected(await confirm(attachedFailure), 'content_hearing_prepare_failed');
+    assert.equal(await rowFor(attachedFailure), undefined, 'old retry code cannot recover an unclaimed row');
     assert.equal(providerCalls, 2);
     failOAuth = false;
+
+    afterOAuth = () => db.query('update pa_inquiries set email=$2 where id=$1',
+      [attachedFailure.inquiry_id, 'new-fixture@example.invalid']);
+    await assertRejected(await confirm(attachedFailure), 'follow_up_recipient_changed');
+    assert.equal(await rowFor(attachedFailure), undefined);
+    assert.equal(providerCalls, 2);
+    afterOAuth = undefined;
 
     const noReceipt = await confirm(await newDraft());
     loseReceipt = true;

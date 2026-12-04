@@ -51,6 +51,7 @@ const SCHEDULE_RESULT_TYPES = new Set([
     "schedule_result_unavailable"
 ]);
 const CONTENT_HEARING_TYPE = "content_hearing_follow_up";
+const CONTENT_HEARING_STATUSES = new Set(["new", "new_inquiry", "follow_up_pending", "waiting_customer_reply"]);
 const ALLOWED_TYPES = new Set([
     ...AUTOMATIC_TYPES,
     ...SCHEDULE_RESPONSE_TYPES,
@@ -604,10 +605,13 @@ const getGmailAccessToken = async (config = mailConfig(), fetchImpl = fetch) => 
     return payload.access_token;
 };
 
-const sendGmail = async ({ to, subject, body, messageType, attachments, deliveryTrace }, fetchImpl = fetch) => {
+const prepareGmailDelivery = async (message, fetchImpl) => {
     const config = mailConfig();
     const accessToken = await getGmailAccessToken(config, fetchImpl);
-    const raw = buildRawMessage({ to, subject, body, messageType, attachments, config });
+    return { accessToken, raw: buildRawMessage({ ...message, config }) };
+};
+
+const dispatchGmailDelivery = async ({ accessToken, raw }, fetchImpl, deliveryTrace) => {
     if (deliveryTrace) deliveryTrace.providerStarted = true;
     const response = await fetchImpl("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
         method: "POST",
@@ -622,6 +626,10 @@ const sendGmail = async ({ to, subject, body, messageType, attachments, delivery
     const payload = await response.json();
     if (!payload?.id) throw new Error("gmail_send_invalid");
     return { id: String(payload.id), threadId: payload.threadId ? String(payload.threadId) : null };
+};
+
+const sendGmail = async ({ deliveryTrace, ...message }, fetchImpl = fetch) => {
+    return dispatchGmailDelivery(await prepareGmailDelivery(message, fetchImpl), fetchImpl, deliveryTrace);
 };
 
 const insertDelivery = async (delivery, fetchImpl = fetch) => {
@@ -668,26 +676,23 @@ const safeErrorCode = (error) => {
     return "mail_delivery_failed";
 };
 
-const deliver = async (row, fetchImpl = fetch, attachments = []) => {
+const deliver = async (row, fetchImpl = fetch, preparedGmail) => {
     const intake = row.message_type === CONTENT_HEARING_TYPE;
     const deliveryTrace = { providerStarted: false };
     let gmail;
     try {
-        gmail = await sendGmail({
-            to: row.recipient,
-            subject: row.subject,
-            body: row.body,
-            messageType: row.message_type,
-            attachments,
-            deliveryTrace
-        }, fetchImpl);
+        gmail = preparedGmail
+            ? await dispatchGmailDelivery(preparedGmail, fetchImpl, deliveryTrace)
+            : await sendGmail({
+                to: row.recipient, subject: row.subject, body: row.body,
+                messageType: row.message_type, deliveryTrace
+            }, fetchImpl);
         if (intake && ![gmail.id, gmail.threadId].every(id => /^[A-Za-z0-9_-]{1,200}$/u.test(id || ""))) {
             throw new Error("gmail_send_invalid");
         }
     } catch (error) {
         const unknown = intake && deliveryTrace.providerStarted;
-        const code = unknown ? "send_outcome_unknown"
-            : attachments.length ? "content_hearing_attachments_unavailable" : safeErrorCode(error);
+        const code = unknown ? "send_outcome_unknown" : safeErrorCode(error);
         try {
             return await updateDelivery(row.id, {
                 status: unknown ? "unknown" : "failed",
@@ -718,10 +723,31 @@ const createAndDeliver = async (delivery, fetchImpl = fetch, attachments = []) =
     const body = isCustomerMessageType(delivery.message_type)
         ? normalizeCustomerBody(delivery.body)
         : cleanBody(delivery.body);
+    const recipient = cleanHeader(delivery.recipient);
+    const subject = cleanHeader(delivery.subject, 240);
+    let preparedGmail;
+    if (attachments.length) {
+        // Older releases can resend failed rows without an attachment
+        // manifest. Prepare in memory before claiming a row, then only
+        // that claim can initiate the provider request.
+        try {
+            preparedGmail = await prepareGmailDelivery({
+                to: recipient, subject, body, messageType: delivery.message_type, attachments
+            }, fetchImpl);
+        } catch {
+            throw new Error("content_hearing_prepare_failed");
+        }
+        const latest = await getInquiry(delivery.inquiry_id, fetchImpl);
+        if (latest.id !== delivery.inquiry_id || latest.submission_source !== "public_form" ||
+            String(latest.email || "").trim() !== recipient) {
+            throw new Error("follow_up_recipient_changed");
+        }
+        if (!CONTENT_HEARING_STATUSES.has(latest.status)) throw new Error("content_hearing_not_allowed");
+    }
     const result = await insertDelivery({
         ...delivery,
-        recipient: cleanHeader(delivery.recipient),
-        subject: cleanHeader(delivery.subject, 240),
+        recipient,
+        subject,
         body,
         status: "sending",
         requested_at: new Date().toISOString()
@@ -730,7 +756,7 @@ const createAndDeliver = async (delivery, fetchImpl = fetch, attachments = []) =
         if (delivery.message_type === CONTENT_HEARING_TYPE && !delivery.is_retry) throw new Error("send_already_attempted");
         return result.row;
     }
-    return deliver(result.row, fetchImpl, attachments);
+    return deliver(result.row, fetchImpl, preparedGmail);
 };
 
 const customerReceiptTemplate = (inquiry) => ({
@@ -1133,7 +1159,7 @@ const createContentHearingDelivery = async ({
     actorUserId
 }, fetchImpl = fetch) => {
     if (!isUuid(actorUserId)) throw new Error("invalid_operation");
-    if (!["new", "new_inquiry", "follow_up_pending", "waiting_customer_reply"].includes(inquiry?.status)) {
+    if (!CONTENT_HEARING_STATUSES.has(inquiry?.status)) {
         throw new Error("content_hearing_not_allowed");
     }
 

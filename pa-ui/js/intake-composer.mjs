@@ -140,10 +140,12 @@ export function createIntakeComposer({inquiry, requestPreview, send, close}) {
     } catch (error) {
       if (error.message === 'follow_up_recipient_changed') {
         message('登録済みの宛先が変わりました。画面を再読み込みして確認してください。');
-      } else if (error.message === 'invalid_confirmation') {
+      } else if (['invalid_confirmation','content_hearing_prepare_failed'].includes(error.message)) {
         for (const control of form.elements) control.disabled = false;
         submit.disabled = true;
-        message('送信内容を確認できませんでした。もう一度プレビューしてください。');
+        message(error.message === 'content_hearing_prepare_failed'
+          ? '添付付きメールの送信準備に失敗しました。接続を確認し、もう一度プレビューしてください。'
+          : '送信内容を確認できませんでした。もう一度プレビューしてください。');
       } else if (error.message === 'send_already_attempted') {
         message('この案件の送信は試行済みです。配送記録を確認してください。');
       } else {

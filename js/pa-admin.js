@@ -2333,11 +2333,6 @@ const renderResponse = () => {
 };
 
 const retryButton = (delivery) => {
-    if (delivery.error_summary === "content_hearing_attachments_unavailable") {
-        const note = document.createElement("span");
-        note.textContent = "元の添付ファイルを復元できないため再送できません。";
-        return note;
-    }
     const button = document.createElement("button");
     button.type = "button";
     button.className = "button button--secondary button--small";
@@ -3159,7 +3154,6 @@ const revokeToken = async () => {
 const mailErrorMessage = (code) => {
     if (code === "invalid_confirmation") return "送信内容の確認が必要です。もう一度プレビューしてください。";
     if (code === "follow_up_recipient_changed") return "登録済みの宛先を再確認してください。";
-    if (code === "content_hearing_attachments_unavailable") return "元の添付ファイルを復元できないため、再送を停止しました。";
     if (["send_outcome_unknown", "send_already_attempted", "retry_not_allowed"].includes(code)) {
         return "送信を続行できません。再送せず配送記録とGmail履歴を確認してください。";
     }
