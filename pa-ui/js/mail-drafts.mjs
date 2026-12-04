@@ -1,0 +1,72 @@
+const prefix = 'pa-desk-mail-draft-v1:';
+const draftText = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
+
+const attachmentInfo = file => ({
+  filename: file.filename || file.name,
+  mime_type: file.mime_type || file.type || 'application/octet-stream',
+  size: file.size
+});
+const validInfo = file => file && typeof file.filename === 'string' && file.filename.length <= 1024
+  && typeof file.mime_type === 'string' && file.mime_type.length <= 160
+  && Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= 3 * 1024 * 1024;
+
+export function remainingDraftAttachments(missing, selected) {
+  const remaining = [...missing];
+  for (const file of selected) {
+    const info = attachmentInfo(file);
+    const index = remaining.findIndex(saved => saved.filename === info.filename
+      && saved.size === info.size && saved.mime_type === info.mime_type);
+    if (index !== -1) remaining.splice(index, 1);
+  }
+  return remaining;
+}
+
+// Only the draft fields and file labels survive reload. The live file objects
+// belong to the signed-in tab and are released when its authentication ends.
+export function createMailDraftStore(storage) {
+  const drafts = new Map();
+  return {
+    forgetFiles(){ drafts.clear(); },
+    forCase(ownerId, caseId, mode) {
+      const key = prefix + [ownerId, caseId, mode].map(encodeURIComponent).join(':');
+      return {
+        read(){
+          if (drafts.has(key)) return drafts.get(key);
+          try {
+            const stored = JSON.parse(storage?.getItem(key) || 'null');
+            if (!stored || !Array.isArray(stored.files) || stored.files.length > 10
+              || !stored.files.every(validInfo)) return null;
+            return {
+              subject: draftText(stored.subject, 240), body: draftText(stored.body, 20000),
+              cc: draftText(stored.cc, 10000), attachments: [], missingAttachments: stored.files, persisted: true
+            };
+          } catch {
+            return null;
+          }
+        },
+        save(draft){
+          const files = [...draft.attachments.map(attachmentInfo), ...draft.missingAttachments];
+          const saved = {
+            subject:draftText(draft.subject, 240), body:draftText(draft.body, 20000),
+            cc:draftText(draft.cc, 10000), files
+          };
+          let persisted = false;
+          try {
+            if (storage && files.length <= 10 && files.every(validInfo)) {
+              storage.setItem(key, JSON.stringify(saved));
+              persisted = true;
+            }
+          } catch {
+            // The working draft remains usable in memory if browser storage is unavailable.
+          }
+          drafts.set(key, {...draft, persisted});
+          return persisted;
+        },
+        clear(){
+          drafts.delete(key);
+          try { storage?.removeItem(key); } catch {}
+        }
+      };
+    }
+  };
+}

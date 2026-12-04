@@ -13,6 +13,7 @@ import {createThreadLink} from './manual-thread-link.mjs';
 import {createReplyState,createAttemptStore} from './reply-state.mjs';
 import {createReplyComposer} from './reply-composer.mjs';
 import {createIntakeComposer,followUpType} from './intake-composer.mjs';
+import {createMailDraftStore} from './mail-drafts.mjs';
 const intakeCompletions = new Map();
 import {createCaseMailSync} from './case-mail-sync.mjs';
 import {savedExcerpt,mailAttachments,messageAttention} from './mail-model.mjs';
@@ -89,7 +90,7 @@ const caseCalendar=createCaseCalendar({displayText:privateText,onSelect:async id
 const caseNames=createCaseNameView();
 let mailGalleries=[];
 function disposePreviews(){replyComposer?.detach();bodyView.detach();gallery?.dispose();gallery=null;for(const g of mailGalleries)g.dispose();mailGalleries=[];}
-function clearDetail(){bodyView.clear();detail.commercialPanel?.controller.abort();replyState?.setCase(null);htmlView.close();caseBasicsEditor.close();caseCalendar.close();closeInfo();disposePreviews();detail={};central.replaceChildren();$('inspector').replaceChildren();}
+function clearDetail(){bodyView.clear();detail.commercialPanel?.controller.abort();detail.intakeComposer?.disposePreview();replyState?.setCase(null);htmlView.close();caseBasicsEditor.close();caseCalendar.close();closeInfo();disposePreviews();detail={};central.replaceChildren();$('inspector').replaceChildren();}
 function renderCounts(){
   const counts=reviewCounts(cases);
   $('global-unread').textContent=cases.length&&cases.some(c=>c.attentionLoaded)?String(counts.needsReview):'—';
@@ -384,12 +385,14 @@ function openIntakeComposer() {
   }
   const caseDetail = detail;
   const owner = session?.user?.id;
+  const draft=mailDrafts.forCase(owner,inquiry.id,'intake');
   const epoch = selectionEpoch;
   const isCurrent = () => epoch===selectionEpoch && selected===inquiry.id;
-  const form = createIntakeComposer({inquiry, requestPreview:({recipient,subject,body,attachments})=>
+  const form = createIntakeComposer({inquiry, draft, requestPreview:({recipient,subject,body,attachments})=>
     authenticatedMailRequest({
       action:'preview_content_hearing', inquiry_id:inquiry.id, expected_recipient:recipient, subject, body, attachments
     }, ()=>isCurrent() && tab==='conversation', {endpoint:'/api/pa-mail'}), close:()=>{
+    form.disposePreview();
     delete detail.intakeComposer;
     render();
     central.querySelector('[data-intake-reply]')?.focus();
@@ -408,8 +411,10 @@ function openIntakeComposer() {
       if (result.ok!==true || result.delivery.status!=='sent' || !result.delivery.id ||
           !result.delivery.gmail_message_id) throw Error('follow_up_delivery_unknown');
       intakeAttempts.finish(key,'sent');
+      draft.clear();
       if (session?.user?.id!==owner) return result;
       intakeCompletions.set(key,{delivery:result.delivery,phase:'pending'});
+      form.disposePreview();
       delete caseDetail.intakeComposer;
       if(isCurrent()&&result.delivery.body&&Array.isArray(result.delivery.attachments)){
         const rows=getRows('deliveries')||[];
@@ -425,7 +430,7 @@ function openIntakeComposer() {
       if (selected===key) void refreshIntakeDelivery(key);
       return result;
     } catch (error) {
-      if (['follow_up_recipient_changed','invalid_confirmation','content_hearing_prepare_failed','invalid_action','invalid_input'].includes(error.message)) intakeAttempts.release(key);
+      if (error.beforeDispatch||['follow_up_recipient_changed','invalid_confirmation','content_hearing_prepare_failed','invalid_action','invalid_input'].includes(error.message)) intakeAttempts.release(key);
       else intakeAttempts.finish(key,'unknown');
       throw error;
     }
@@ -968,6 +973,7 @@ async function refresh({openCaseId}={}){
 function setTab(name){
   if(!CASE_TABS.has(name)||!current())return;
   const changed=tab!==name;
+  if(changed&&tab==='conversation'){detail.intakeComposer?.cancelPreview();replyState.returnToEdit();}
   if(changed){htmlView.close();caseBasicsEditor.close();}
   if(changed&&detail.commercialPanel){detail.commercialPanel.controller.abort();delete detail.commercialPanel;}
   resetPrivacy();tab=name;persistCaseView();render();central.scrollTop=0;
@@ -1036,6 +1042,7 @@ function signOut(callAuth=true){
   manualIntake.close();$('drawer-wrap').close();$('manual-intake-status').textContent='';
   for(const controller of replyRequests)controller.abort();replyRequests.clear();
   for(const controller of mailSyncRequests)controller.abort();mailSyncRequests.clear();
+  mailDrafts.forgetFiles();
   abortRequests();caseMailSync?.clear();clearDetail();replyState?.clearAuth();
   $('modal-content').replaceChildren();$('modal-title').textContent='';
   resetCaseFilters();updateFilters();renderList();render();
@@ -1170,12 +1177,13 @@ threadLink=createThreadLink({readOnly:passiveMail,read:api,open:openInfo,close:c
   }});
 // The regular authenticated reply API is the only write transport here.
 async function authenticatedMailRequest(input,isCurrent,{track=requests,timeout=25000,endpoint='/api/pa-gmail'}={}){
-  if(passiveMail)throw Error('mail_readonly');
+  const beforeDispatch=code=>Object.assign(Error(code),{beforeDispatch:true});
+  if(passiveMail)throw beforeDispatch('mail_readonly');
   const owner=session?.user?.id;
-  if(!owner||input.inquiry_id!==selected||!isCurrent())throw Error('login_required');
+  if(!owner||input.inquiry_id!==selected||!isCurrent())throw beforeDispatch('login_required');
   const epoch=authEpoch,fresh=await workspaceAuth.restore().catch(()=>null);
-  if(!acceptActiveSession(fresh,epoch))throw Error('login_required');
-  if(input.inquiry_id!==selected||!isCurrent())throw Error('case_changed');
+  if(!acceptActiveSession(fresh,epoch))throw beforeDispatch('login_required');
+  if(input.inquiry_id!==selected||!isCurrent())throw beforeDispatch('case_changed');
   const controller=new AbortController();track.add(controller);
   const timer=setTimeout(()=>controller.abort(),timeout);
   try{
@@ -1184,7 +1192,9 @@ async function authenticatedMailRequest(input,isCurrent,{track=requests,timeout=
     if(epoch===authEpoch&&session?.access_token===fresh.access_token&&requiresReauthentication(data.code,response.status))signOut(false);
     if(!response.ok||data.ok!==true&&!(endpoint==='/api/pa-mail'&&data.delivery)){
       const error=Error(data.code||'reply_request_failed');
-      error.beforeDispatch=input.action==='send_confirmed_reply'&&(data.delivery_attempt==='not_started'||data.code==='invalid_action');
+      error.beforeDispatch=response.status===401&&data.code==='not_authorized'
+        ||input.action==='send_confirmed_reply'&&(data.delivery_attempt==='not_started'||data.code==='invalid_action')
+        ||input.action==='send_content_hearing_confirmed'&&response.status===429&&data.code==='rate_limited';
       throw error;
     }
     return data;
@@ -1197,8 +1207,10 @@ async function replyRequest(input,isCurrent){
 }
 let attemptStorage;
 try{attemptStorage=sessionStorage;}catch{attemptStorage={getItem(){throw Error('send_lock_unavailable');},setItem(){throw Error('send_lock_unavailable');}};}
+const mailDrafts=createMailDraftStore(attemptStorage);
 const intakeAttempts=createAttemptStore(attemptStorage,'paui-intake-follow-up-attempts-v1');
 replyState=createReplyState({readOnly:passiveMail,request:replyRequest,attempts:createAttemptStore(attemptStorage),changed:renderMailSyncStatus,
+  draftFor:id=>session?.user?.id?mailDrafts.forCase(session.user.id,id,'reply'):null,
   readSent:async receipt=>{
     const id=receipt.caseId,epoch=authEpoch;if(!session?.user?.id)throw Error('login_required');
     if(caseLoad?.id===id)await caseLoad.promise;

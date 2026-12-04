@@ -1,3 +1,5 @@
+import { createMailDraftStore, remainingDraftAttachments } from './mail-drafts.mjs';
+
 const MAIL_ID=/^[A-Za-z0-9_-]{1,200}$/;
 const deliveryIdPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const validMailId=value=>typeof value==='string'&&MAIL_ID.test(value);
@@ -49,12 +51,20 @@ export function verifiedSentMail(receipt,value){
   return {...value,messages:[...unique.values()].sort((a,b)=>time(b)-time(a)||a.gmail_message_id.localeCompare(b.gmail_message_id))};
 }
 
-export function createReplyState({request,attempts,readSent=async()=>{throw Error('sent_readback_unavailable');},applySent=()=>{},changed=()=>{},now=Date.now,readOnly=false}){
-  const drafts=new Map(),sentJobs=new Map(),sendingCases=new Set();let generation=0,revision=0,authGeneration=0,listener=()=>{};
-  let state={caseId:null,open:false,phase:'idle',body:'',cc:'',attachments:[],context:null,source:null,preview:null,confirmed:false,error:null,history:null};
+export function createReplyState({request,attempts,draftFor,readSent=async()=>{throw Error('sent_readback_unavailable');},applySent=()=>{},changed=()=>{},now=Date.now,readOnly=false}){
+  const memoryDrafts=createMailDraftStore();
+  const caseDraft=draftFor||((id)=>memoryDrafts.forCase('local',id,'reply'));
+  const sentJobs=new Map(),sendingCases=new Set();
+  let generation=0,revision=0,authGeneration=0,listener=()=>{},activeDraft=null;
+  const editor=()=>({body:'',cc:'',attachments:[],missingAttachments:[],persisted:null});
+  let state={caseId:null,open:false,phase:'idle',...editor(),context:null,source:null,preview:null,confirmed:false,error:null,history:null};
   const notify=()=>{changed(state);listener(state);};
   function invalidate(){revision++;state.preview=null;state.confirmed=false;}
-  function stash(){if(state.caseId&&!sentJobs.has(state.caseId))drafts.set(state.caseId,{body:state.body,attachments:state.attachments});}
+  function stash(){
+    if(!activeDraft||sentJobs.has(state.caseId))return;
+    const {body,cc,attachments,missingAttachments}=state;
+    state.persisted=activeDraft.save({body,cc,attachments,missingAttachments});
+  }
   const valid=(g,r,c)=>generation===g&&revision===r&&state.caseId===c&&state.open;
   function sourcePayload(){return {inquiry_id:state.caseId,mode:'normal',reply_source_message_id:state.source.gmail_message_id,reply_source_thread_id:state.source.gmail_thread_id,...(state.deliveryId&&{reply_source_delivery_id:state.deliveryId})};}
   function content(){return {...sourcePayload(),body:state.body.trim(),cc_addresses:parseCc(state.cc),attachments:state.attachments.map(({filename,mime_type,data})=>({filename,mime_type,data}))};}
@@ -83,8 +93,8 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
         await applySent(caseId,value,job.receipt);
         if(auth!==authGeneration||sentJobs.get(caseId)!==job)return;
         attempts.finish(job.key,'sent',job.receipt);attempts.verify?.(job.key);
-        job.phase='sent';drafts.delete(caseId);
-        if(state.caseId===caseId){invalidate();state={...state,open:false,phase:'sent',body:'',cc:'',attachments:[],context:null,source:null,preview:null,confirmed:false,history:null,receipt:job.receipt,error:null};}
+        job.phase='sent';
+        if(state.caseId===caseId){invalidate();state={...state,open:false,phase:'sent',...editor(),context:null,source:null,preview:null,confirmed:false,history:null,receipt:job.receipt,error:null};}
       }catch{if(auth!==authGeneration||sentJobs.get(caseId)!==job)return;job.phase='sent-unverified';reflect(job);}
       finally{job.promise=null;if(auth===authGeneration)notify();}
     });notify();return job.promise;
@@ -93,26 +103,56 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
     get:()=>state,
     readOnly,
     subscribe(fn){listener=fn;notify();return()=>{listener=()=>{};};},
-    setCase(caseId){stash();generation++;invalidate();try{for(const receipt of attempts.receipts?.(caseId)||[])if(!sentJobs.has(caseId))sentJobs.set(caseId,{key:receipt.key,receipt,phase:'sent-unverified',promise:null});}catch{}const job=sentJobs.get(caseId),draft=job?{}:drafts.get(caseId)||{};state={caseId,open:false,phase:job?.phase||(sendingCases.has(caseId)?'sending':'idle'),body:draft.body||'',cc:'',attachments:draft.attachments||[],source:null,context:null,preview:null,confirmed:false,error:null,history:null,receipt:job?.receipt||null};notify();},
-    clearAuth(){generation++;revision++;authGeneration++;drafts.clear();sentJobs.clear();state={caseId:null,open:false,phase:'idle',body:'',cc:'',attachments:[],source:null,context:null,preview:null,confirmed:false,error:null,history:null,receipt:null};notify();},
+    setCase(caseId){
+      generation++;invalidate();activeDraft=caseId&&!readOnly?caseDraft(caseId):null;
+      try{for(const receipt of attempts.receipts?.(caseId)||[])if(!sentJobs.has(caseId)){
+        sentJobs.set(caseId,{key:receipt.key,receipt,phase:'sent-unverified',promise:null});
+        activeDraft?.clear();
+      }}catch{}
+      const job=sentJobs.get(caseId),draft=job?null:activeDraft?.read();
+      state={caseId,open:false,phase:job?.phase||(sendingCases.has(caseId)?'sending':'idle'),...editor(),...draft,
+        source:null,context:null,preview:null,confirmed:false,error:null,history:null,receipt:job?.receipt||null};
+      notify();
+    },
+    clearAuth(){generation++;revision++;authGeneration++;memoryDrafts.forgetFiles();activeDraft=null;sentJobs.clear();state={caseId:null,open:false,phase:'idle',...editor(),source:null,context:null,preview:null,confirmed:false,error:null,history:null,receipt:null};notify();},
     pending:id=>pending(id)||sendingCases.has(id),
     resumeSent(){return refreshSent(state.caseId);},
     retrySent(){return refreshSent(state.caseId);},
-    close(){if(state.phase==='sending'||state.phase==='sent-refreshing')return;generation++;invalidate();state.open=false;stash();notify();},
+    close(){if(state.phase==='sending'||state.phase==='sent-refreshing')return;generation++;invalidate();state.open=false;notify();},
     async open(row,{formRecipient,deliveryId}={}){
       if(this.pending(state.caseId))return;
       const outbound=deliveryId!==undefined;
       const allowed=outbound?row.direction==='outbound'&&formRecipient&&deliveryIdPattern.test(deliveryId):!readOnly&&row.direction==='inbound'&&row.index_state!=='not_indexed';
       if(!state.caseId||row.inquiry_id!==state.caseId||!allowed||!validMailId(row.gmail_message_id)||!validMailId(row.gmail_thread_id))throw Error('invalid_reply_source');
       generation++;invalidate();sentJobs.delete(state.caseId);state.receipt=null;state.open=true;state.source={...row};state.formRecipient=formRecipient;state.deliveryId=deliveryId;state.sampleHtml=null;
-      if(formRecipient){state.body='';state.attachments=[];}state.context=null;state.cc='';state.error=null;state.phase='context-loading';state.history=null;
+      state.context=null;state.error=null;state.phase='context-loading';state.history=null;
       const g=generation,c=state.caseId,isCurrent=()=>generation===g&&state.caseId===c&&state.open;notify();
       try{const data=await request({action:'reply_context',...sourcePayload()},isCurrent);if(!isCurrent())return;
-        if(!boundContext(data.context)||readOnly&&(data.read_only!==true||!data.sample_html))throw Error('invalid_reply_binding');state.context=data.context;state.sampleHtml=readOnly?data.sample_html:null;state.cc=(data.context.cc_addresses||[]).join(', ');state.phase='editing';
+        if(!boundContext(data.context)||readOnly&&(data.read_only!==true||!data.sample_html))throw Error('invalid_reply_binding');
+        state.context=data.context;state.sampleHtml=readOnly?data.sample_html:null;
+        if(state.persisted===null)state.cc=(data.context.cc_addresses||[]).join(', ');
+        state.phase='editing';
       }catch(e){if(!isCurrent())return;state.phase='error';state.error=e.message||'context_unavailable';}
       notify();
     },
-    edit(field,value){if(readOnly||this.pending(state.caseId)||!['body','cc','attachments'].includes(field))return;invalidate();state[field]=value;state.error=null;if(state.phase!=='context-loading')state.phase=state.context?'editing':'error';stash();notify();},
+    edit(field,value){
+      if(readOnly||this.pending(state.caseId)||!['body','cc','attachments','missingAttachments'].includes(field))return;
+      invalidate();
+      if(field==='attachments'){
+        const added=value.filter(item=>!state.attachments.includes(item));
+        state.missingAttachments=remainingDraftAttachments(state.missingAttachments,added);
+      }
+      state[field]=value;
+      state.error=null;if(state.phase!=='context-loading')state.phase=state.context?'editing':'error';stash();notify();
+    },
+    returnToEdit(){if(this.pending(state.caseId)||!state.open||!['preview-loading','ready'].includes(state.phase))return;invalidate();state.phase='editing';notify();},
+    discardDraft(){
+      if(readOnly||this.pending(state.caseId))return;
+      invalidate();activeDraft?.clear();Object.assign(state,editor());
+      state.cc=(state.context?.cc_addresses||[]).join(', ');
+      state.error=null;if(state.phase!=='context-loading')state.phase=state.context?'editing':'error';
+      notify();
+    },
     attachmentError(){invalidate();state.error='attachment_limit';notify();},
     confirm(value){state.confirmed=!readOnly&&Boolean(value)&&state.phase==='ready';notify();},
     canSend(){return !readOnly&&state.phase==='ready'&&state.confirmed&&state.preview&&Date.parse(state.preview.expires_at)>now()&&!blocked();},
@@ -128,7 +168,7 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
         }
         return;
       }
-      if(!state.context||blocked()||this.pending(state.caseId)||state.phase==='preview-loading')return;
+      if(!state.context||state.missingAttachments.length||blocked()||this.pending(state.caseId)||state.phase==='preview-loading')return;
       invalidate();state.phase='preview-loading';state.error=null;const g=generation,r=revision,c=state.caseId,payload=content(),context=state.context;notify();
       if(!payload.body||payload.body.length>20000){state.phase='editing';state.error='body_required';notify();return;}
       try{const data=await request({action:'reply_preview',operation_protocol:1,...payload},()=>valid(g,r,c));if(!valid(g,r,c))return;const p=data.preview;
@@ -140,7 +180,7 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
     },
     async send(){
       if(!this.canSend())return;
-      const p=state.preview,g=generation,r=revision,c=state.caseId,auth=authGeneration;
+      const p=state.preview,g=generation,r=revision,c=state.caseId,auth=authGeneration,draft=activeDraft;
       if(attempts.has(p.key)){state.error='send_already_attempted';state.confirmed=false;notify();return;}
       // Lock synchronously before awaiting authentication or starting a POST.
       try{attempts.begin(p.key,c);}catch{state.error='send_lock_unavailable';state.confirmed=false;notify();return;}
@@ -149,8 +189,9 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
         if(!validMailId(data.result?.gmail_message_id)||!validMailId(data.result?.gmail_thread_id)||data.result.gmail_thread_id!==p.gmail_thread_id)throw Error('send_outcome_unknown');
         const receipt={caseId:c,messageId:data.result.gmail_message_id,threadId:data.result.gmail_thread_id,repairPending:data.result.readback_pending===true};
         try{attempts.finish(p.key,'sent',receipt);}catch{}
+        draft?.clear();
         if(authGeneration!==auth)return;
-        const job={key:p.key,receipt,phase:'sent-refreshing',promise:null};sentJobs.set(c,job);drafts.delete(c);reflect(job);notify();await refreshSent(c);
+        const job={key:p.key,receipt,phase:'sent-refreshing',promise:null};sentJobs.set(c,job);reflect(job);notify();await refreshSent(c);
       }catch(error){
         let beforeDispatch=error.beforeDispatch===true;
         try{if(beforeDispatch)attempts.release(p.key);else attempts.finish(p.key,'unknown');}catch{beforeDispatch=false;}
@@ -175,6 +216,7 @@ export function createReplyState({request,attempts,readSent=async()=>{throw Erro
             if(result?.state==='sent'&&validMailId(result.gmail_message_id)&&validMailId(result.gmail_thread_id)){
               const receipt={caseId:c,messageId:result.gmail_message_id,threadId:result.gmail_thread_id,repairPending:result.readback_pending===true};
               attempts.finish(lookupKey,'sent',receipt);
+              activeDraft?.clear();
               sentJobs.set(c,{key:lookupKey,receipt,phase:'sent-unverified',promise:null});
               state.history=null;
               await refreshSent(c);

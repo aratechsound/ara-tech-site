@@ -26,6 +26,7 @@ const email = 'public-customer@example.invalid';
 const intakeReplyWidth = Number(process.argv.find(arg=>arg.startsWith('--paui098='))?.split('=')[1]||0);
 const intakeHistoryWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114='))?.split('=')[1]||0);
 const intakeFormWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-form='))?.split('=')[1]||0);
+const intakeDraftWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-draft='))?.split('=')[1]||0);
 const readonlyToken = 'fixture-admin-workspace-proof';
 const eventName = 'ブラウザ総合検証の合成イベント';
 const replyBody = 'お問い合わせありがとうございます。会場について確認します。';
@@ -354,7 +355,7 @@ async function main() {
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
-    const context = await browser.newContext({ viewport: { width: intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: intakeDraftWidth || intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440, height: 900 } });
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({
@@ -436,6 +437,59 @@ async function main() {
     await formCard.getByRole('button', { name: 'お客様に返信' }).click();
     assert.equal(await formCard.locator('textarea[name=body]').inputValue(),'');
     const composer = page.locator('#intake-composer-host form');
+    if(intakeDraftWidth){
+      const draftSubject='案件の下書き件名';
+      const draftBody='初回返信の長文下書き。\n\n'+('一続きのプレビューを確認します。\n'.repeat(49))+'初回返信の文末です。';
+      const testFile={name:'保持確認.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF- fixture')};
+      const openIntake=()=>page.locator('[data-intake-reply]').click();
+      const preview=()=>composer.getByRole('button',{name:'プレビュー',exact:true}).click();
+      const verifyDraft=async()=>{
+        assert.equal(await composer.getByLabel('件名',{exact:true}).inputValue(),draftSubject);
+        assert.equal(await composer.getByLabel('本文',{exact:true}).inputValue(),draftBody);
+        assert.equal(await composer.locator('[data-intake-review]').isHidden(),true);
+      };
+      await composer.getByLabel('件名',{exact:true}).fill(draftSubject);
+      await composer.getByLabel('本文',{exact:true}).fill(draftBody);
+      await composer.locator('input[type=file]').setInputFiles(testFile);
+      await preview();
+      await composer.frameLocator('iframe').getByText('初回返信の文末です。',{exact:false}).waitFor();
+      await composer.getByRole('checkbox').check();
+      await page.waitForFunction(()=>{
+        const frame=document.querySelector('[data-intake-review] iframe');
+        return frame.clientHeight>600&&frame.contentDocument?.scrollingElement.scrollHeight<=frame.clientHeight+1;
+      }).catch(async error=>{
+        console.error('Intake preview geometry',await composer.locator('iframe').evaluate(frame=>({
+          outer:frame.clientHeight,style:frame.style.height,root:frame.contentDocument.scrollingElement.scrollHeight,
+          body:frame.contentDocument.body.getBoundingClientRect().height,overflow:getComputedStyle(frame.contentDocument.body).overflow,
+          frameStyle:getComputedStyle(frame).height
+        })));
+        throw error;
+      });
+      await composer.getByRole('button',{name:'編集に戻る'}).click();
+      await verifyDraft();
+      await composer.getByRole('button',{name:'閉じる（下書きは保持）'}).click();
+      await openIntake();
+      await verifyDraft();
+      await composer.getByText(testFile.name,{exact:false}).waitFor();
+      await page.reload();
+      await openIntake();
+      await verifyDraft();
+      await composer.getByText('再選択が必要',{exact:false}).waitFor();
+      assert.equal(await composer.getByRole('button',{name:'プレビュー',exact:true}).isDisabled(),true);
+      await composer.locator('input[type=file]').setInputFiles(testFile);
+      await preview();
+      assert.equal(await composer.getByRole('checkbox').isChecked(),false);
+      await page.locator('[data-tab=overview]').click();
+      await page.locator('[data-tab=conversation]').click();
+      await verifyDraft();
+      await composer.getByText(testFile.name,{exact:false}).waitFor();
+      assert.equal(transport.sent.length,2);
+      assert.deepEqual(pageErrors,[]);
+      assert.deepEqual(serverErrors,[]);
+      console.log(JSON.stringify({scope:'PAUI114_ISOLATED_INTAKE_DRAFT',width:intakeDraftWidth,
+        reviewUsesOuterScroll:true,attachmentsRequireReselection:true,switchAndReload:true,realSends:0}));
+      return;
+    }
     await composer.getByLabel('本文', { exact: true }).fill(replyBody);
     const pdf = await PDFDocument.create();
     pdf.addPage();
@@ -457,14 +511,16 @@ async function main() {
     await composer.frameLocator('iframe').getByText(replyBody, { exact: true }).waitFor();
     await composer.locator('[data-intake-preview-files]').getByText(pdfName, { exact: false }).waitFor();
     assert.equal(await composer.locator('[data-intake-preview-files] li').count(), 2);
-    assert.equal(await composer.locator('iframe').getAttribute('sandbox'), '');
+    assert.equal(await composer.locator('iframe').getAttribute('sandbox'), 'allow-same-origin');
     assert.equal(transport.sent.length, 2);
     await composer.getByRole('checkbox').check();
+    await composer.getByRole('button', { name: '編集に戻る' }).click();
     await composer.getByLabel('本文', { exact: true }).fill(replyBody + '（編集）');
     assert.equal(await composer.locator('[data-intake-review]').isVisible(), false);
     await composer.getByLabel('本文', { exact: true }).fill(replyBody);
     await composer.getByRole('button', { name: 'プレビュー' }).click();
     await composer.getByRole('checkbox').check();
+    await composer.getByRole('button', { name: '編集に戻る' }).click();
     await composer.getByRole('button', { name: '補足.txt を外す' }).click();
     assert.equal(await composer.locator('[data-intake-review]').isVisible(), false);
     await fileInput.setInputFiles({ name: '補足.txt', mimeType: 'text/plain', buffer: secondBytes });

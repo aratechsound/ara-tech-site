@@ -207,8 +207,9 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await form.getByLabel('本文',{exact:true}).fill('Fixture follow-up body');
    await form.getByRole('button',{name:'プレビュー'}).click();
    await form.frameLocator('iframe').getByText('Fixture follow-up body',{exact:true}).waitFor();
-   assert.equal(await form.locator('iframe').getAttribute('sandbox'),'');
+   assert.equal(await form.locator('iframe').getAttribute('sandbox'),'allow-same-origin');
    assert.equal(await form.getByRole('button',{name:'確認した内容で送信する'}).isDisabled(),true);
+   await form.getByRole('button',{name:'編集に戻る'}).click();
    await form.getByLabel('本文',{exact:true}).fill('Edited fixture follow-up');
    assert.equal(await form.getByRole('heading',{name:'送信前プレビュー'}).isHidden(),true);
    assert.equal(page.url(),beforeOpen);
