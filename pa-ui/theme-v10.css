@@ -54,12 +54,12 @@ body { font-family: Inter, "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; 
 .countline, .month { font-size: 12px; }
 .material-thumb, .preview-content, .mail-attachments, .action,
 .pa-material-preview-dialog button, .carousel-arrow { background: var(--pane2); border-color: var(--border); color: var(--fg); }
-#material-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
-#material-grid .material-card { display: flex; flex-direction: row; align-items: flex-start; gap: 12px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
-#material-grid .material-thumb { flex: 0 0 110px; width: 110px; height: 65px; border: 1px solid var(--border); }
-#material-grid .material-meta { padding: 0; min-width: 0; }
-#material-grid .material-name { min-height: 0; font-size: 13px; }
-#material-grid .material-info { font-size: 11px; }
+:is(#material-grid, #estimate-original-grid, #sent-estimate-grid, #commercial-original-grid) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+:is(#material-grid, #estimate-original-grid, #sent-estimate-grid, #commercial-original-grid) .material-card { display: flex; flex-direction: row; align-items: flex-start; gap: 12px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
+:is(#material-grid, #estimate-original-grid, #sent-estimate-grid, #commercial-original-grid) .material-thumb { flex: 0 0 110px; width: 110px; height: 65px; border: 1px solid var(--border); }
+:is(#material-grid, #estimate-original-grid, #sent-estimate-grid, #commercial-original-grid) .material-meta { padding: 0; min-width: 0; }
+:is(#material-grid, #estimate-original-grid, #sent-estimate-grid, #commercial-original-grid) .material-name { min-height: 0; font-size: 13px; }
+:is(#material-grid, #estimate-original-grid, #sent-estimate-grid, #commercial-original-grid) .material-info { font-size: 11px; }
 .top .brand .minititle, .globalnav button, .globalnav button.active,
 .top .subtle, .top .lightbtn, .topcmd, .topinfo { color: var(--fg); }
 .topcmd, .topinfo { border-color: var(--border); }
@@ -115,6 +115,7 @@ html[data-theme="light"] .timeline-attempts { color: var(--muted); }
   .globalnav button { padding-block: 6px; }
 }
 @media (max-width: 760px) {
+  #estimate-commercial .table td { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
   .app { display: block; }
   .shell { display: block; }
   .top { min-height: 53px; padding: 6px 15px; flex-wrap: wrap; row-gap: 4px; }

@@ -245,7 +245,7 @@ async function main() {
         const beforeReadOnly = apiActions.length;
         await page.goto(`${base}/pa-admin.html?case=${fixture.inquiryId}&mail-view=readonly`);
         await page.getByRole('button', { name: '見積', exact: true }).click();
-        await page.getByRole('heading', { name: '見積・正式受注', exact: true }).waitFor();
+        await page.getByRole('heading', { name: '見積', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: '正式受注の操作', exact: true }).count(), 0);
         assert.equal(apiActions.length, beforeReadOnly);
 
