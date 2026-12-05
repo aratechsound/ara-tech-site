@@ -164,6 +164,8 @@ function renderHeader(){
   if(c&&!passiveMail){portal.href='/pa/cases/'+encodeURIComponent(c.id)+'/portal';portal.removeAttribute('aria-disabled');portal.title='既存の案件別管理者ポータルを新しいタブで開く';}
   else{portal.removeAttribute('href');portal.setAttribute('aria-disabled','true');}
   document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.disabled=!c;b.setAttribute('aria-selected',String(b.dataset.tab===tab));});
+  const activeTab=document.querySelector('[data-tab].active'),tabRail=activeTab?.parentElement;
+  if(activeTab&&tabRail){const item=activeTab.getBoundingClientRect(),rail=tabRail.getBoundingClientRect();if(item.left<rail.left)tabRail.scrollLeft+=item.left-rail.left;else if(item.right>rail.right)tabRail.scrollLeft+=item.right-rail.right;}
   const activeGroup=c&&tab==='conversation'?'inbox':c&&tab==='documents'?'files':'cases';
   document.querySelectorAll('[data-top]').forEach(b=>b.classList.toggle('active',b.dataset.top===activeGroup));
   renderCounts();
