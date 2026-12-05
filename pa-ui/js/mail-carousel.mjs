@@ -1,5 +1,5 @@
 import {createGallery} from './gallery.mjs';
-import {carouselPosition,carouselMove,visibleAttachments} from './carousel-model.mjs';
+import {carouselPosition,carouselMove} from './carousel-model.mjs';
 
 // One gallery receives the original mail attachment array directly. No category
 // lookup, sorting, deduplication, grouping or alternate original retrieval occurs.
@@ -15,7 +15,7 @@ export function createMailAttachmentCarousel({isCurrent,requestBlob}){
     if(left)left.onclick=()=>move('left');if(right)right.onclick=()=>move('right');
     const key=e=>{
       if(e.target!==track)return;
-      const step=(track.clientWidth+7)/Math.max(1,visibleAttachments(items.length));
+      const step=173; // Approved card width and gap.
       if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();track.scrollLeft=carouselMove(dimensions(),e.key==='ArrowLeft'?'left':'right',step);}
       else if(e.key==='Home'){e.preventDefault();track.scrollLeft=0;}
       else if(e.key==='End'){e.preventDefault();track.scrollLeft=-carouselPosition(dimensions()).maximum;}

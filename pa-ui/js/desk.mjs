@@ -108,7 +108,7 @@ const caseCalendar=createCaseCalendar({displayText:privateText,onSelect:async id
 const caseNames=createCaseNameView();
 let mailGalleries=[];
 function disposePreviews(){replyComposer?.detach();bodyView.detach();gallery?.dispose();gallery=null;estimateOriginalGallery?.dispose();estimateOriginalGallery=null;for(const g of mailGalleries)g.dispose();mailGalleries=[];}
-function clearDetail(){bodyView.clear();detail.commercialPanel?.controller.abort();detail.scheduleMailController?.abort();detail.intakeComposer?.disposePreview();replyState?.setCase(null);htmlView.close();caseBasicsEditor.close();scheduleLinkEditor.close();caseCalendar.close();closeInfo();disposePreviews();detail={};central.replaceChildren();$('inspector').replaceChildren();}
+function clearDetail(){bodyView.clear();detail.commercialPanel?.controller.abort();detail.scheduleMailController?.abort();detail.intakeComposer?.disposePreview();replyState?.setCase(null);htmlView.close();caseBasicsEditor.close();scheduleLinkEditor.close();closeInfo();disposePreviews();detail={};central.replaceChildren();$('inspector').replaceChildren();}
 function renderCounts(){
   const counts=reviewCounts(cases);
   $('global-unread').textContent=cases.length&&cases.some(c=>c.attentionLoaded)?String(counts.needsReview):'—';
@@ -129,6 +129,8 @@ function updateFilters(){
 }
 function visibleCases(){return sortCases(filterCases(cases,{term:$('search').value,review:$('filter').value,type:$('type-filter').value,status:$('status-filter').value,year:$('year-filter').value,step:$('step-filter').value}),$('order').value);}
 function renderList(){
+  if(session&&!listError)caseCalendar.open(cases);
+  else caseCalendar.close();
   $('new-case').disabled=passiveMail||!session;
   renderCounts();updateFilterSummary();if(listError){$('case-list').innerHTML=errorBlock(listError,'案件一覧');return;}
   const list=visibleCases();let month='',html='';
@@ -724,7 +726,7 @@ function renderTimelineMail(entry, isNew) {
     cc:r.cc_addresses?.length?addresses(r.cc_addresses):'',subject:r.subject||'件名未提供',
     attachments:evidence?.count||(Array.isArray(r.attachment_metadata)?atts.length+'件':'未取得'),
     body:escape(savedExcerpt({body_text:followUpBody(entry)})||savedExcerpt(r)),controls:(dir==='sent'?historyHtmlButton:'')+reply+(evidence?.content||'')});
-  return `<article class="mail-row ${dir} ${atts.length?'has-attachments':'no-attachments'}" data-timeline-key="${escape(entry.key)}" data-message="${escape(r.gmail_message_id)}" style="--attachment-slots:${Math.min(atts.length,4)}"><div class="mail-layout"><div class="mail-text">${content}</div>${atts.length?'<aside class="mail-attachments" aria-label="このメールの添付資料"><div class="mail-attachments-title"><strong>添付 '+atts.length+'件</strong>'+(atts.length>4?'<span class="carousel-arrows"><button type="button" class="carousel-arrow" data-carousel-left aria-label="添付を左へ" title="続きの添付を表示">‹</button><button type="button" class="carousel-arrow" data-carousel-right aria-label="添付を右へ" title="先頭の添付へ戻る">›</button></span>':'')+'</div><div class="attachment-strip" data-attachments="'+escape(r.gmail_message_id)+'"></div></aside>':''}</div>${deliveryAttempts(entry.deliveries)}</article>`;
+  return `<article class="mail-row ${dir} ${atts.length?'has-attachments':'no-attachments'}" data-timeline-key="${escape(entry.key)}" data-message="${escape(r.gmail_message_id)}" style="--attachment-slots:${Math.min(atts.length,4)}"><div class="mail-layout"><div class="mail-text">${content}</div>${atts.length?'<aside class="mail-attachments" aria-label="このメールの添付資料"><div class="mail-attachments-title"><strong>添付 '+atts.length+'件</strong>'+(atts.length>1?'<span class="carousel-arrows"><button type="button" class="carousel-arrow" data-carousel-left aria-label="添付を左へ" title="続きの添付を表示">‹</button><button type="button" class="carousel-arrow" data-carousel-right aria-label="添付を右へ" title="先頭の添付へ戻る">›</button></span>':'')+'</div><div class="attachment-strip" data-attachments="'+escape(r.gmail_message_id)+'"></div></aside>':''}</div>${deliveryAttempts(entry.deliveries)}</article>`;
 }
 function commercialControls(c,label,{allowPaidCase=false}={}){
   const paidCase=allowPaidCase&&c?.status==='closed'&&c.progress?.close_reason==='payment_received';
@@ -1474,7 +1476,6 @@ document.addEventListener('click',e=>{
 });
 for(const id of ['search','order','filter','type-filter','status-filter','year-filter','step-filter'])$(id).addEventListener(id==='search'?'input':'change',()=>{resetPrivacy();renderList();});
 $('refresh-cases').onclick=refresh;$('sign-out').onclick=signOut;$('open-schedule').onclick=()=>setTab('schedule');$('open-portal').onclick=()=>resetPrivacy();
-$('open-case-calendar').onclick=()=>{if(session&&!listError)caseCalendar.open(cases,eventDate(current()||{}));};
 $('new-case').onclick=()=>{
   const ownerId=session?.user?.id;
   if(passiveMail||!ownerId)return;

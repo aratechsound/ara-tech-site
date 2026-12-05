@@ -47,22 +47,20 @@ export function caseCalendar(cases,month){
 }
 
 export function createCaseCalendar({displayText,onSelect}){
-  let dialog;
+  let dialog, lastCases=[], selectedDay=jstDate(), month=selectedDay.slice(0,7), expanded=true, showPicked=false;
   function close(){
     if(!dialog)return;
-    const target=dialog;dialog=null;target.close();target.remove();
+    const target=dialog;dialog=null;target.remove();
   }
-  function open(cases,initialDate){
+  function open(cases){
+    lastCases=cases;
     close();
     const today=jstDate();
-    let selectedDay=parseDate(initialDate)?initialDate:today;
-    let month=selectedDay.slice(0,7);
-    const target=document.createElement('dialog');
+    const target=document.createElement('section');
     dialog=target;
-    dialog.className='case-calendar-dialog';
+    dialog.className='case-calendar-inline';
     dialog.dataset.externalMoneyGuard='';
     dialog.setAttribute('aria-label','案件カレンダー');
-    dialog.addEventListener('close',()=>{if(dialog===target)close();});
     const make=(tag,text,root)=>{
       const node=document.createElement(tag);
       if(text)node.textContent=text;
@@ -72,8 +70,12 @@ export function createCaseCalendar({displayText,onSelect}){
       const node=make('button',text,root);node.type='button';node.className='lightbtn';
       node.addEventListener('click',click);return node;
     };
-    make('h3','案件カレンダー',target);
-    make('p','保存済みの開催希望日と確保日',target);
+    const heading=make('div','',target);heading.className='calendar-heading';
+    make('strong','案件カレンダー',heading);
+    const toggle=button('',heading,()=>{expanded=!expanded;open(lastCases);dialog.querySelector('.calendar-heading button')?.focus();});
+    toggle.textContent=expanded?'▲':'▼';toggle.setAttribute('aria-expanded',String(expanded));
+    toggle.setAttribute('aria-label',expanded?'案件カレンダーを折りたたむ':'案件カレンダーを展開する');
+    if(!expanded){document.getElementById('case-calendar-host').append(target);return;}
     const controls=make('div','',target);controls.className='calendar-controls';
     const shift=offset=>{
       const work=parseDate(month+'-01');
@@ -85,7 +87,6 @@ export function createCaseCalendar({displayText,onSelect}){
     const currentMonth=make('strong','',controls);
     button('翌月',controls,()=>shift(1));
     button('今月',controls,()=>{month=today.slice(0,7);selectedDay=today;render();});
-    button('閉じる',controls,close);
     const grid=make('div','',target);grid.className='calendar-month';
     const picked=make('h4','',target);picked.setAttribute('aria-live','polite');
     const list=make('div','',target);list.className='calendar-cases';
@@ -98,26 +99,28 @@ export function createCaseCalendar({displayText,onSelect}){
       for(const entry of view.days){
         if(!entry.inMonth){make('span','',grid);continue;}
         const count=view.entries.get(entry.date)?.length||0;
-        const day=button(String(entry.day),grid,()=>{selectedDay=entry.date;render();grid.querySelector('[aria-pressed="true"]')?.focus();});
+        const day=button(String(entry.day),grid,()=>{selectedDay=entry.date;showPicked=true;render();grid.querySelector('[aria-pressed="true"]')?.focus();});
         day.setAttribute('aria-label',entry.date+' '+count+'件');
         day.setAttribute('aria-pressed',String(entry.date===selectedDay));
         if(entry.date===today)day.setAttribute('aria-current','date');
         if(count)make('small',count+'件',day);
       }
       picked.textContent=selectedDay;
+      picked.hidden=!showPicked;
       list.replaceChildren();
+      list.hidden=!showPicked;
       const rows=view.entries.get(selectedDay)||[];
       for(const {item,label} of rows){
-        const action=button('',list,()=>{close();onSelect(item.id);});
+        const action=button('',list,()=>{onSelect(item.id);});
         make('strong',displayText(item.event_name||item.inquiry_number||'イベント名未設定'),action);
         make('small',label+' / '+statusText(item),action);
       }
       if(!rows.length)make('p','この日の保存済み案件はありません。',list);
       undated.textContent=view.undated?'開催日未定 '+view.undated+'件（案件一覧で確認できます）':'';
-      undated.hidden=!view.undated;
+      undated.hidden=!showPicked||!view.undated;
     };
     render();
-    document.body.append(target);target.showModal();
+    document.getElementById('case-calendar-host').append(target);
   }
   return {open,close};
 }

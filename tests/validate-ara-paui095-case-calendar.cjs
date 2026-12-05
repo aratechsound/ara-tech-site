@@ -69,9 +69,9 @@ async function main(){
     await page.goto(origin+'/pa-admin.html?case='+first+'&mail-view=readonly');
     await page.getByRole('heading',{name:'開催希望の架空案件',exact:true}).waitFor();
     await page.locator('#mobile-case-list').click();
-    await page.getByRole('button',{name:'案件カレンダー',exact:true}).click();
-    const dialog=page.getByRole('dialog',{name:'案件カレンダー',exact:true});
+    const dialog=page.locator('#case-calendar-host');
     await dialog.getByText('2026年 12月',{exact:true}).waitFor();
+    await dialog.getByRole('button',{name:'2026-12-02 1件',exact:true}).click();
     assert.equal(await dialog.getByText('開催希望日 / 新規問い合わせ',{exact:true}).count(),1);
     assert.equal(await dialog.getByText(/開催日未定 1件/).count(),1);
     assert(await dialog.evaluate(node=>node.getBoundingClientRect().width<=innerWidth&&!([...node.querySelectorAll('button')].some(x=>x.getBoundingClientRect().x<0))));
@@ -85,6 +85,12 @@ async function main(){
     await dialog.getByRole('button',{name:/確保済みの架空案件/}).click();
     await page.getByRole('heading',{name:'日程案内・確定通知',exact:true}).waitFor();
     assert.equal(new URL(page.url()).searchParams.get('case'),second);
+    await dialog.getByRole('button',{name:'案件カレンダーを折りたたむ'}).click();
+    assert.equal(await dialog.locator('.calendar-month').count(),0);
+    await page.locator('.case').first().click();
+    assert.equal(await dialog.locator('.calendar-month').count(),0);
+    await dialog.getByRole('button',{name:'案件カレンダーを展開する'}).click();
+    assert.equal(await dialog.locator('.calendar-month').count(),1);
     assert.equal(new URL(page.url()).searchParams.get('mail-view'),'readonly');
     assert.equal(context.pages().length,1);
     assert.deepEqual(errors,[]);
