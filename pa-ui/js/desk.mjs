@@ -1028,7 +1028,7 @@ function materialIndexStatus(){
 }
 function documents(c){
   const management=passiveMail?'':`<a class="action quiet" href="/pa/cases/${encodeURIComponent(c.id)}/portal" target="_blank" rel="noopener noreferrer">資料の登録・版と共有を管理 ↗</a>`;
-  return `<h2 class="sectiontitle">資料</h2><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="pdf">PDF</option><option value="image">画像</option><option value="other">その他</option></select><span class="file-count" id="file-count"></span>${management}</div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
+  return `<h2 class="sectiontitle">資料</h2><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="commercial">取引書類</option><option value="other">その他の資料</option><option value="unknown">分類未確認</option></select><span class="file-count" id="file-count"></span>${management}</div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
 }
 function renderMailPreviews(){
   const id=selected,epoch=selectionEpoch;
@@ -1073,8 +1073,7 @@ function renderGallery(){
   const items=materialItems(),q=($('material-search')?.value||'').toLocaleLowerCase('ja');
   const type=$('material-type')?.value||'all';
   const filtered=items.filter(d=>{
-    const mime=String(d.mime_type||'').toLowerCase();
-    const kind=mime==='application/pdf'?'pdf':mime.startsWith('image/')?'image':'other';
+    const kind=d.source==='commercial'?'commercial':(['timetable','script','layout','performer','photo'].includes(d.category)||d.asset_kind==='photo')?'other':'unknown';
     return (d.title+' '+d.filename).toLocaleLowerCase('ja').includes(q)&&(type==='all'||type===kind);
   });
   $('file-count').textContent='取得済み '+filtered.length+'資料'+(detail.materials?.state==='error'||detail.commercial?.state==='error'?' / 一部未取得':'');
