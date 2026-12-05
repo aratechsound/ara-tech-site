@@ -1,4 +1,5 @@
 import {statusText} from './model.mjs';
+import {isJapanHoliday} from './japan-holidays.mjs';
 
 const weekdays=['日','月','火','水','木','金','土'];
 const cancelled=new Set(['cancelled','declined','schedule_unavailable']);
@@ -100,6 +101,9 @@ export function createCaseCalendar({displayText,onSelect}){
         if(!entry.inMonth){make('span','',grid);continue;}
         const count=view.entries.get(entry.date)?.length||0;
         const day=button(String(entry.day),grid,()=>{selectedDay=entry.date;showPicked=true;render();grid.querySelector('[aria-pressed="true"]')?.focus();});
+        day.dataset.weekday=String(parseDate(entry.date).getUTCDay());
+        if(isJapanHoliday(entry.date))day.dataset.holiday='true';
+        if(count)day.dataset.hasCases='true';
         day.setAttribute('aria-label',entry.date+' '+count+'件');
         day.setAttribute('aria-pressed',String(entry.date===selectedDay));
         if(entry.date===today)day.setAttribute('aria-current','date');

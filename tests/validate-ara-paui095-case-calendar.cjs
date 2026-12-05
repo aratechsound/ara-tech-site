@@ -18,6 +18,9 @@ const progress=[{inquiry_id:second,confirmed_event_date:'2026-12-04'}];
 
 async function main(){
   const {caseCalendar,jstDate}=await import('../pa-ui/js/case-calendar.mjs');
+  const {isJapanHoliday}=await import('../pa-ui/js/japan-holidays.mjs');
+  for(const day of ['2026-05-06','2026-09-22','2027-03-22','2028-05-05'])assert(isJapanHoliday(day),day);
+  assert(!isJapanHoliday('2026-09-24'));
   assert.equal(jstDate(new Date('2026-12-31T15:01:00Z')),'2027-01-01');
   const cancelled={status:'cancelled',event_date:'2028-02-29',progress:{confirmed_event_date:'2028-02-28'}};
   const closed={status:'closed',event_date:'2028-02-01',progress:{confirmed_event_date:'2028-02-29'}};
@@ -83,6 +86,17 @@ async function main(){
     await dialog.getByText('確保日 / 日程確保完了',{exact:true}).waitFor();
     assert.equal(await dialog.getByRole('button',{name:'2026-12-02 1件',exact:true}).count(),1);
     await page.setViewportSize({width:1366,height:900});
+    for(const theme of ['dark','light']){
+      await page.locator(`[data-theme-choice="${theme}"]`).click();
+      const styles=await dialog.evaluate(root=>{
+        const style=date=>{const n=root.querySelector(`[aria-label^="${date} "]`),s=getComputedStyle(n);return {color:s.color,background:s.backgroundColor};};
+        return {event:style('2026-12-02'),sunday:style('2026-12-06'),saturday:style('2026-12-05')};
+      });
+      assert.equal(styles.event.background,'rgb(0, 123, 255)');
+      assert.equal(styles.event.color,'rgb(255, 255, 255)');
+      assert.equal(styles.sunday.color,'rgb(229, 57, 53)');
+      assert.equal(styles.saturday.color,'rgb(22, 114, 212)');
+    }
     const positions=()=>page.evaluate(()=>{
       const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left};};
       const list=document.querySelector('#case-list');
