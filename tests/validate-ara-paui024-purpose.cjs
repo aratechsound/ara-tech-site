@@ -6,6 +6,8 @@ const assert=require('node:assert/strict');
   ['Japanese greeting, self introduction, thanks','お世話になっております。\nARA-TECHの荒殿です。\nご連絡ありがとうございます。\n今回は11万円のご予算に合わせ、\n音響のみの構成をご提案しました。','今回は11万円のご予算に合わせ、\n音響のみの構成をご提案しました。'],
   ['No greeting and exact conditions','11万円、11月1日、2台でお願いします。\n雨天の場合は中止です。','11万円、11月1日、2台でお願いします。\n雨天の場合は中止です。'],
   ['Two-line introduction','いつもお世話になっております。\n株式会社テスト\n田中です。\n会場を変更してください。','会場を変更してください。'],
+  ['Recipient with department','テスト株式会社\n営業部\n担当者 様\nお世話になっております。\n会場は18時に開場します。','会場は18時に開場します。'],
+  ['Ambiguous company and department preserved','テスト株式会社\n営業部\n会場は18時に開場します。','テスト株式会社\n営業部\n会場は18時に開場します。'],
   ['Thanks then purpose','ご返信いただきありがとうございます。\n予算は110,000円（税込）です。','予算は110,000円（税込）です。'],
   ['Purpose at first line never skipped','今回は11万円です。\nお世話になっております。\n条件は添付の通りです。','今回は11万円です。\nお世話になっております。\n条件は添付の通りです。'],
   ['Quote and signature','本文です。\n2台です。\n--\n担当\n> 旧本文','本文です。\n2台です。'],

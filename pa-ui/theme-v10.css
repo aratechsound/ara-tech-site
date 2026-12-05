@@ -165,3 +165,23 @@ html[data-theme="light"] .timeline-attempts { color: var(--muted); }
   .aside.mobile-open .case-list { flex: 1; max-height: none; }
   .aside.mobile-open .mobile-case-close { display: inline-block; }
 }
+
+/* V4: the case rail spans the full height; only its case list scrolls. */
+@media (min-width: 761px) {
+  .app { display: block; height: 100dvh; }
+  .shell { height: 100%; }
+  .main { min-width: 0; min-height: 0; grid-template-rows: auto auto 40px minmax(0, 1fr); }
+  .top { flex: none; }
+  .aside { overflow: hidden; }
+  .aside .case-list { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+}
+.asideheading-wrap { flex: none; padding: 4px 14px 0; }
+.asideheading-wrap .asideheading { margin-bottom: 4px; }
+.case-search-foot { flex: none; padding: 8px 12px; border-top: 1px solid var(--border); }
+.case-search-foot .search { width: 100%; }
+.case-search-foot .countline { padding-inline: 0; }
+#case-calendar-host { flex: none; }
+@media (max-width: 760px) {
+  .aside.mobile-open { overflow: hidden; }
+  .aside.mobile-open .case-list { min-height: 0; overflow-y: auto; }
+}

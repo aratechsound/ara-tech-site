@@ -4,6 +4,7 @@ const thanks=/^(?:(?:ご連絡|ご返信|ご回答|お問い合わせ|お問合�
 const introduction=/^(?:(?:ARA-TECH|株式会社[\p{L}・ー＆& .-]{1,35}|[\p{L}・ー＆& .-]{1,35}(?:株式会社|実行委員会))の[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}・ー .]{1,20}(?:です|と申します)|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}・ー .]{1,20}と申します|My name is [\p{L} .'-]{1,45})[。.!！\s]*$/iu;
 const brand=/^ARA-TECH$/iu;
 const organization=/^(?:株式会社[\p{L}・ー＆& .-]{1,35}|[\p{L}・ー＆& .-]{1,35}株式会社)$/u;
+const department=/^[\p{L}・ー＆& .-]{1,35}(?:部|課|室|支店|営業所)$/u;
 const name=/^[\p{L}・ー .]{1,20}(?:です|と申します)[。\s]*$/u;
 const salutation=/^(?:Dear [\p{L} .'-]{1,45}[,:]|[\p{L}・ー .]{1,30}(?:様|御中))$/iu;
 const signature=/^(?:--|Sent from my (?:iPhone|iPad|Android)|iPhoneから送信|Androidから送信|Best regards,?|Kind regards,?|Sincerely,?)\s*$/iu;
@@ -41,6 +42,8 @@ export function purposeExcerpt(text) {
     const inline=s.match(/^(.+?[。.!！、])\s*(\S.*)$/u);
     if(inline&&greeting.test(inline[1])){body[start]=inline[2];continue;}
     const next=body[start+1]?.trim()||'';
+    // A recipient block can put the department between company and addressee.
+    if(organization.test(s)&&department.test(next)&&salutation.test(body[start+2]?.trim()||'')){start+=3;continue;}
     // An organization on its own might be the topic. Require a recipient or name line.
     if(((brand.test(s)||organization.test(s))&&salutation.test(next))||
        (organization.test(s)&&name.test(next))){start+=2;continue;}

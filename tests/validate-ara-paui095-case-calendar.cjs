@@ -13,6 +13,7 @@ const cases=[
   {id:second,inquiry_number:'PA-FIXTURE-B',event_name:'確保済みの架空案件',event_date:'2026-12-02',status:'schedule_confirmed',case_type:'PA_EVENT'},
   {id:unknown,inquiry_number:'PA-FIXTURE-C',event_name:'日程未定の架空案件',status:'new_inquiry',case_type:'PA_EVENT'}
 ];
+for(let i=0;i<12;i++) cases.push({id:`44444444-4444-4444-8444-${String(i).padStart(12,'0')}`,inquiry_number:'PA-FIXTURE-'+i,event_name:'一覧確認 '+i,event_date:`2027-01-${String(i+1).padStart(2,'0')}`,status:'new_inquiry',case_type:'PA_EVENT'});
 const progress=[{inquiry_id:second,confirmed_event_date:'2026-12-04'}];
 
 async function main(){
@@ -82,6 +83,20 @@ async function main(){
     await dialog.getByText('確保日 / 日程確保完了',{exact:true}).waitFor();
     assert.equal(await dialog.getByRole('button',{name:'2026-12-02 1件',exact:true}).count(),1);
     await page.setViewportSize({width:1366,height:900});
+    const positions=()=>page.evaluate(()=>{
+      const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left};};
+      const list=document.querySelector('#case-list');
+      return {rail:rect('#case-rail'),calendar:rect('#case-calendar-host'),list:rect('#case-list'),search:rect('.case-search-foot'),header:rect('.top'),scrollable:list.scrollHeight>list.clientHeight};
+    });
+    const before=await positions();
+    assert(Math.abs(before.rail.top)<1 && Math.abs(before.rail.bottom-900)<1);
+    assert(before.header.left>=before.rail.left+200);
+    assert(before.calendar.bottom<=before.list.top && before.list.bottom<=before.search.top);
+    assert(before.scrollable);
+    await page.locator('#case-list').evaluate(node=>node.scrollTop=node.scrollHeight);
+    const after=await positions();
+    assert.equal(after.calendar.top,before.calendar.top);
+    assert.equal(after.search.top,before.search.top);
     await dialog.getByRole('button',{name:/確保済みの架空案件/}).click();
     await page.getByRole('heading',{name:'日程案内・確定通知',exact:true}).waitFor();
     assert.equal(new URL(page.url()).searchParams.get('case'),second);
