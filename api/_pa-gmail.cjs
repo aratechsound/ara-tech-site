@@ -290,6 +290,38 @@ const writeRow = (table, values, conflict, fetchImpl, preserveExisting = false) 
         body: JSON.stringify(values)
     }, fetchImpl);
 };
+// Compare-and-swap prevents a sync and an explicit acknowledgement from
+// silently overwriting one another. No client receives service credentials.
+const attentionRow = async (inquiryId, fetchImpl) => {
+    const rows = await selectRows('pa_case_mail_attention', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,select:'*',limit:'1'}), fetchImpl);
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('mail_attention_unavailable');
+    return rows[0] || null;
+};
+const nextAttentionRevision = row => new Date(Math.max(Date.now(), Date.parse(row?.updated_at || '') + 1 || 0)).toISOString();
+const replaceAttention = async (inquiryId, previous, values, fetchImpl) => {
+    if (!previous) return writeRow('pa_case_mail_attention', {inquiry_id:inquiryId,...values}, 'inquiry_id', fetchImpl, true);
+    const query = new URLSearchParams({inquiry_id:`eq.${inquiryId}`,updated_at:`eq.${previous.updated_at}`,select:'*'});
+    return supabaseRequest(`/rest/v1/pa_case_mail_attention?${query}`, {
+        method:'PATCH',prefer:'return=representation',body:JSON.stringify(values)
+    }, fetchImpl);
+};
+const markMailHandled = async ({inquiryId, actorId, lastSeenInboundAt, visibleInboundIds}, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || typeof lastSeenInboundAt !== 'string' || !Number.isFinite(Date.parse(lastSeenInboundAt)) || !Array.isArray(visibleInboundIds) || visibleInboundIds.length > 1000 || visibleInboundIds.some(id => !validGmailId(id)) || new Set(visibleInboundIds).size !== visibleInboundIds.length) throw new Error('invalid_input');
+    await getInquiry(inquiryId, fetchImpl);
+    const row = await attentionRow(inquiryId, fetchImpl);
+    if (!row || row.attention_state !== 'new_customer_reply' || !row.last_seen_inbound_at || Date.parse(row.last_seen_inbound_at) !== Date.parse(lastSeenInboundAt)) throw new Error('mail_attention_changed');
+    const indexed = await selectRows('pa_gmail_message_index', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,direction:'eq.inbound',select:'gmail_message_id',limit:'1001'}), fetchImpl);
+    if (!Array.isArray(indexed) || indexed.length > 1000 || indexed.length !== visibleInboundIds.length || indexed.some(item => !visibleInboundIds.includes(item.gmail_message_id))) throw new Error('mail_attention_changed');
+    const now = nextAttentionRevision(row);
+    // The snapshot is written before the state change. If the conditional
+    // update loses a race, its unused audit record cannot acknowledge mail.
+    const marker = new Date(Date.now() + crypto.randomInt(1000)).toISOString();
+    await audit(inquiryId, actorId, 'gmail_attention_snapshot', {handled_at:marker,inbound_ids:visibleInboundIds}, fetchImpl);
+    const updated = await replaceAttention(inquiryId, row, {attention_state:'handled',handled_at:marker,updated_at:now}, fetchImpl);
+    if (!Array.isArray(updated) || updated.length !== 1) throw new Error('mail_attention_changed');
+    await audit(inquiryId, actorId, 'gmail_attention_handled', {}, fetchImpl);
+    return {inquiry_id:inquiryId,attention_state:'handled'};
+};
 const audit = (inquiryId, actorId, action, details, fetchImpl) => supabaseRequest("/rest/v1/pa_inquiry_audit", {
     method: "POST",
     // A minimal PostgREST insert can return 201 with no body. The shared
@@ -630,15 +662,33 @@ const recordSync = async ({ inquiryId, actorId, links, messages }, fetchImpl) =>
     const latest = [...messages].sort((a, b) => String(a.occurred_at || "").localeCompare(String(b.occurred_at || ""))).at(-1);
     const latestInbound = [...messages].filter((message) => message.direction === "inbound")
         .sort((a, b) => String(a.occurred_at || "").localeCompare(String(b.occurred_at || ""))).at(-1);
-    const attention = latest?.direction === "inbound" ? "new_customer_reply" : messages.length ? "waiting_customer" : "none";
-    await writeRow("pa_case_mail_attention", {
-        inquiry_id: inquiryId,
-        attention_state: attention,
-        last_seen_inbound_at: latestInbound?.occurred_at || null,
-        last_synced_at: new Date().toISOString(),
-        last_sync_error: null,
-        updated_at: new Date().toISOString()
-    }, "inquiry_id", fetchImpl);
+    const derived = latest?.direction === "inbound" ? "new_customer_reply" : messages.length ? "waiting_customer" : "none";
+    let attention, saved = false;
+    for (let attempt = 0; attempt < 5 && !saved; attempt++) {
+        const previous = await attentionRow(inquiryId, fetchImpl);
+        const observed = latestInbound?.occurred_at || null;
+        const oldTime = Date.parse(previous?.last_seen_inbound_at || '');
+        const newTime = Date.parse(observed || '');
+        // A delayed sync must never erase a newer indexed inbound message.
+        const stale = Number.isFinite(oldTime) && (!Number.isFinite(newTime) || oldTime > newTime);
+        attention = stale ? previous.attention_state : derived;
+        if (previous?.attention_state === 'handled') {
+            const snapshots = await selectRows('pa_inquiry_audit', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,action:'eq.gmail_attention_snapshot',select:'details',order:'occurred_at.desc',limit:'1000'}), fetchImpl);
+            const matches = Array.isArray(snapshots) ? snapshots.filter(entry => Number.isFinite(Date.parse(entry?.details?.handled_at || '')) && Date.parse(entry.details.handled_at) === Date.parse(previous.handled_at || '')) : [];
+            const ids = matches.length === 1 && Array.isArray(matches[0].details.inbound_ids) ? matches[0].details.inbound_ids : null;
+            const indexed = await selectRows('pa_gmail_message_index', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,direction:'eq.inbound',select:'gmail_message_id',limit:'1001'}), fetchImpl);
+            if (!ids || !Array.isArray(indexed) || indexed.length > 1000 || indexed.some(row => !ids.includes(row.gmail_message_id))) attention = 'new_customer_reply';
+            else if (stale || derived === 'new_customer_reply') attention = 'handled';
+        }
+        const now = nextAttentionRevision(previous);
+        const rows = await replaceAttention(inquiryId, previous, {
+            attention_state:attention, last_seen_inbound_at:stale ? previous.last_seen_inbound_at : observed,
+            last_synced_at:now,last_sync_error:null,updated_at:now
+        }, fetchImpl);
+        if (!Array.isArray(rows)) throw new Error('mail_attention_unavailable');
+        saved = rows.length === 1;
+    }
+    if (!saved) throw new Error('mail_attention_changed');
     await audit(inquiryId, actorId, "gmail_threads_synced", {
         gmail_thread_ids: links.map((link) => link.gmail_thread_id),
         message_count: messages.length,
@@ -1325,6 +1375,7 @@ const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fet
 
 module.exports = { gmailJson, gmailMessage, getGlobalThreadLink, attachmentContentDisposition, caseReference, detectCandidatesFailIsolated, EMPTY_REPLY_ATTACHMENTS_HASH, findStandaloneDelivery, probeStandaloneDelivery, getAttachment, getAttachmentBinary, getBoundAttachmentVariantBinary, inspectExpiredEmptyStandalonePreview, linkIntakeFollowUp, managedReplyMetadata, manualLink, normalizeMessage, portalDocuments, productionE2eMessageId, reconcileEstimateSubmission, readIntakeReplyContext, replyContentPreview, replyContext, replyPreview, replyReferences, replySubject, restoreManagedOriginalFilenames, safeAttachmentFilename, sendReply, sendStandalone, standaloneContentPreview, standalonePreview, streamAttachmentResponse, syncCase, validGmailAttachmentReference, validGmailId };
 module.exports.mailboxProfile = mailboxProfile;
+module.exports.markMailHandled = markMailHandled;
 module.exports.MAIL_BODY_PREVIEW_LIMIT = MAIL_BODY_PREVIEW_LIMIT;
 module.exports.verifyReplyPreview = verifyReplyPreview;
 module.exports.replyPreviewToken = replyPreviewToken;

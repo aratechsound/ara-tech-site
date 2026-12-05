@@ -96,6 +96,7 @@ export function attention(c){
   if(!c.attention)return {known:false,label:'新着状態未登録',needsReview:null};
   const state=c.attention.attention_state;
   if(state==='new_customer_reply')return {known:true,label:'顧客返信・未確認',needsReview:true};
+  if(state==='handled')return {known:true,label:'確認済み',needsReview:false};
   if(state==='waiting_customer')return {known:true,label:'顧客回答待ち',needsReview:false};
   if(state==='none')return {known:true,label:'保存済み新着なし',needsReview:false};
   return {known:false,label:'新着状態未定義',needsReview:null};

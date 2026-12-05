@@ -13,6 +13,7 @@ const cases=[
   {id:second,inquiry_number:'PA-FIXTURE-B',event_name:'確保済みの架空案件',event_date:'2026-12-02',status:'schedule_confirmed',case_type:'PA_EVENT'},
   {id:unknown,inquiry_number:'PA-FIXTURE-C',event_name:'日程未定の架空案件',status:'new_inquiry',case_type:'PA_EVENT'}
 ];
+cases.push({id:'55555555-5555-4555-8555-555555555555',inquiry_number:'PA-FIXTURE-SUNDAY',event_name:'日曜の架空案件',event_date:'2026-12-06',status:'new_inquiry',case_type:'PA_EVENT'});
 for(let i=0;i<12;i++) cases.push({id:`44444444-4444-4444-8444-${String(i).padStart(12,'0')}`,inquiry_number:'PA-FIXTURE-'+i,event_name:'一覧確認 '+i,event_date:`2027-01-${String(i+1).padStart(2,'0')}`,status:'new_inquiry',case_type:'PA_EVENT'});
 const progress=[{inquiry_id:second,confirmed_event_date:'2026-12-04'}];
 
@@ -90,13 +91,21 @@ async function main(){
       await page.locator(`[data-theme-choice="${theme}"]`).click();
       const styles=await dialog.evaluate(root=>{
         const style=date=>{const n=root.querySelector(`[aria-label^="${date} "]`),s=getComputedStyle(n);return {color:s.color,background:s.backgroundColor};};
-        return {event:style('2026-12-02'),sunday:style('2026-12-06'),saturday:style('2026-12-05')};
+        return {event:style('2026-12-02'),sundayEvent:style('2026-12-06'),sunday:style('2026-12-13'),saturday:style('2026-12-05')};
       });
       assert.equal(styles.event.background,'rgb(0, 123, 255)');
       assert.equal(styles.event.color,'rgb(255, 255, 255)');
+      assert.equal(styles.sundayEvent.background,'rgb(0, 123, 255)');
+      assert.equal(styles.sundayEvent.color,'rgb(255, 255, 255)');
       assert.equal(styles.sunday.color,'rgb(229, 57, 53)');
       assert.equal(styles.saturday.color,'rgb(22, 114, 212)');
     }
+    for(let n=0;n<3;n++)await dialog.getByRole('button',{name:'前月',exact:true}).click();
+    const holiday=dialog.getByRole('button',{name:'2026-09-22 0件',exact:true});
+    assert.equal(await holiday.getAttribute('data-holiday'),'true');
+    assert.equal(await holiday.evaluate(n=>getComputedStyle(n).color),'rgb(229, 57, 53)');
+    for(let n=0;n<3;n++)await dialog.getByRole('button',{name:'翌月',exact:true}).click();
+    await dialog.getByRole('button',{name:'2026-12-04 1件',exact:true}).click();
     const positions=()=>page.evaluate(()=>{
       const rect=s=>{const r=document.querySelector(s).getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left};};
       const list=document.querySelector('#case-list');

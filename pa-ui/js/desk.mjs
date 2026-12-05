@@ -323,7 +323,8 @@ function conversation(c){
   const status=live?.state==='ready'?labels[live.value.status]||'Gmailの確認結果は不明':live?.state==='loading'?'Gmailを確認中…':live?.state==='error'?'Gmail取得失敗 / 最新は未確認':'保存済みメールを表示しています。';
   const linkLabel=passiveMail?'顧客メール候補を確認':'顧客メールを関連付け';
   const syncHint=passiveMail?'検索・原本確認は読み取り専用です。':'やり取りを開くと、この案件に関連付け済みのスレッドを取り込みます。同期ではGmailを既読・確認済みにはしません。';
-  return `<div class="toolbar">${flag(attention(c).needsReview===true?'red':'blue',attention(c).label)}${button('確認済みにする','mark-read','quiet',true)}</div>
+  const markAvailable=!passiveMail&&attention(c).needsReview===true&&Number.isFinite(Date.parse(c.attention?.last_seen_inbound_at||''));
+  return `<div class="toolbar">${flag(attention(c).needsReview===true?'red':'blue',attention(c).label)}${markAvailable?`<button class="action quiet" data-action="mark-read" ${detail.markHandled==='pending'?'disabled':''}>${detail.markHandled==='pending'?'保存中…':'確認済みにする'}</button>`:''}${detail.markHandled==='error'?'<span role="status">確認状態を保存できませんでした。再取得して確認してください。</span>':''}</div>
     <h2 class="sectiontitle">やり取り <small>閲覧で既読にしません</small></h2>
     <div role="status" id="case-mail-sync">${syncStatusHtml()}</div>
     <div class="inlinebtns"><button class="action quiet" data-action="mail-link">${linkLabel}</button>
@@ -1241,6 +1242,22 @@ function applyIndexedMail(messages){
   bodyView.clear();
   if(tab==='conversation')render();
 }
+async function markSelectedMailHandled(){
+  const id=selected,epoch=selectionEpoch,seen=current()?.attention?.last_seen_inbound_at;
+  const visible=getRows('messages');
+  const same=()=>id===selected&&epoch===selectionEpoch&&tab==='conversation';
+  if(passiveMail||!id||!same()||detail.markHandled==='pending'||attention(current()).needsReview!==true||!Number.isFinite(Date.parse(seen||''))||!Array.isArray(visible))return;
+  detail.markHandled='pending';render();
+  try{
+    await authenticatedMailRequest({action:'mark_handled',inquiry_id:id,last_seen_inbound_at:seen,visible_inbound_ids:visible.filter(m=>m.direction==='inbound').map(m=>m.gmail_message_id)},same);
+    const rows=await api('/data/case/'+id+'/attention');
+    if(!same())return;
+    if(!Array.isArray(rows)||rows.length!==1||rows[0].inquiry_id!==id)throw Error('mail_attention_unavailable');
+    cases=cases.map(c=>c.id===id?{...c,attention:rows[0],attentionLoaded:true}:c);
+    detail.markHandled=rows[0].attention_state==='handled'?'success':'error';
+    renderList();render();
+  }catch{if(same()){detail.markHandled='error';render();}}
+}
 async function checkLiveMail(){
   if(!current()||detail.liveMail?.state==='loading'||replyState.pending(selected))return;
   const id=selected,initialLoad=caseLoad;
@@ -1471,7 +1488,7 @@ document.addEventListener('click',e=>{
   const c=e.target.closest('[data-case]');if(c){selectCase(c.dataset.case);return;}
   const t=e.target.closest('[data-tab]');if(t){setTab(t.dataset.tab);return;}
   const feature=e.target.closest('[data-feature]');if(feature){featureJump(feature.dataset.feature);return;}
-  const a=e.target.closest('[data-action]');if(a&&!a.disabled){if(a.dataset.action==='mail-sync'){void syncSelectedMail();return;}if(a.dataset.action==='mail-live'){checkLiveMail();return;}if(a.dataset.action==='mail-link'){threadLink.show();return;}if(a.dataset.action==='commercial-actions'){void openDeskCommercial();return;}setTab(a.dataset.action);return;}
+  const a=e.target.closest('[data-action]');if(a&&!a.disabled){if(a.dataset.action==='mark-read'){void markSelectedMailHandled();return;}if(a.dataset.action==='mail-sync'){void syncSelectedMail();return;}if(a.dataset.action==='mail-live'){checkLiveMail();return;}if(a.dataset.action==='mail-link'){threadLink.show();return;}if(a.dataset.action==='commercial-actions'){void openDeskCommercial();return;}setTab(a.dataset.action);return;}
   const top=e.target.closest('[data-top]');if(top)setTab(top.dataset.top==='files'?'documents':top.dataset.top==='inbox'?'conversation':'overview');
 });
 for(const id of ['search','order','filter','type-filter','status-filter','year-filter','step-filter'])$(id).addEventListener(id==='search'?'input':'change',()=>{resetPrivacy();renderList();});
