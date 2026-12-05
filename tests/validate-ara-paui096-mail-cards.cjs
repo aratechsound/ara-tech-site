@@ -11,11 +11,12 @@ const cases = [indexedId, deliveredId].map((id, i) => ({
   id, inquiry_number:'PA-FIXTURE-'+i, event_name:'Fixture '+i, status:'waiting_customer', submission_source:'public_form'
 }));
 const longBody = 'お世話になっております。\n\n原文3行目\n'+('長文メールの続きです。無改行でも折り返します。'.repeat(40)+'\n').repeat(6)+'原文の末尾です。';
+const branchBody = 'ARA-TECH 山田様\nお世話になっております。\nテスト販売株式会社 中国支店の佐藤です。\n日程は来週水曜日でお願いします。\n会場は18時に開場します。';
 const sentAt = '2026-11-15T03:00:00Z';
 const indexed = Array.from({length:12}, (_, i) => ({
   inquiry_id:indexedId, gmail_message_id:'gmail-'+i, direction:'inbound', received_at:sentAt,
   subject:'Gmail '+i, from_address:'fixture@example.invalid', to_addresses:['desk@example.invalid'],
-  body_text:i<2?undefined:longBody, snippet:'Do not substitute this snippet for the original body',
+  body_text:i<2?undefined:i===3?branchBody:longBody, snippet:'Do not substitute this snippet for the original body',
   attachment_metadata:i===0?[{id:'part1',filename:'資料.pdf',mime_type:'application/pdf'}]:i===2?[1,2,3,4,5].map(n=>({id:'p'+n,filename:'資料'+n+'.pdf',mime_type:'application/pdf'})):[]
 }));
 const deliveries = Array.from({length:12}, (_, i) => ({
@@ -130,6 +131,8 @@ async function main() {
       assert.equal(await incoming.locator('.mail-heading time').count(),1);
       await exercise(incoming);
       const multiple=page.locator('[data-message="gmail-2"]');
+      const branch=page.locator('[data-message="gmail-3"]');
+      assert.equal(await body(branch).textContent(),'日程は来週水曜日でお願いします。 会場は18時に開場します。');
       if(width<=760)await page.evaluate(()=>{document.body.scrollTop=document.querySelector('[data-message="gmail-2"]').getBoundingClientRect().top+document.body.scrollTop-100;});
       const strip=multiple.locator('.attachment-strip');
       assert(await strip.evaluate(n=>n.scrollWidth>n.clientWidth));
