@@ -82,6 +82,8 @@ const auditLabels=Object.freeze({
   case_basics_updated:'案件の基本情報を更新',
   content_hearing_follow_up_sent:'お客様へ初回返信を送信',
   gmail_case_reply_sent:'お客様へ返信を送信',
+  case_closed_for_recontact:'対応終了（再連絡で再開）',
+  case_reopened_from_reply:'顧客からの再連絡で案件を再開',
   schedule_result_finalized:'日程調整の結果を記録',
   billing_payment_dates_updated:'支払期限と予定日を更新',
   legacy_order_evidence_preserved:'正式受注の照合時に旧工程の証拠を保全',

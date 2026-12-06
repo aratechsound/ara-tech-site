@@ -613,8 +613,8 @@ const replySourceHash = (source) => crypto.createHash("sha256").update(JSON.stri
     to: source.to_addresses, cc: source.cc_addresses, rfc: source.rfc_message_id, references: source.references
 })).digest("hex");
 
-const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata }, fetchImpl) => {
-    const thread = await gmailThread(threadId, fetchImpl);
+const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata, snapshot }, fetchImpl) => {
+    const thread = snapshot || await gmailThread(threadId, fetchImpl);
     const bounded = !isPaCase(inquiry) || ["gmail_owner_confirmed", "general_public_form"].includes(inquiry.first_form_data?.import_source);
     const messages = (thread.messages || []).filter(raw => !(raw.labelIds || []).some(id => ['DRAFT', 'SPAM', 'TRASH'].includes(id))).map(normalizeMessage).filter((message) => {
         if (!validGmailId(message.id) || message.thread_id !== threadId) return false;
@@ -658,6 +658,135 @@ const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata }, fe
     }
     return { messages };
 };
+
+const recontactRoles = new Set(['primary_conversation', 'secondary_conversation']);
+const recontactRpc = (name, input, fetchImpl) => supabaseRequest('/rest/v1/rpc/paui124_' + name, {
+    method: 'POST', body: JSON.stringify(input)
+}, fetchImpl);
+
+function recontactMail(raw, customer, trustedMailbox) {
+    const labels = raw.labelIds || [];
+    if (labels.some(label => ['DRAFT', 'SPAM', 'TRASH', 'SENT'].includes(label))) return null;
+    const headers = raw.payload?.headers || [];
+    const all = name => headers.filter(h => h.name?.toLowerCase() === name).map(h => String(h.value || ''));
+    const one = name => all(name).length === 1 ? all(name)[0] : '';
+    const from = one('from');
+    if (!from || /[\r\n]/u.test(from) || addressList(from).length !== 1 || !sameAddress(safeAddress(from), customer)
+        || sameAddress(customer, trustedMailbox)) return null;
+    if (all('auto-submitted').some(value => value.trim().toLowerCase() !== 'no')
+        || ['x-autoreply','x-autorespond','x-auto-response','list-id'].some(name => all(name).length)
+        || all('return-path').some(value => value.trim() === '<>')
+        || /^(bulk|junk|list|auto_reply)$/iu.test(one('precedence').trim())
+        || /multipart\/report|message\/delivery-status/iu.test(raw.payload?.mimeType || '')) return null;
+    const fromDomain = customer.trim().toLowerCase().split('@')[1];
+    const auth = all('authentication-results')[0] || '';
+    const authenticated = /^mx\.google\.com\s*;/iu.test(auth)
+        && /(?:^|;)\s*dmarc=pass\b[^;]*\bheader\.from=([^\s;]+)/iu.exec(auth)?.[1]?.toLowerCase() === fromDomain;
+    const stamp = Number(raw.internalDate);
+    if (!Number.isSafeInteger(stamp) || stamp <= 0 || stamp > Date.now() + 300000) throw new Error('recontact_mail_check_changed');
+    return {id:raw.id, threadId:raw.threadId, receivedAt:new Date(stamp).toISOString(), authenticated};
+}
+
+async function readRecontactThreads(inquiry, fetchImpl, includeHistory = false) {
+    const links = (await getLinks(inquiry.id, fetchImpl)).filter(link =>
+        includeHistory ? CONVERSATION_ROLES.has(link.conversation_role) : recontactRoles.has(link.conversation_role));
+    if (!links.length || links.length > 30 || links.some(link => link.inquiry_id !== inquiry.id || !validGmailId(link.gmail_thread_id))
+        || !EMAIL.test(inquiry.email || '')) throw new Error('recontact_mail_check_changed');
+    if (!(await mailboxProfile(fetchImpl)).matchesOfficialMailbox) throw new Error('gmail_mailbox_mismatch');
+    const threads = [];
+    let messageCount = 0;
+    for (const link of links) {
+        const thread = await gmailThread(link.gmail_thread_id, fetchImpl);
+        if (!Array.isArray(thread.messages) || !thread.messages.length
+            || thread.messages.some(m => typeof m.id !== 'string' || !validGmailId(m.id) || m.threadId !== link.gmail_thread_id)
+            || new Set(thread.messages.map(m => m.id)).size !== thread.messages.length) throw new Error('recontact_mail_check_changed');
+        messageCount += thread.messages.length;
+        if (messageCount > 850) throw new Error('recontact_mail_check_changed');
+        threads.push({link,thread});
+    }
+    return threads;
+}
+
+async function closeForRecontact({inquiryId, actorId, revision}, fetchImpl = fetch) {
+    if (!isUuid(inquiryId) || !Number.isSafeInteger(revision) || revision < 1) throw new Error('invalid_input');
+    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    if (inquiry.id !== inquiryId || inquiry.revision !== revision) throw new Error('recontact_case_changed');
+    const checkedAt = new Date().toISOString();
+    const threads = await readRecontactThreads(inquiry, fetchImpl);
+    const previous = await attentionRow(inquiryId, fetchImpl);
+    const acknowledged = new Set();
+    if (previous?.handled_at) {
+        const rows = await selectRows('pa_inquiry_audit', new URLSearchParams({
+            inquiry_id: `eq.${inquiryId}`, action: 'eq.gmail_attention_snapshot', select:'details', order:'occurred_at.desc', limit:'1000'
+        }), fetchImpl);
+        for (const row of rows) {
+            if (Date.parse(row.details?.handled_at) === Date.parse(previous.handled_at)
+                && Array.isArray(row.details.inbound_ids)) for (const id of row.details.inbound_ids) acknowledged.add(id);
+        }
+    }
+    const messages = threads.flatMap(({thread}) => thread.messages);
+    const latestOutgoing = messages.filter(m => m.labelIds?.includes('SENT') && sameAddress(safeAddress(headerMap(m).from), OFFICIAL_EMAIL))
+        .reduce((last, m) => Math.max(last, Number(m.internalDate) || 0), 0);
+    const inbound = messages.map(m => recontactMail(m, inquiry.email, OFFICIAL_EMAIL)).filter(Boolean);
+    if (inbound.some(m => Date.parse(m.receivedAt) >= latestOutgoing && !acknowledged.has(m.id))) throw new Error('recontact_new_reply');
+    const snapshot = Object.fromEntries(threads.map(({link,thread}) => [link.gmail_thread_id, thread.messages.map(m => m.id)]));
+    return recontactRpc('close_for_recontact', {
+        p_actor:actorId, p_case:inquiryId, p_revision:revision, p_checked_at:checkedAt, p_snapshot:snapshot
+    }, fetchImpl);
+}
+
+async function syncRecontactCase(inquiry, actorId, fetchImpl, includeHistory = false) {
+    const id = inquiry.id;
+    if (!inquiry.recontact_closed_at) return null;
+    const records = await selectRows('pa_inquiry_audit', new URLSearchParams({
+        inquiry_id:`eq.${id}`, action:'eq.case_closed_for_recontact', occurred_at:`eq.${inquiry.recontact_closed_at}`, select:'details', limit:'2'
+    }), fetchImpl);
+    const evidence = records?.length === 1 ? records[0].details : null;
+    if (evidence?.closed_revision !== inquiry.revision || !evidence.mail_snapshot || !Number.isFinite(Date.parse(evidence.checked_at))) {
+        throw new Error('recontact_case_changed');
+    }
+    const threads = await readRecontactThreads(inquiry, fetchImpl, includeHistory);
+    const candidates = [];
+    for (const {link,thread} of threads) {
+        if (!recontactRoles.has(link.conversation_role)) continue;
+        const baseline = Object.hasOwn(evidence.mail_snapshot, link.gmail_thread_id)
+            ? evidence.mail_snapshot[link.gmail_thread_id] : null;
+        const cutoff = Date.parse(baseline ? evidence.checked_at : inquiry.recontact_closed_at);
+        for (const raw of thread.messages) {
+            if (baseline?.includes(raw.id)) continue;
+            const message = recontactMail(raw, inquiry.email, OFFICIAL_EMAIL);
+            if (message?.authenticated && Date.parse(message.receivedAt) >= cutoff) candidates.push({message});
+        }
+    }
+    candidates.sort((a,b) => Date.parse(b.message.receivedAt) - Date.parse(a.message.receivedAt) || b.message.id.localeCompare(a.message.id));
+    if (!candidates.length && !includeHistory) return {state:'unchanged'};
+    const links = threads.map(t => t.link);
+    const managedMetadata = await managedReplyMetadata(id, fetchImpl);
+    const indexed = await Promise.all(threads.filter(({link}) => includeHistory || link.gmail_thread_id === candidates[0]?.message.threadId)
+        .map(({link,thread}) => indexThread({inquiry,inquiryId:id,threadId:link.gmail_thread_id,managedMetadata,snapshot:thread}, fetchImpl)));
+    const messages = indexed.flatMap(result => result.messages);
+    if (!candidates.length) return {state:'unchanged',links,messages};
+    const {message} = candidates[0];
+    const result = await recontactRpc('reopen_from_reply', {
+        p_actor:actorId,p_case:id,p_revision:inquiry.revision,p_thread:message.threadId,p_message:message.id,p_received_at:message.receivedAt
+    }, fetchImpl);
+    return {...result,links,messages};
+}
+
+async function syncRecontactCases({caseIds, actorId}, fetchImpl = fetch) {
+    if (!Array.isArray(caseIds) || !caseIds.length || caseIds.length > 4 || caseIds.some(id => !isUuid(id))
+        || new Set(caseIds).size !== caseIds.length) throw new Error('invalid_input');
+    const reopened = [], failed = [];
+    for (const id of caseIds) {
+        try {
+            const inquiry = await getInquiry(id, fetchImpl);
+            if (inquiry.id === id && inquiry.status === 'closed' && (await syncRecontactCase(inquiry, actorId, fetchImpl))?.state === 'reopened') reopened.push(id);
+        } catch {
+            failed.push(id);
+        }
+    }
+    return {reopened,failed};
+}
 const recordSync = async ({ inquiryId, actorId, links, messages }, fetchImpl) => {
     const latest = [...messages].sort((a, b) => String(a.occurred_at || "").localeCompare(String(b.occurred_at || ""))).at(-1);
     const latestInbound = [...messages].filter((message) => message.direction === "inbound")
@@ -712,6 +841,10 @@ const detectCandidatesFailIsolated = ({ inquiryId, actorId, messages }, fetchImp
 
 const syncCase = async ({ inquiryId, actorId, linkedOnly = false }, fetchImpl = fetch) => {
     const inquiry = await getInquiry(inquiryId, fetchImpl);
+    if (inquiry.status === 'closed' && Number.isSafeInteger(inquiry.revision)) {
+        const recontact = await syncRecontactCase(inquiry, actorId, fetchImpl, true);
+        if (recontact) return {...recontact, linked:true, recontact:true};
+    }
     // Automatic desk refresh only imports already-approved links. It never
     // discovers/binds other threads or starts mailbox-wide intake.
     if (linkedOnly && inquiry.id !== inquiryId) throw new Error('mail_link_conflict');
@@ -1376,6 +1509,8 @@ const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fet
 module.exports = { gmailJson, gmailMessage, getGlobalThreadLink, attachmentContentDisposition, caseReference, detectCandidatesFailIsolated, EMPTY_REPLY_ATTACHMENTS_HASH, findStandaloneDelivery, probeStandaloneDelivery, getAttachment, getAttachmentBinary, getBoundAttachmentVariantBinary, inspectExpiredEmptyStandalonePreview, linkIntakeFollowUp, managedReplyMetadata, manualLink, normalizeMessage, portalDocuments, productionE2eMessageId, reconcileEstimateSubmission, readIntakeReplyContext, replyContentPreview, replyContext, replyPreview, replyReferences, replySubject, restoreManagedOriginalFilenames, safeAttachmentFilename, sendReply, sendStandalone, standaloneContentPreview, standalonePreview, streamAttachmentResponse, syncCase, validGmailAttachmentReference, validGmailId };
 module.exports.mailboxProfile = mailboxProfile;
 module.exports.markMailHandled = markMailHandled;
+module.exports.closeForRecontact = closeForRecontact;
+module.exports.syncRecontactCases = syncRecontactCases;
 module.exports.MAIL_BODY_PREVIEW_LIMIT = MAIL_BODY_PREVIEW_LIMIT;
 module.exports.verifyReplyPreview = verifyReplyPreview;
 module.exports.replyPreviewToken = replyPreviewToken;

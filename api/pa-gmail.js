@@ -1,4 +1,4 @@
-const { getAttachmentBinary, manualLink, markMailHandled, portalDocuments, reconcileEstimateSubmission, reconcileReply, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, validGmailId } = require("./_pa-gmail.cjs");
+const { closeForRecontact, getAttachmentBinary, manualLink, markMailHandled, portalDocuments, reconcileEstimateSubmission, reconcileReply, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, syncRecontactCases, validGmailId } = require("./_pa-gmail.cjs");
 const { listUnlinkedMail, syncUnlinkedMail, decideUnlinkedMail, reviewUnlinkedMail } = require("./_ara-unlinked-mail.cjs");
 const { verifyAdmin } = require("./_pa-mail.cjs");
 const { linkIntakeFollowUp, mailboxProfile } = require("./_pa-gmail.cjs");
@@ -18,6 +18,8 @@ const ACTION_POLICY = Object.freeze({
     inbox_decide: "PA_GMAIL_MANUAL_LINK",
     sync: "PA_GMAIL_SYNC",
     mark_handled: "PA_GMAIL_SYNC",
+    close_for_recontact: "PA_GMAIL_SYNC",
+    sync_recontact: "PA_GMAIL_SYNC",
     manual_link: "PA_GMAIL_MANUAL_LINK",
     link_intake_follow_up: "PA_GMAIL_MANUAL_LINK",
     attachment_download: "PA_GMAIL_ATTACHMENT_GET",
@@ -82,6 +84,8 @@ module.exports = async (request, response) => {
             messageId: input.gmail_message_id, action: input.decision, caseId: input.inquiry_id,
             customerName: input.customer_name, customerEmail: input.customer_email, caseType: input.case_type }) });
         if (input.action === 'mark_handled') return sendJson(response, 200, {ok:true,result:await markMailHandled({inquiryId:input.inquiry_id,actorId:user.id,lastSeenInboundAt:input.last_seen_inbound_at,visibleInboundIds:input.visible_inbound_ids})});
+        if (input.action === 'close_for_recontact') return sendJson(response, 200, {ok:true,result:await closeForRecontact({inquiryId:input.inquiry_id,actorId:user.id,revision:input.revision})});
+        if (input.action === 'sync_recontact') return sendJson(response, 200, {ok:true,result:await syncRecontactCases({caseIds:input.case_ids,actorId:user.id})});
         if (input.action === "sync") {
             if (input.linked_only !== undefined && typeof input.linked_only !== 'boolean') throw new Error('invalid_input');
             const result = await syncCase({ inquiryId: input.inquiry_id, actorId: user.id, linkedOnly: input.linked_only === true });
@@ -160,7 +164,7 @@ module.exports = async (request, response) => {
         });
         return sendJson(response, 200, { ok: true, result });
     } catch (error) {
-        const code = String(error?.message || "");
+        const code = String(error?.safeDatabaseReason || error?.message || "");
         if (replyTrace && code === "case_reply_unresolved") return sendJson(response, 409, rejection(code));
         if (replyTrace && code === "mail_operation_conflict") return sendJson(response, 409, { ok: false, code });
         if (replyTrace?.provider_request_started || replyTrace?.operation_reserved_or_pending) {
@@ -169,6 +173,7 @@ module.exports = async (request, response) => {
         if (code === "invalid_mail_attempt") return sendJson(response, 400, rejection(code));
         if (["intake_follow_up_not_linkable", "reply_case_closed"].includes(code)) return sendJson(response, 409, rejection(code));
         if (["mail_operation_conflict","mail_page_conflict","mail_link_conflict","mail_attention_changed","inquiry_archived"].includes(code)) return sendJson(response, 409, { ok: false, code, phase:error.phase||'candidate_review', database_code:error.databaseCode||null });
+        if (["recontact_case_changed","recontact_not_eligible","recontact_commitment_exists","recontact_mail_check_changed","recontact_new_reply"].includes(code)) return sendJson(response, 409, rejection(code));
         if (code === "gmail_mailbox_mismatch") return sendJson(response, 503, { ok: false, code });
         if (code === "not_authorized") return sendJson(response, 401, rejection(code));
         if (["invalid_mail_decision", "pa_only_operation", "invalid_input", "invalid_action", "invalid_gmail_thread", "invalid_gmail_attachment", "gmail_attachment_not_indexed", "gmail_attachment_not_found", "gmail_attachment_unavailable", "gmail_thread_not_linked", "invalid_reply_source", "reply_target_unavailable", "invalid_reply_cc", "invalid_confirmation", "invalid_reply_attachment", "invalid_reply_mode", "reply_attachments_too_large", "ambiguous_thread_link", "primary_conversation_exists", "inquiry_not_found", "invalid_estimate_reconciliation", "direct_gmail_message_not_indexed"].includes(code)) return sendJson(response, 400, rejection(code));

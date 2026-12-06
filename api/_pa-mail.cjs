@@ -386,7 +386,8 @@ const supabaseRequest = async (path, options = {}, fetchImpl = fetch) => {
         try {
             const detail = await response.json();
             error.databaseCode = /^[A-Z0-9]{5}$/.test(detail?.code || '') ? detail.code : null;
-            const allowed = ['submission_content_conflict','mail_page_conflict','mail_link_conflict','inquiry_archived','invalid_intake','invalid_notification','not_authorized','invalid_mail_cursor','pa_history_preserved'];
+            const allowed = ['submission_content_conflict','mail_page_conflict','mail_link_conflict','inquiry_archived','invalid_intake','invalid_notification','not_authorized','invalid_mail_cursor','pa_history_preserved',
+                'recontact_case_changed','recontact_not_eligible','recontact_commitment_exists','recontact_mail_check_changed','recontact_new_reply'];
             error.safeDatabaseReason = allowed.includes(detail?.message) ? detail.message : null;
         } catch {}
         throw error;

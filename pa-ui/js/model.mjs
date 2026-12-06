@@ -92,6 +92,9 @@ export function sortCases(items,order='event'){
   });
 }
 export function attention(c){
+  if(c.recontact_closed_at&&c.status==='closed'){
+    return {known:true,label:'対応終了（再連絡で再開）',needsReview:false};
+  }
   if(!c.attentionLoaded)return {known:false,label:'新着状態未取得',needsReview:null};
   if(!c.attention)return {known:false,label:'新着状態未登録',needsReview:null};
   const state=c.attention.attention_state;

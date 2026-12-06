@@ -303,7 +303,7 @@ async function syncSelectedMail({retryIntake=false}={}){
   const id=selected,epoch=selectionEpoch;
   const canSync=()=>id===selected&&epoch===selectionEpoch&&tab==='conversation'&&session&&
     !replyState.pending(id)&&detail.intakeThreadLink!=='pending';
-  if(passiveMail||!id||!canSync())return;
+  if(passiveMail||!id||!canSync()||current()?.recontact_closed_at)return;
   if(caseLoad?.id===id&&caseLoad.epoch===epoch)await caseLoad.promise;
   if(!canSync())return;
   const followUp=unlinkedIntakeFollowUp();
@@ -688,7 +688,7 @@ function renderConversationTimeline(inquiry) {
     return role!=='internal'&&(role!=='receipt'||inquiry.submission_source!=='public_form');
   });
   const inbound = entries.filter(customerInbound).map(entry => entry.message);
-  const newest = inbound.find(message => messageAttention(message, inquiry.attention, inbound));
+  const newest = !inquiry.recontact_closed_at && inbound.find(message => messageAttention(message, inquiry.attention, inbound));
   const status = detail.messages?.state === 'ready'
     ? (inbound.length ? '' : '<p class="hint" data-customer-mail-empty>確認できた顧客メールはありません。</p>')
     : readBlock('messages', 'メール索引', () => '');
@@ -1300,16 +1300,34 @@ async function selectCase(id,{restoreTab=false}={}){
   const promise=Promise.all(['tokens','responses','audit','deliveries','payments','links'].map(name=>loadSurface(name,'/data/case/'+id+'/'+name,epoch)).concat([messages,loadSurface('commercial','/data/commercial/'+id,epoch),loadSurface('materials','/data/materials/'+id,epoch)]));
   caseLoad={id,epoch,promise,messages};await promise;if(epoch===selectionEpoch){await replyState.resumeSent();if(tab==='conversation')void syncSelectedMail();}
 }
-async function refresh({openCaseId}={}){
+async function refresh({openCaseId,skipRecontact=false}={}){
   ++selectionEpoch;const epoch=++listEpoch;abortRequests();clearDetail();selected=null;cases=[];listError=null;attentionError=null;
   abortRequests(commercialListRequests);
   renderList();render();$('case-list').innerHTML='<div class="load-state">案件一覧を取得中…</div>';$('refresh-cases').disabled=true;
   const summaries=commercialRead('summary',null,{track:commercialListRequests}).then(rows=>
     Array.isArray(rows)?new Map(rows.map(row=>[row.inquiry_id,row])):new Map(),()=>new Map());
   try{
-    const [list,att]=await Promise.allSettled([api('/data/cases'),api('/data/attention')]);
+    let [list,att]=await Promise.allSettled([api('/data/cases'),api('/data/attention')]);
     if(epoch!==listEpoch)return;
     if(list.status!=='fulfilled')throw list.reason;
+    const ownList=()=>epoch===listEpoch;
+    const closedIds=list.value.cases.filter(c=>c.recontact_closed_at&&c.status==='closed').map(c=>c.id);
+    const caseNotice=$('manual-intake-status');
+    if(!passiveMail&&!skipRecontact&&closedIds.length){
+      let failed=false;
+      for(let offset=0;offset<closedIds.length&&ownList();offset+=4){
+        try{
+          const {result}=await authenticatedMailRequest({action:'sync_recontact',case_ids:closedIds.slice(offset,offset+4)},ownList,
+            {timeout:65000,caseBound:false});
+          failed ||= !Array.isArray(result?.failed)||result.failed.length>0;
+        }catch{failed=true;break;}
+      }
+      if(!ownList())return;
+      [list,att]=await Promise.allSettled([api('/data/cases'),api('/data/attention')]);
+      if(!ownList())return;
+      if(list.status!=='fulfilled')throw list.reason;
+      if(failed)caseNotice.textContent='対応終了案件の再連絡を一部確認できませんでした。案件一覧から再取得できます。';
+    }
     const map=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
     if(att.status==='rejected')attentionError=att.reason;
     const attentionMap=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
@@ -1515,9 +1533,45 @@ $('new-case').onclick=()=>{
     }
   });
 };
-$('open-more').onclick=()=>openInfo('その他の管理機能',`<div class="inlinebtns"><button class="action quiet" id="more-features">103機能の対応状況</button></div>`+
+$('open-more').onclick=()=>openInfo('その他の管理機能',`<div class="inlinebtns"><button class="action quiet" id="more-features">103機能の対応状況</button>${canCloseForRecontact(current())?'<button class="action quiet" id="case-recontact-close">対応終了（再連絡で再開）</button>':''}</div>`+
   (passiveMail?'':button('既存の業務操作を開く','','quiet',true)+'<p class="hint">更新・送信・発行は既存画面で内容を確認して操作してください。</p>'));
-document.addEventListener('click',e=>{if(e.target.closest('#more-features')){closeInfo();openDrawer();}});
+function canCloseForRecontact(c){
+  return !passiveMail&&session&&c&&!isClosedCase(c)&&Number.isSafeInteger(c.revision)
+    &&c.schedule_state==='unconfirmed'&&!c.schedule_result_kind
+    &&!['on_hold','schedule_confirmed'].includes(c.status)&&!c.progress?.is_on_hold
+    &&!c.progress?.booking_confirmed_on&&!c.progress?.formal_contract_id&&!(c.progress?.current_step>=9);
+}
+function confirmCloseForRecontact(){
+  const c=current(),epoch=selectionEpoch;
+  if(!canCloseForRecontact(c))return;
+  openInfo('対応終了（再連絡で再開）',`<p>${tx(c.inquiry_number)} を「完了・見送り」に移します。顧客から新しい返信が届くと、同じ案件が進行中に戻ります。</p>
+    <button type="button" class="action" id="confirm-recontact-close">対応を終了する</button><p id="recontact-close-status" role="status"></p>`);
+  const control=$('confirm-recontact-close'),notice=$('recontact-close-status');
+  const same=()=>selected===c.id&&selectionEpoch===epoch&&$('modal-wrap').open&&control.isConnected;
+  control.onclick=async()=>{
+    if(!same()||control.disabled)return;
+    control.disabled=true;
+    notice.textContent='顧客からの最新返信を確認しています…';
+    let outcome;
+    try{
+      ({result:outcome}=await authenticatedMailRequest({action:'close_for_recontact',inquiry_id:c.id,revision:c.revision},same,{timeout:65000}));
+    }catch(error){
+      if(!same())return;
+      const reasons={recontact_new_reply:'未確認の顧客返信があるため、対応終了にできません。',recontact_not_eligible:'現在の案件状態では対応終了にできません。',recontact_commitment_exists:'予約・正式受注・請求・入金に関する記録があるため、対応終了にできません。'};
+      if(reasons[error.message]){notice.textContent=reasons[error.message];return;}
+    }
+    if(!same())return;
+    closeInfo();
+    await refresh({openCaseId:c.id,skipRecontact:true});
+    const saved=cases.find(row=>row.id===c.id);
+    if(saved?.status==='closed'&&saved.recontact_closed_at
+       &&(!outcome||outcome.revision===saved.revision)){
+      $('manual-intake-status').textContent='対応を終了しました。「完了・見送り」で履歴を確認できます。';
+    }else $('manual-intake-status').textContent='対応終了を確認できませんでした。最新の案件状態を確認してください。';
+  };
+}
+document.addEventListener('click',e=>{if(e.target.closest('#more-features')){closeInfo();openDrawer();}
+  if(e.target.closest('#case-recontact-close'))confirmCloseForRecontact();});
 $('features-trigger').onclick=openDrawer;$('feature-search').oninput=renderFeatures;$('feature-place').onchange=renderFeatures;$('feature-status').onchange=renderFeatures;
 $('drawer-close').onclick=()=>$('drawer-wrap').close();
 function closeInfo(){threadLink?.reset();$('modal-wrap').close();resetPrivacy();}
@@ -1539,14 +1593,14 @@ threadLink=createThreadLink({readOnly:passiveMail,read:api,open:openInfo,close:c
     const data=await response.json();if(!response.ok||data.ok!==true)throw new ReadFailure(data.code||'write_outcome_unknown',response.status);return data.result;
   }});
 // The regular authenticated reply API is the only write transport here.
-async function authenticatedMailRequest(input,isCurrent,{track=requests,timeout=25000,endpoint='/api/pa-gmail'}={}){
+async function authenticatedMailRequest(input,isCurrent,{track=requests,timeout=25000,endpoint='/api/pa-gmail',caseBound=true}={}){
   const beforeDispatch=code=>Object.assign(Error(code),{beforeDispatch:true});
   if(passiveMail)throw beforeDispatch('mail_readonly');
   const owner=session?.user?.id;
-  if(!owner||input.inquiry_id!==selected||!isCurrent())throw beforeDispatch('login_required');
+  if(!owner||(caseBound&&input.inquiry_id!==selected)||!isCurrent())throw beforeDispatch('login_required');
   const epoch=authEpoch,fresh=await workspaceAuth.restore().catch(()=>null);
   if(!acceptActiveSession(fresh,epoch))throw beforeDispatch('login_required');
-  if(input.inquiry_id!==selected||!isCurrent())throw beforeDispatch('case_changed');
+  if((caseBound&&input.inquiry_id!==selected)||!isCurrent())throw beforeDispatch('case_changed');
   const controller=new AbortController();track.add(controller);
   const timer=setTimeout(()=>controller.abort(),timeout);
   try{
