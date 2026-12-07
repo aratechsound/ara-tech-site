@@ -103,12 +103,14 @@ const htmlView=createMailHtmlView();
 const caseBasicsEditor=createCaseBasicsEditor();
 const scheduleLinkEditor=createScheduleLinkEditor();
 const manualIntake=createManualIntake();
+function closeMobileCalendar(){if($('case-rail').classList.contains('mobile-open'))$('mobile-case-close').click();}
 const caseCalendar=createCaseCalendar({displayText:privateText,
-  onSelect:id=>void selectCase(id),
+  onSelect:id=>{closeMobileCalendar();void selectCase(id);},
   onPick:day=>{preferredAppointmentDate=day;},
-  onCreate:day=>{if(passiveMail||appointmentBusy||appointmentLocked)return;pendingAppointmentDate=day;if(current()){appointmentEditor={appointment_date:day};setTab('schedule');}else render();},
+  onCreate:day=>{if(passiveMail||appointmentBusy||appointmentLocked)return;closeMobileCalendar();pendingAppointmentDate=day;if(current()){appointmentEditor={appointment_date:day};setTab('schedule');}else render();},
   onEdit:async(id,appointment)=>{
     if(appointmentBusy||appointmentLocked)return;
+    closeMobileCalendar();
     const epoch=selectionEpoch+1;
     await selectCase(id);
     if(selected!==id||selectionEpoch!==epoch)return;

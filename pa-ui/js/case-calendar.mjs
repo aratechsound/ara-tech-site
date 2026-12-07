@@ -142,8 +142,8 @@ export function createCaseCalendar({displayText,onSelect,onCreate,onEdit,onPick}
         action.style.borderLeft='4px solid '+caseColor(item.id);
         action.addEventListener('dblclick',()=>{clearTimeout(timer);onEdit?.(item.id,appointment||null);});
         make('strong',displayText(item.event_name||item.inquiry_number||'イベント名未設定'),action);
-        make('small',(appointment?.start_time?appointment.start_time.slice(0,5)+' ':'')+label,action);
-        if(kind==='appointment')action.setAttribute('aria-label',displayText(item.event_name||item.inquiry_number||'案件')+' '+label+' 編集は日程タブ');
+        make('small',(appointment?.start_time?appointment.start_time.slice(0,5)+' ':'')+displayText(label),action);
+        if(kind==='appointment')action.setAttribute('aria-label',displayText(item.event_name||item.inquiry_number||'案件')+' '+displayText(label)+' 編集は日程タブ');
       }
     };
     render();

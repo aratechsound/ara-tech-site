@@ -14,7 +14,7 @@ const cases=[{id:a,event_name:'メイクイベント',event_date:'2026-12-26'},
   {id:c,event_name:'学会・研究発表会',event_date:'2026-12-22'}]
   .map(item=>({...item,inquiry_number:item.id,status:'new_inquiry',case_type:'PA_EVENT'}));
 let appointments=[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',inquiry_id:a,title:'事前打ち合わせ',appointment_date:'2026-12-16',start_time:'10:00:00',updated_at:'1'},
-  {id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',inquiry_id:c,title:'現地調査',appointment_date:'2026-12-16',start_time:'15:00:00',updated_at:'1'}];
+  {id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',inquiry_id:c,title:'現地調査 12,000円',appointment_date:'2026-12-16',start_time:'15:00:00',updated_at:'1'}];
 let saveCalls=0;
 
 async function database(){
@@ -141,6 +141,9 @@ async function browserTest(){
     await calendar.getByRole('button',{name:'2026-12-16 2件'}).click();
     await calendar.getByText('事前打ち合わせ',{exact:false}).waitFor();
     assert.equal(await calendar.getByText('現地調査',{exact:false}).count(),1);
+    await calendar.getByText('金額非表示').waitFor();
+    assert(!((await calendar.innerText()).includes('12,000円')));
+    assert(!((await calendar.locator('.calendar-cases').innerHTML()).includes('12,000円')));
     await calendar.getByRole('button',{name:/メイクイベント 事前打ち合わせ/}).dblclick();
     const form=page.locator('#appointment-form');await form.waitFor();
     assert.equal(await form.locator('[name="start_time"]').inputValue(),'10:00');
@@ -182,6 +185,18 @@ async function browserTest(){
     await page.setViewportSize({width:390,height:844});
     await page.locator('#mobile-case-list').click();
     assert(await calendar.evaluate(node=>node.getBoundingClientRect().width<=innerWidth));
+    const mobileDay=calendar.getByRole('button',{name:'2026-12-09 0件'});
+    await mobileDay.focus();await page.keyboard.press('Enter');await page.waitForTimeout(300);
+    await page.locator('#mobile-case-close').click();await page.locator('[data-appointment-new]').click();
+    assert.equal(await page.locator('#appointment-form [name="appointment_date"]').inputValue(),'2026-12-09');
+    await page.locator('[data-appointment-cancel]').click();
+    await page.goto(`http://127.0.0.1:${server.address().port}/pa-admin.html`);
+    await page.locator('#mobile-case-list').click();
+    await calendar.getByRole('button',{name:'2026-12-18 1件'}).dblclick();
+    assert.equal(await page.locator('#mobile-case-list').getAttribute('aria-expanded'),'false');
+    await page.locator('#appointment-case-choice').selectOption(c);
+    await page.locator('#appointment-form').waitFor();
+    assert.equal(await page.locator('#appointment-form [name="appointment_date"]').inputValue(),'2026-12-18');
     assert.deepEqual(errors,[]);
   }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
 }
