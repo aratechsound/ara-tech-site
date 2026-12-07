@@ -1,11 +1,12 @@
 import {workspaceAuth, readUrl, legacyUrl} from './integration.mjs';
+import * as integration from './integration.mjs';
 import {requiresReauthentication} from './auth-session.mjs';
 import {privateText,privateMoney,privateFrame,releasePrivateFrame,setPrivateAmount,readPrivateAmount,releasePrivateAmount,resetPrivacy} from './pa-workspace-privacy.mjs';
 import {createGallery,previewError} from './gallery.mjs';
 import {createMailBodyView} from './mail-body-view.mjs';
 import {createMailHtmlView} from './mail-html-view.mjs';
 import {createCaseBasicsEditor} from './case-basics.mjs';
-import {createCaseCalendar} from './case-calendar.mjs';
+import {createCaseCalendar,caseColor} from './case-calendar.mjs';
 import {createScheduleLinkEditor} from './schedule-link-editor.mjs';
 import {createManualIntake} from './manual-intake.mjs';
 import {createCaseNameView} from './case-name-view.mjs';
@@ -33,6 +34,7 @@ const flag=(type,text)=>`<span class="pill ${escape(type)}">${tx(text)}</span>`;
 const button=(text,act,style='',legacy=false)=>legacy&&passiveMail?'':`<button class="action ${style}" ${legacy?'data-legacy title="既存の業務操作画面で確認"':'data-action="'+escape(act)+'"'}>${escape(text)}${legacy?' ↗':''}</button>`;
 let session=null,authEpoch=0,cases=[],selected=null,tab='overview',selectionEpoch=0,listEpoch=0,detail={},gallery=null,features=[],listError=null,attentionError=null;
 let estimateOriginalGallery=null;
+let appointments=[],appointmentError=null,appointmentEditor=null,pendingAppointmentDate=null,preferredAppointmentDate=null;
 let lastAuthSignal=null,featureLoad='loading';
 const requests=new Set(),commercialListRequests=new Set(),mailSyncRequests=new Set(),replyRequests=new Set();let threadLink=null,replyState=null,replyComposer=null,caseMailSync=null,caseLoad=null;
 // Explicit passive mail viewing for audits: no mail POST or auto-import.
@@ -100,11 +102,12 @@ const htmlView=createMailHtmlView();
 const caseBasicsEditor=createCaseBasicsEditor();
 const scheduleLinkEditor=createScheduleLinkEditor();
 const manualIntake=createManualIntake();
-const caseCalendar=createCaseCalendar({displayText:privateText,onSelect:async id=>{
-  const epoch=selectionEpoch+1;
-  await selectCase(id);
-  if(selected===id&&selectionEpoch===epoch)setTab('schedule');
-}});
+const caseCalendar=createCaseCalendar({displayText:privateText,
+  onSelect:id=>void selectCase(id),
+  onPick:day=>{preferredAppointmentDate=day;},
+  onCreate:day=>{if(passiveMail)return;pendingAppointmentDate=day;if(current()){appointmentEditor={appointment_date:day};setTab('schedule');}else render();},
+  onEdit:async(id,appointment)=>{await selectCase(id);if(selected!==id)return;setTab('schedule');if(appointment&&!passiveMail){appointmentEditor={...appointment};render();}else if(!appointment){detail.eventDateHelp=true;render();}}
+});
 const caseNames=createCaseNameView();
 let mailGalleries=[];
 function disposePreviews(){replyComposer?.detach();bodyView.detach();gallery?.dispose();gallery=null;estimateOriginalGallery?.dispose();estimateOriginalGallery=null;for(const g of mailGalleries)g.dispose();mailGalleries=[];}
@@ -129,7 +132,7 @@ function updateFilters(){
 }
 function visibleCases(){return sortCases(filterCases(cases,{term:$('search').value,review:$('filter').value,type:$('type-filter').value,status:$('status-filter').value,year:$('year-filter').value,step:$('step-filter').value}),$('order').value);}
 function renderList(){
-  if(session&&!listError)caseCalendar.open(cases);
+  if(session&&!listError)caseCalendar.open(cases,appointments);
   else caseCalendar.close();
   $('new-case').disabled=passiveMail||!session;
   renderCounts();updateFilterSummary();if(listError){$('case-list').innerHTML=errorBlock(listError,'案件一覧');return;}
@@ -143,7 +146,7 @@ function renderList(){
         trade.accepted_estimate_version&&'同意 '+estimateVersion(trade.accepted_estimate_version),
         trade.billing_id&&billingBalanceLabel(trade)].filter(Boolean).join(' / ')
       : c.case_type==='PA_EVENT'?(c.commercialSummary===undefined?'商務取得中…':'商務未取得'):'';
-    html+=`<button class="case ${c.id===selected?'selected':''}" data-case="${escape(c.id)}" aria-pressed="${c.id===selected}"><span class="caldate">${escape(shortDate(d))}<small>${escape(d?d.slice(0,4):'')}</small></span><span style="min-width:0"><span class="casename" title="${escape(privateText(c.event_name||'イベント名未設定'))}"><span class="case-name-track"><span>${tx(c.event_name||'イベント名未設定')}</span><span aria-hidden="true" hidden>${tx(c.event_name||'イベント名未設定')}</span></span></span><span class="caseline" style="display:block">${tx(c.organization_name||c.customer_name||c.contact_name||'顧客未設定')}</span>${a.label!==statusText(c)?'<span class="casefoot">'+(a.needsReview===true?'<span class="newdot" aria-label="顧客返信未確認"></span>':'')+'<span>'+escape(a.label)+'</span></span>':''}${commerce?`<span class="caseline" style="display:block">${escape(commerce)}</span>`:''}</span><span class="rightbadges"><span class="tiny ${statusColor(c)==='green'?'success':statusColor(c)==='amber'?'warning':'neutral'}">${escape(statusText(c))}</span>${a.needsReview===true?'<span class="tiny new">返信未確認</span>':''}</span></button>`;
+    html+=`<button class="case ${c.id===selected?'selected':''}" style="border-left:4px solid ${caseColor(c.id)}" data-case="${escape(c.id)}" aria-pressed="${c.id===selected}"><span class="caldate">${escape(shortDate(d))}<small>${escape(d?d.slice(0,4):'')}</small></span><span style="min-width:0"><span class="casename" title="${escape(privateText(c.event_name||'イベント名未設定'))}"><span class="case-name-track"><span>${tx(c.event_name||'イベント名未設定')}</span><span aria-hidden="true" hidden>${tx(c.event_name||'イベント名未設定')}</span></span></span><span class="caseline" style="display:block">${tx(c.organization_name||c.customer_name||c.contact_name||'顧客未設定')}</span>${a.label!==statusText(c)?'<span class="casefoot">'+(a.needsReview===true?'<span class="newdot" aria-label="顧客返信未確認"></span>':'')+'<span>'+escape(a.label)+'</span></span>':''}${commerce?`<span class="caseline" style="display:block">${escape(commerce)}</span>`:''}</span><span class="rightbadges"><span class="tiny ${statusColor(c)==='green'?'success':statusColor(c)==='amber'?'warning':'neutral'}">${escape(statusText(c))}</span>${a.needsReview===true?'<span class="tiny new">返信未確認</span>':''}</span></button>`;
   }
   $('case-list').innerHTML=html||'<div class="empty-state">該当する案件はありません</div>';
   caseNames.mount($('case-list'));
@@ -986,11 +989,23 @@ function schedule(c){
   return `<div class="toolbar">${button('‹ 概要に戻る','overview','quiet')}${flag('amber','日程調整')}</div>
     <div class="schedule-hero"><strong>${escape(statusText(c))}</strong></div>
     <div class="facts">${fact('確保日',p.confirmed_event_date)}${fact('確保時間',p.confirmed_event_time)}${fact('予約確定',p.booking_confirmed_on)}</div>
+    ${detail.eventDateHelp&&!passiveMail?`<div class="inlinebtns">${button('開催日管理を開く','','quiet',true)}</div>`:''}
+    ${appointmentSection(c)}
     <div class="group"><h2 class="sectiontitle">URL・期限・失効状態</h2>${tokens}</div>
     <div class="group"><h2 class="sectiontitle">顧客回答</h2>${answers}</div>
     <div class="group"><h2 class="sectiontitle">日程案内・確定通知</h2>${notices}</div>
     ${detail.scheduleNotice?`<p class="notice" role="status">${escape(detail.scheduleNotice)}</p>`:''}
     <div class="inlinebtns" style="margin-top:12px">${linkActions}${mailActions}</div>`;
+}
+function appointmentSection(c){
+  const records=appointments.filter(row=>row.inquiry_id===c.id);
+  const list=records.map(row=>`<div class="record" style="border-left:4px solid ${caseColor(c.id)}"><strong>${tx(row.title)}</strong><div>${escape(row.appointment_date)} ${escape(row.start_time.slice(0,5))}${row.end_time?'–'+escape(row.end_time.slice(0,5)):''}</div>${row.location?`<div>${tx(row.location)}</div>`:''}${row.memo?`<div>${tx(row.memo)}</div>`:''}${passiveMail?'':`<button type="button" class="lightbtn" data-appointment-edit="${escape(row.id)}">編集</button> <button type="button" class="lightbtn" data-appointment-delete="${escape(row.id)}">削除</button>`}</div>`).join('');
+  let form='';
+  if(appointmentEditor&&!passiveMail){
+    const row=appointmentEditor,options=cases.filter(item=>!item.deleted_at).map(item=>`<option value="${escape(item.id)}" ${item.id===(row.case_id||c.id)?'selected':''}>${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('');
+    form=`<form id="appointment-form"><label class="field">案件 <select name="case_id" ${row.id?'disabled':''}>${options}</select></label><label class="field">予定名 <input name="title" maxlength="200" required value="${escape(row.title||'')}"></label><label class="field">日付 <input name="appointment_date" type="date" required value="${escape(row.appointment_date||'')}"></label><label class="field">開始時間 <input name="start_time" type="time" required value="${escape((row.start_time||'').slice(0,5))}"></label><label class="field">終了時間 <input name="end_time" type="time" value="${escape((row.end_time||'').slice(0,5))}"></label><label class="field">場所 <input name="location" maxlength="500" value="${escape(row.location||'')}"></label><label class="field">メモ <textarea name="memo" maxlength="4000">${escape(row.memo||'')}</textarea></label><div class="inlinebtns"><button class="action blue" type="submit">保存</button><button class="action quiet" type="button" data-appointment-cancel>キャンセル</button></div><p id="appointment-status" role="status"></p></form>`;
+  }
+  return `<div class="group"><h2 class="sectiontitle">案件関連予定</h2>${appointmentError?'<p role="status">予定を取得できませんでした。更新して再確認してください。</p>':list}${!passiveMail&&!appointmentEditor?'<button type="button" class="action quiet" data-appointment-new>予定を追加</button>':''}${form}</div>`;
 }
 function protectAudit(value,key=''){
   if(/amount|price|total|balance|subtotal|fee|cost|金額|請求額|見積額/i.test(key)&&value!==null&&value!==undefined)return typeof value==='number'||/^\d+(?:\.\d+)?$/.test(String(value))?privateMoney(Number(value)):privateText(value);
@@ -1143,7 +1158,7 @@ function render(){
     node.getClientRects().length&&node.getBoundingClientRect().bottom>viewportTop):null;
   const anchorTop=anchor?.getBoundingClientRect().top;
   resetPrivacy();disposePreviews();renderHeader();renderInspector();
-  const c=current();if(!c){central.innerHTML='<div class="empty-state">案件を選択すると、保存済みの実案件情報を表示します。</div>';return;}
+  const c=current();if(!c){central.innerHTML=pendingAppointmentDate&&!passiveMail?`<div class="group"><h2>予定を追加する案件を選択</h2><select id="appointment-case-choice"><option value="">案件を選択</option>${cases.map(item=>`<option value="${escape(item.id)}">${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('')}</select></div>`:'<div class="empty-state">案件を選択すると、保存済みの実案件情報を表示します。</div>';return;}
   const html=({overview,conversation,schedule,estimate,formal,invoice,documents,history}[tab]||overview)(c);
   central.innerHTML='<div id="delivery-warning">'+deliveryWarning(c)+'</div>'+html;
   if(detail.commercialPanel) ($('commercial-actions-host')||central).append(detail.commercialPanel.panel);
@@ -1288,7 +1303,7 @@ async function checkLiveMail(){
 async function selectCase(id,{restoreTab=false}={}){
   if(!cases.some(c=>c.id===id))return;
   const priorTab=restoreTab?new URL(location.href).searchParams.get('tab'):null;
-  ++selectionEpoch;abortRequests();clearDetail();selected=id;replyState.setCase(id);
+  ++selectionEpoch;abortRequests();clearDetail();appointmentEditor=null;selected=id;replyState.setCase(id);
   tab=CASE_TABS.has(priorTab)?priorTab:'overview';
   persistCaseView();const epoch=selectionEpoch;
   renderList();render();
@@ -1306,10 +1321,16 @@ async function refresh({openCaseId,skipRecontact=false}={}){
   renderList();render();$('case-list').innerHTML='<div class="load-state">案件一覧を取得中…</div>';$('refresh-cases').disabled=true;
   const summaries=commercialRead('summary',null,{track:commercialListRequests}).then(rows=>
     Array.isArray(rows)?new Map(rows.map(row=>[row.inquiry_id,row])):new Map(),()=>new Map());
+  const ownerId=session?.user?.id;
+  const appointmentRead=integration.readAppointments?.(ownerId).then(rows=>({rows}),()=>({error:true}))||Promise.resolve({error:true});
   try{
     let [list,att]=await Promise.allSettled([api('/data/cases'),api('/data/attention')]);
     if(epoch!==listEpoch)return;
     if(list.status!=='fulfilled')throw list.reason;
+    const appointmentResult=await appointmentRead;
+    if(epoch!==listEpoch)return;
+    appointmentError=appointmentResult.error||null;
+    appointments=appointmentResult.rows||[];
     const ownList=()=>epoch===listEpoch;
     const closedIds=list.value.cases.filter(c=>c.recontact_closed_at&&c.status==='closed').map(c=>c.id);
     const caseNotice=$('manual-intake-status');
@@ -1416,6 +1437,7 @@ function openInfo(title,html){
 function signOut(callAuth=true){
   ++authEpoch;++selectionEpoch;++listEpoch;
   session=null;cases=[];selected=null;caseLoad=null;listError=null;attentionError=null;
+  appointments=[];appointmentError=null;appointmentEditor=null;pendingAppointmentDate=null;preferredAppointmentDate=null;
   manualIntake.close();$('drawer-wrap').close();$('manual-intake-status').textContent='';
   for(const controller of replyRequests)controller.abort();replyRequests.clear();
   for(const controller of mailSyncRequests)controller.abort();mailSyncRequests.clear();
@@ -1467,6 +1489,24 @@ $('login-form').addEventListener('submit',async e=>{
   finally{submit.disabled=false;}
 });
 document.addEventListener('click',e=>{
+  if(e.target.closest('[data-appointment-new]')){appointmentEditor={appointment_date:pendingAppointmentDate||preferredAppointmentDate||''};pendingAppointmentDate=null;render();return;}
+  if(e.target.closest('[data-appointment-cancel]')){appointmentEditor=null;pendingAppointmentDate=null;render();return;}
+  const appointmentEdit=e.target.closest('[data-appointment-edit]');
+  if(appointmentEdit&&!passiveMail){const row=appointments.find(item=>item.id===appointmentEdit.dataset.appointmentEdit&&item.inquiry_id===selected);if(row){appointmentEditor={...row};render();}return;}
+  const appointmentDelete=e.target.closest('[data-appointment-delete]');
+  if(appointmentDelete&&!passiveMail){
+    const row=appointments.find(item=>item.id===appointmentDelete.dataset.appointmentDelete&&item.inquiry_id===selected);
+    if(!row)return;
+    if(appointmentDelete.dataset.confirm!=='true'){appointmentDelete.dataset.confirm='true';appointmentDelete.textContent='この予定を削除する';return;}
+    const id=selected,epoch=selectionEpoch,ownerId=session?.user?.id;
+    const stillCurrent=()=>selected===id&&selectionEpoch===epoch&&session?.user?.id===ownerId;
+    appointmentDelete.disabled=true;
+    void integration.deleteAppointment({ownerId,stillCurrent,caseId:id,appointment:row}).then(()=>{
+      if(session?.user?.id!==ownerId)return;
+      appointments=appointments.filter(item=>item.id!==row.id);renderList();if(stillCurrent())render();
+    }).catch(()=>{if(stillCurrent())appointmentDelete.textContent='削除結果を更新して確認してください';});
+    return;
+  }
   if(e.target.closest('[data-action="case-basics"]')){openCaseBasics();return;}
   if(e.target.closest('[data-action="case-memo"]')){openCaseBasics(true);return;}
   if(e.target.closest('[data-action="schedule-issue"]')){openScheduleLink('issue');return;}
@@ -1508,6 +1548,35 @@ document.addEventListener('click',e=>{
   const feature=e.target.closest('[data-feature]');if(feature){featureJump(feature.dataset.feature);return;}
   const a=e.target.closest('[data-action]');if(a&&!a.disabled){if(a.dataset.action==='mark-read'){void markSelectedMailHandled();return;}if(a.dataset.action==='mail-sync'){void syncSelectedMail();return;}if(a.dataset.action==='mail-live'){checkLiveMail();return;}if(a.dataset.action==='mail-link'){threadLink.show();return;}if(a.dataset.action==='commercial-actions'){void openDeskCommercial();return;}setTab(a.dataset.action);return;}
   const top=e.target.closest('[data-top]');if(top)setTab(top.dataset.top==='files'?'documents':top.dataset.top==='inbox'?'conversation':'overview');
+});
+document.addEventListener('change',e=>{
+  if(e.target.closest('#appointment-form')&&appointmentEditor&&e.target.name)appointmentEditor[e.target.name]=e.target.value;
+  if(e.target.id!=='appointment-case-choice'||!e.target.value)return;
+  const id=e.target.value,day=pendingAppointmentDate;
+  void selectCase(id).then(()=>{if(selected!==id)return;appointmentEditor={appointment_date:day};pendingAppointmentDate=null;setTab('schedule');});
+});
+document.addEventListener('input',e=>{
+  if(e.target.closest('#appointment-form')&&appointmentEditor&&e.target.name)appointmentEditor[e.target.name]=e.target.value;
+});
+document.addEventListener('submit',e=>{
+  if(e.target.id!=='appointment-form')return;
+  e.preventDefault();
+  const form=e.target,values=new FormData(form),id=selected,epoch=selectionEpoch,ownerId=session?.user?.id;
+  const caseId=appointmentEditor?.id?id:String(values.get('case_id')||'');
+  const previous=appointmentEditor?.id?appointments.find(item=>item.id===appointmentEditor.id&&item.inquiry_id===id):null;
+  if(!caseId||appointmentEditor?.id&&!previous)return;
+  const stillCurrent=()=>selected===id&&selectionEpoch===epoch&&session?.user?.id===ownerId;
+  const appointment=Object.fromEntries(['title','appointment_date','start_time','end_time','location','memo'].map(key=>[key,String(values.get(key)||'').trim()]));
+  const submit=form.querySelector('[type="submit"]'),status=form.querySelector('#appointment-status');
+  if(appointment.end_time&&appointment.end_time<appointment.start_time){status.textContent='終了時間は開始時間以降にしてください。';return;}
+  submit.disabled=true;
+  void integration.saveAppointment({ownerId,stillCurrent,caseId,appointment,previous}).then(async saved=>{
+    if(session?.user?.id!==ownerId)return;
+    appointments=appointments.filter(item=>item.id!==saved.id).concat(saved).sort((a,b)=>a.appointment_date.localeCompare(b.appointment_date)||a.start_time.localeCompare(b.start_time));
+    if(!stillCurrent()){renderList();return;}
+    appointmentEditor=null;pendingAppointmentDate=null;
+    if(caseId!==id){await selectCase(caseId);if(selected===caseId)setTab('schedule');}else{renderList();render();}
+  }).catch(()=>{if(stillCurrent())status.textContent='保存結果を更新して確認してください。';});
 });
 for(const id of ['search','order','filter','type-filter','status-filter','year-filter','step-filter'])$(id).addEventListener(id==='search'?'input':'change',()=>{resetPrivacy();renderList();});
 $('refresh-cases').onclick=refresh;$('sign-out').onclick=signOut;$('open-schedule').onclick=()=>setTab('schedule');$('open-portal').onclick=()=>resetPrivacy();

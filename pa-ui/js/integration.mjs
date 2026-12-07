@@ -22,6 +22,39 @@ export async function updateScheduleLink({ownerId,stillCurrent,input}){
   if(error)throw Error(error.message||'schedule_readback_required');
   return data;
 }
+export async function readAppointments(ownerId){
+  const session=await workspaceAuth.restore();
+  if(session?.user?.id!==ownerId)throw Error('login_required');
+  const records=[];
+  for(let offset=0;;offset+=500){
+    const {data,error}=await client.from('pa_case_appointments').select('*')
+      .order('appointment_date').order('start_time').order('id').range(offset,offset+499);
+    if(error||!Array.isArray(data))throw Error('appointments_read_failed');
+    records.push(...data);
+    if(data.length<500)return records;
+  }
+}
+export async function saveAppointment({ownerId,stillCurrent,caseId,appointment,previous}){
+  const session=await workspaceAuth.restore();
+  if(session?.user?.id!==ownerId||!stillCurrent())throw Error('login_required');
+  const values={title:appointment.title,appointment_date:appointment.appointment_date,
+    start_time:appointment.start_time,end_time:appointment.end_time||null,
+    location:appointment.location||null,memo:appointment.memo||null};
+  const query=previous
+    ? client.from('pa_case_appointments').update(values).eq('id',previous.id)
+      .eq('inquiry_id',caseId).eq('updated_at',previous.updated_at)
+    : client.from('pa_case_appointments').insert({...values,inquiry_id:caseId});
+  const {data,error}=await query.select().maybeSingle();
+  if(error||!data)throw Error('appointment_save_failed');
+  return data;
+}
+export async function deleteAppointment({ownerId,stillCurrent,caseId,appointment}){
+  const session=await workspaceAuth.restore();
+  if(session?.user?.id!==ownerId||!stillCurrent())throw Error('login_required');
+  const {data,error}=await client.from('pa_case_appointments').delete().eq('id',appointment.id)
+    .eq('inquiry_id',caseId).eq('updated_at',appointment.updated_at).select('id').maybeSingle();
+  if(error||!data)throw Error('appointment_delete_failed');
+}
 export function readUrl(path){
   if(path==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
   const caseId=/^\/data\/desk-commercial-case\/([a-f0-9-]{36})$/iu.exec(path)?.[1];
