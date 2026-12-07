@@ -28,7 +28,7 @@ export async function readAppointments(ownerId){
   const records=[];
   for(let offset=0;;offset+=500){
     const {data,error}=await client.from('pa_case_appointments').select('*')
-      .order('appointment_date').order('start_time').order('id').range(offset,offset+499);
+      .order('appointment_date').order('start_time',{nullsFirst:false}).order('id').range(offset,offset+499);
     if(error||!Array.isArray(data))throw Error('appointments_read_failed');
     records.push(...data);
     if(data.length<500)return records;
@@ -38,7 +38,7 @@ export async function saveAppointment({ownerId,stillCurrent,caseId,appointment,p
   const session=await workspaceAuth.restore();
   if(session?.user?.id!==ownerId||!stillCurrent())throw Error('login_required');
   const values={title:appointment.title,appointment_date:appointment.appointment_date,
-    start_time:appointment.start_time,end_time:appointment.end_time||null,
+    start_time:appointment.start_time||null,end_time:appointment.end_time||null,
     location:appointment.location||null,memo:appointment.memo||null};
   const query=previous
     ? client.from('pa_case_appointments').update(values).eq('id',previous.id)

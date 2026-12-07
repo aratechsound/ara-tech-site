@@ -16,6 +16,7 @@ const cases=[{id:a,event_name:'メイクイベント',event_date:'2026-12-26'},
 let appointments=[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',inquiry_id:a,title:'事前打ち合わせ',appointment_date:'2026-12-16',start_time:'10:00:00',updated_at:'1'},
   {id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',inquiry_id:c,title:'現地調査 12,000円',appointment_date:'2026-12-16',start_time:'15:00:00',updated_at:'1'}];
 let saveCalls=0;
+let nextId=0;
 
 async function database(){
   const db=new PGlite();
@@ -96,7 +97,7 @@ async function browserTest(){
       const input=JSON.parse(body);
       if(req.method==='DELETE'){appointments=appointments.filter(x=>x.id!==input.id);return json({ok:true});}
       saveCalls++;await new Promise(resolve=>setTimeout(resolve,500));
-      const saved={...input.appointment,inquiry_id:input.caseId,id:input.previous?.id||'dddddddd-dddd-4ddd-8ddd-dddddddddddd',updated_at:String(Date.now())};
+      const saved={...input.appointment,start_time:input.appointment.start_time||null,end_time:input.appointment.end_time||null,inquiry_id:input.caseId,id:input.previous?.id||`fixture-${++nextId}`,updated_at:String(Date.now())};
       appointments=appointments.filter(x=>x.id!==saved.id).concat(saved);return json(saved);
     }
     if(url.pathname==='/pa-ui/js/integration.mjs'){
@@ -176,6 +177,47 @@ async function browserTest(){
     await page.locator('#detail-card').getByText('新規予定').waitFor();
     assert.equal(appointments.find(x=>x.inquiry_id===a).appointment_date,'2026-12-18');
     assert.equal(appointments.find(x=>x.inquiry_id===a).memo,'架空のメモ');
+    for(const [title,start,end] of [['未定予定','',''],['開始のみ','08:00',''],['終了のみ','','12:00'],['両方指定','09:00','10:00']]){
+      await page.locator('[data-appointment-new]').click();
+      const edit=page.locator('#appointment-form');
+      await edit.locator('[name="title"]').fill(title);
+      await edit.locator('[name="start_time"]').fill(start);
+      await edit.locator('[name="end_time"]').fill(end);
+      await edit.getByRole('button',{name:'保存'}).click();
+      await page.locator('#detail-card').getByText(title,{exact:false}).first().waitFor();
+      const saved=appointments.find(x=>x.title===title);
+      assert.equal(saved.start_time,start||null);assert.equal(saved.end_time,end||null);
+    }
+    await page.reload();await calendar.getByText('2026年 12月',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'日程',exact:true}).click();
+    await page.locator('#detail-card').getByText('時刻未定',{exact:false}).first().waitFor();
+    assert(appointments.some(x=>x.title==='終了のみ'&&x.start_time===null&&x.end_time==='12:00'));
+    const unknownId=appointments.find(x=>x.title==='未定予定').id;
+    for(const [start,end] of [['10:00','11:00'],['11:00','12:00'],['','']]){
+      await page.locator(`[data-appointment-edit="${unknownId}"]`).click();
+      const edit=page.locator('#appointment-form');
+      await edit.locator('[name="start_time"]').fill(start);await edit.locator('[name="end_time"]').fill(end);
+      await edit.getByRole('button',{name:'保存'}).click();
+      await edit.waitFor({state:'detached'});
+      await page.locator('#detail-card').getByText('未定予定',{exact:false}).first().waitFor();
+      assert.equal(appointments.find(x=>x.id===unknownId).start_time,start||null);
+      assert.equal(appointments.find(x=>x.id===unknownId).end_time,end||null);
+    }
+    await page.locator(`[data-appointment-edit="${unknownId}"]`).click();
+    await page.locator('#appointment-form [name="start_time"]').fill('15:00');
+    await page.locator('#appointment-form [name="end_time"]').fill('14:00');
+    const previousCalls=saveCalls;
+    await page.locator('#appointment-form').getByRole('button',{name:'保存'}).click();
+    await page.locator('#appointment-status').getByText('終了時間は開始時間以降にしてください。').waitFor();
+    assert.equal(saveCalls,previousCalls);
+    await page.locator('[data-appointment-cancel]').click();
+    await calendar.getByRole('button',{name:'2026-12-18 5件'}).click();
+    await calendar.getByText('開始のみ',{exact:false}).waitFor();
+    const entries=await calendar.locator('.calendar-cases').innerText();
+    assert(entries.indexOf('開始のみ')<entries.indexOf('両方指定'));
+    assert(entries.indexOf('両方指定')<entries.indexOf('未定予定'));
+    appointments=appointments.filter(x=>!['未定予定','開始のみ','終了のみ','両方指定'].includes(x.title));
+    await page.reload();await calendar.getByText('2026年 12月',{exact:true}).waitFor();
     for(const theme of ['dark','light']){
       await page.locator(`[data-theme-choice="${theme}"]`).click();
       const event=calendar.getByRole('button',{name:'2026-12-26 1件'});

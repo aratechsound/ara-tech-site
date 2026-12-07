@@ -6,7 +6,7 @@ import {createGallery,previewError} from './gallery.mjs';
 import {createMailBodyView} from './mail-body-view.mjs';
 import {createMailHtmlView} from './mail-html-view.mjs';
 import {createCaseBasicsEditor} from './case-basics.mjs';
-import {createCaseCalendar,caseColor} from './case-calendar.mjs';
+import {createCaseCalendar,caseColor,appointmentTime,compareAppointmentTimes} from './case-calendar.mjs';
 import {createScheduleLinkEditor} from './schedule-link-editor.mjs';
 import {createManualIntake} from './manual-intake.mjs';
 import {createCaseNameView} from './case-name-view.mjs';
@@ -1012,11 +1012,11 @@ function schedule(c){
 }
 function appointmentSection(c){
   const records=appointments.filter(row=>row.inquiry_id===c.id);
-  const list=records.map(row=>`<div class="record" style="border-left:4px solid ${caseColor(c.id)}"><strong>${tx(row.title)}</strong><div>${escape(row.appointment_date)} ${escape(row.start_time.slice(0,5))}${row.end_time?'–'+escape(row.end_time.slice(0,5)):''}</div>${row.location?`<div>${tx(row.location)}</div>`:''}${row.memo?`<div>${tx(row.memo)}</div>`:''}${passiveMail?'':`<button type="button" class="lightbtn" data-appointment-edit="${escape(row.id)}">編集</button> <button type="button" class="lightbtn" data-appointment-delete="${escape(row.id)}">削除</button>`}</div>`).join('');
+  const list=records.map(row=>`<div class="record" style="border-left:4px solid ${caseColor(c.id)}"><strong>${tx(row.title)}</strong><div>${escape(row.appointment_date)} ${escape(appointmentTime(row))}</div>${row.location?`<div>${tx(row.location)}</div>`:''}${row.memo?`<div>${tx(row.memo)}</div>`:''}${passiveMail?'':`<button type="button" class="lightbtn" data-appointment-edit="${escape(row.id)}">編集</button> <button type="button" class="lightbtn" data-appointment-delete="${escape(row.id)}">削除</button>`}</div>`).join('');
   let form='';
   if(appointmentEditor&&!passiveMail){
     const row=appointmentEditor,options=cases.filter(item=>!item.deleted_at).map(item=>`<option value="${escape(item.id)}" ${item.id===(row.case_id||c.id)?'selected':''}>${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('');
-    form=`<form id="appointment-form"><label class="field">案件 <select name="case_id" ${row.id?'disabled':''}>${options}</select></label><label class="field">予定名 <input name="title" maxlength="200" required value="${escape(row.title||'')}"></label><label class="field">日付 <input name="appointment_date" type="date" required value="${escape(row.appointment_date||'')}"></label><label class="field">開始時間 <input name="start_time" type="time" required value="${escape((row.start_time||'').slice(0,5))}"></label><label class="field">終了時間 <input name="end_time" type="time" value="${escape((row.end_time||'').slice(0,5))}"></label><label class="field">場所 <input name="location" maxlength="500" value="${escape(row.location||'')}"></label><label class="field">メモ <textarea name="memo" maxlength="4000">${escape(row.memo||'')}</textarea></label><div class="inlinebtns"><button class="action blue" type="submit" ${appointmentBusy||appointmentLocked?'disabled':''}>保存</button><button class="action quiet" type="button" data-appointment-cancel ${appointmentBusy?'disabled':''}>キャンセル</button></div><p id="appointment-status" role="status">${appointmentLocked?'保存結果を更新して確認してください。':''}</p></form>`;
+    form=`<form id="appointment-form"><label class="field">案件 <select name="case_id" ${row.id?'disabled':''}>${options}</select></label><label class="field">予定名 <input name="title" maxlength="200" required value="${escape(row.title||'')}"></label><label class="field">日付 <input name="appointment_date" type="date" required value="${escape(row.appointment_date||'')}"></label><label class="field">開始時間 <input name="start_time" type="time" value="${escape((row.start_time||'').slice(0,5))}"></label><label class="field">終了時間 <input name="end_time" type="time" value="${escape((row.end_time||'').slice(0,5))}"></label><label class="field">場所 <input name="location" maxlength="500" value="${escape(row.location||'')}"></label><label class="field">メモ <textarea name="memo" maxlength="4000">${escape(row.memo||'')}</textarea></label><div class="inlinebtns"><button class="action blue" type="submit" ${appointmentBusy||appointmentLocked?'disabled':''}>保存</button><button class="action quiet" type="button" data-appointment-cancel ${appointmentBusy?'disabled':''}>キャンセル</button></div><p id="appointment-status" role="status">${appointmentLocked?'保存結果を更新して確認してください。':''}</p></form>`;
   }
   return `<div class="group"><h2 class="sectiontitle">案件関連予定</h2>${appointmentError?'<p role="status">予定を取得できませんでした。更新して再確認してください。</p>':list}${!passiveMail&&!appointmentEditor?'<button type="button" class="action quiet" data-appointment-new>予定を追加</button>':''}${form}</div>`;
 }
@@ -1584,12 +1584,12 @@ document.addEventListener('submit',e=>{
   const stillCurrent=()=>selected===id&&selectionEpoch===epoch&&session?.user?.id===ownerId;
   const appointment=Object.fromEntries(['title','appointment_date','start_time','end_time','location','memo'].map(key=>[key,String(values.get(key)||'').trim()]));
   const submit=form.querySelector('[type="submit"]'),status=form.querySelector('#appointment-status');
-  if(appointment.end_time&&appointment.end_time<appointment.start_time){status.textContent='終了時間は開始時間以降にしてください。';return;}
+  if(appointment.start_time&&appointment.end_time&&appointment.end_time<appointment.start_time){status.textContent='終了時間は開始時間以降にしてください。';return;}
   appointmentBusy=true;submit.disabled=true;
   void integration.saveAppointment({ownerId,stillCurrent,caseId,appointment,previous}).then(saved=>{
     if(session?.user?.id!==ownerId)return;
     appointmentBusy=false;
-    appointments=appointments.filter(item=>item.id!==saved.id).concat(saved).sort((a,b)=>a.appointment_date.localeCompare(b.appointment_date)||a.start_time.localeCompare(b.start_time));
+    appointments=appointments.filter(item=>item.id!==saved.id).concat(saved).sort((a,b)=>a.appointment_date.localeCompare(b.appointment_date)||compareAppointmentTimes(a,b));
     if(!stillCurrent()){renderList();return;}
     appointmentEditor=null;pendingAppointmentDate=null;
     if(caseId!==id){const nextEpoch=selectionEpoch+1;void selectCase(caseId).then(()=>{if(selected===caseId&&selectionEpoch===nextEpoch)setTab('schedule');});}else{renderList();render();}
