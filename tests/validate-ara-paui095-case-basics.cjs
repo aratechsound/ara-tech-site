@@ -10,7 +10,7 @@ const first = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
 const held = '33333333-3333-4333-8333-333333333333';
 const outsider = '44444444-4444-4444-8444-444444444444';
-const keys = new Set(['customer_name','organization_name','phone','event_name','venue','internal_memo']);
+const keys = new Set(['customer_name','email','organization_name','phone','event_name','venue','internal_memo']);
 
 async function main(){
   const {db,actor,state}=await createFixture();
@@ -111,7 +111,7 @@ async function main(){
     const submit=dialog.getByRole('button',{name:'基本情報を保存',exact:true});
     await open(first);
     await edit.click();
-    assert.equal(await dialog.locator('[name=email],[name=status],[name=event_date]').count(),0);
+    assert.equal(await dialog.locator('[name=status],[name=event_date]').count(),0);
     assert(await dialog.evaluate(node=>node.getBoundingClientRect().width<=innerWidth));
     await submit.click();
     await dialog.getByText('変更はありません。',{exact:true}).waitFor();
@@ -177,6 +177,21 @@ async function main(){
     assert.equal(await edit.count(),0);
     await page.locator('[data-tab="documents"]').click();
     assert.equal(await manager.count(),0);
+    const noEmail='66666666-6666-4666-8666-666666666666';
+    await db.query("insert into pa_inquiries(id,customer_name,email,submission_source) values($1,'架空担当者',null,'manual')",[noEmail]);
+    await open(noEmail);
+    await edit.click();
+    await dialog.getByLabel('メールアドレス').fill('new@example.invalid');
+    await submit.click();
+    await dialog.waitFor({state:'detached'});
+    assert.equal((await find(noEmail)).email,'new@example.invalid');
+    await page.reload();
+    await edit.click();
+    assert.equal(await dialog.getByLabel('メールアドレス').inputValue(),'new@example.invalid');
+    await dialog.getByLabel('メールアドレス').fill('changed@example.invalid');
+    await submit.click();
+    await dialog.waitFor({state:'detached'});
+    assert.equal((await find(noEmail)).email,'changed@example.invalid');
     assert.deepEqual(unexpected,[]);
     assert.deepEqual(errors,[]);
     assert.equal(state.sendCount,0);

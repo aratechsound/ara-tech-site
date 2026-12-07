@@ -1,5 +1,6 @@
 const fields = [
   {key:'customer_name',label:'お客様名・担当者名',max:160,required:true},
+  {key:'email',label:'メールアドレス',max:320,type:'email'},
   {key:'organization_name',label:'団体・会社名',max:200},
   {key:'phone',label:'電話',max:60,type:'tel'},
   {key:'event_name',label:'イベント名',max:240},
@@ -14,7 +15,8 @@ export async function saveCaseBasics(client,{id,revision,changes,stillCurrent}){
   if(!caseIdPattern.test(id)||!Number.isSafeInteger(revision)||revision<1||!entries.length||
     entries.some(([key,value])=>{
       const field=allowlist.get(key);
-      return !field||(value===null?field.required:typeof value!=='string'||!value.trim()||value.length>field.max);
+      return !field||(value===null?field.required:typeof value!=='string'||!value.trim()||value.length>field.max||
+        (key==='email'&&!/^[^\s@]+@[^\s@]+$/u.test(value)));
     }))throw Error('invalid_case_basics');
   if(!stillCurrent())throw Error('case_changed');
   const {data,error}=await client.from('pa_inquiries').update(changes)
@@ -66,7 +68,7 @@ export function createCaseBasicsEditor(){
         if(field.type==='textarea')input.rows=8;
         input.name=field.key;
         input.maxLength=field.max;
-        input.required=Boolean(field.required);
+        input.required=Boolean(field.required||(field.key==='email'&&inquiry.submission_source==='public_form'));
         input.value=original[field.key]=inquiry[field.key]??'';
         label.append(input);
         inputs.append(label);

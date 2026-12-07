@@ -117,7 +117,6 @@ async function main(){
     const fill=async(name,kind)=>{
       await dialog.getByLabel('案件種別').selectOption(kind);
       await dialog.getByLabel('お客様名・担当者名').fill(name);
-      await dialog.getByLabel('メールアドレス').fill('customer@example.invalid');
     };
     await openAdd();
     assert.equal(context.pages().length,1);
@@ -168,6 +167,8 @@ async function main(){
     ]);
     assert.deepEqual(await results('select inquiry_id from pa_case_progress'),[{inquiry_id:attempts[0]}]);
     const [received]=await results('select received_at from pa_inquiries where id=$1',[attempts[0]]);
+    assert.equal((await results('select email from pa_inquiries where id=$1',[attempts[0]]))[0].email,null);
+    await assert.rejects(()=>db.query("insert into pa_inquiries(customer_name,email,submission_source,submission_key) values ('Fixture',null,'public_form','77777777-7777-4777-8777-777777777777')"),{code:'23514',constraint:'pa_inquiries_public_email_required'});
     assert.equal(new Date(received.received_at).toISOString(),'2026-11-17T22:30:00.000Z');
     assert.equal((await results('select * from pa_inquiry_audit')).length,2);
     assert.equal((await results('select * from pa_email_deliveries')).length,0);

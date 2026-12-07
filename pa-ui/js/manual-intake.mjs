@@ -23,8 +23,8 @@ export async function manualIntakeRequest(client,{id,ownerId,values,stillCurrent
     const {case_type,event_date,received_at}=values;
     const receivedTime=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(received_at)
       ?new Date(received_at+':00+09:00'):null;
-    if(!Object.hasOwn(caseTypes,case_type)||!fields.customer_name||!fields.email||
-      !/^[^\s@]+@[^\s@]+$/u.test(fields.email)||
+    if(!Object.hasOwn(caseTypes,case_type)||!fields.customer_name||
+      (fields.email&&!/^[^\s@]+@[^\s@]+$/u.test(fields.email))||
       !Number.isFinite(receivedTime?.valueOf())||
       (event_date&&!/^\d{4}-\d{2}-\d{2}$/u.test(event_date)))throw Error('invalid_manual_intake');
     const {error}=await client.from('pa_inquiries').insert({
@@ -67,7 +67,7 @@ export function createManualIntake(){
           <label>受付日時（JST）<input name="received_at" type="datetime-local" required></label>
           <label>案件種別<select name="case_type" required><option value="">選択してください</option></select></label>
           <label>お客様名・担当者名<input name="customer_name" required></label>
-          <label>メールアドレス<input name="email" type="email" required></label>
+          <label>メールアドレス（任意）<input name="email" type="email"></label>
           <label>団体・会社名<input name="organization_name"></label>
           <label>電話<input name="phone" type="tel"></label>
           <label>イベント名<input name="event_name"></label>

@@ -35,7 +35,7 @@ export function createIntakeComposer({inquiry, draft, requestPreview, send, clos
   const status = form.querySelector('[role=status]');
   const saved = draft?.read();
   const defaultSubject = ('お問い合わせについて｜' + inquiry.inquiry_number).slice(0, 240);
-  recipient.value = inquiry.email.trim();
+  recipient.value = (inquiry.email || '').trim();
   subject.value = saved?.subject ?? defaultSubject;
   body.value = saved?.body ?? '';
   const mailReview = createMailReview(review.querySelector('iframe'));

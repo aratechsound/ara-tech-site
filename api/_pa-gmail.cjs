@@ -365,7 +365,10 @@ const deliveryThreadCandidates = async (inquiryId, fetchImpl) => {
     return Array.isArray(rows) ? rows : [];
 };
 const equalText = (left, right) => String(left || "").replace(/\s+/gu, " ").trim() === String(right || "").replace(/\s+/gu, " ").trim();
-const sameAddress = (left, right) => safeAddress(left).toLowerCase() === safeAddress(right).toLowerCase();
+const sameAddress = (left, right) => {
+    const a = safeAddress(left), b = safeAddress(right);
+    return EMAIL.test(a) && EMAIL.test(b) && a.toLowerCase() === b.toLowerCase();
+};
 const deliveryMatchesMessage = (delivery, message) => {
     const normalized = normalizeMessage(message);
     const deliveryTime = Date.parse(String(delivery.sent_at || ""));

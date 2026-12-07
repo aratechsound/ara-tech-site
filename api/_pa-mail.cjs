@@ -507,6 +507,7 @@ const encodeAttachmentDataLines = (data) => Buffer.from(String(data || ""), "bas
 
 const buildRawMessage = ({ to, cc = [], subject, body, messageType, replyHeaders = {}, attachments = [], messageId = null, config = mailConfig() }) => {
     const recipient = cleanHeader(to);
+    if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(recipient)) throw new Error("invalid_recipient");
     const carbonCopy = (Array.isArray(cc) ? cc : String(cc || "").split(","))
         .map((value) => cleanHeader(value, 320))
         .filter((value, index, values) => value.toLowerCase() !== recipient.toLowerCase()
