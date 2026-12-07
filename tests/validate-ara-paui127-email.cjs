@@ -11,6 +11,7 @@ async function main() {
   await manualIntakeRequest(client,{id,values,stillCurrent:()=>true});
   assert.equal(inserted.email,null);
   await assert.rejects(()=>manualIntakeRequest(client,{id,values:{...values,email:'invalid'},stillCurrent:()=>true}),/invalid_manual_intake/);
+  await assert.rejects(()=>manualIntakeRequest(client,{id,values:{...values,email:'bad@host'},stillCurrent:()=>true}),/invalid_manual_intake/);
   await assert.rejects(()=>saveCaseBasics(client,{id,revision:1,changes:{email:'invalid'},stillCurrent:()=>true}),/invalid_case_basics/);
   for (const to of ['',null,'invalid','bad@host']) {
     assert.throws(()=>buildRawMessage({to,subject:'test',body:'test',messageType:'customer_receipt',config:{}}),/invalid_header|invalid_recipient/);

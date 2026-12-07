@@ -16,7 +16,7 @@ export async function saveCaseBasics(client,{id,revision,changes,stillCurrent}){
     entries.some(([key,value])=>{
       const field=allowlist.get(key);
       return !field||(value===null?field.required:typeof value!=='string'||!value.trim()||value.length>field.max||
-        (key==='email'&&!/^[^\s@]+@[^\s@]+$/u.test(value)));
+        (key==='email'&&!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(value)));
     }))throw Error('invalid_case_basics');
   if(!stillCurrent())throw Error('case_changed');
   const {data,error}=await client.from('pa_inquiries').update(changes)

@@ -24,7 +24,7 @@ export async function manualIntakeRequest(client,{id,ownerId,values,stillCurrent
     const receivedTime=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/u.test(received_at)
       ?new Date(received_at+':00+09:00'):null;
     if(!Object.hasOwn(caseTypes,case_type)||!fields.customer_name||
-      (fields.email&&!/^[^\s@]+@[^\s@]+$/u.test(fields.email))||
+      (fields.email&&!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(fields.email))||
       !Number.isFinite(receivedTime?.valueOf())||
       (event_date&&!/^\d{4}-\d{2}-\d{2}$/u.test(event_date)))throw Error('invalid_manual_intake');
     const {error}=await client.from('pa_inquiries').insert({
