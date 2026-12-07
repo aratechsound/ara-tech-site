@@ -8,7 +8,7 @@ const migrations = ['2026-07-23-pa-inquiry-management.sql','2026-07-23-pa-public
 migrations.push('20261119074600_paui106_gmail_attempts.sql','20261119091848_paui107_owner_mail_resend.sql','20261204030208_paui114_reply_audit_recovery.sql','20261204030535_paui114_intake_attachment_evidence.sql','20261204031517_paui114_reply_confirmation_lock.sql','20261204033604_paui114_billing_payment_dates.sql','20261204034220_paui114_desk_commercial_summary.sql','20261204035704_paui114_paid_case_reopen.sql');
 migrations.push('20261204041523_paui114_schedule_link_workflow.sql');
 migrations.push('20261204042810_paui114_preserve_legacy_order_evidence.sql');
-migrations.push('20261207202809_paui127_optional_manual_email.sql');
+migrations.push('20261208010100_paui127_optional_manual_email.sql');
 const json = (data,status=200) => ({ok:status>=200&&status<300,status,json:async()=>data});
 const ident = s => { if(!/^[a-z_][a-z0-9_]*$/.test(s)) throw Error('invalid fixture identifier'); return s; };
 async function createFixture() {
