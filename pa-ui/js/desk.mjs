@@ -107,7 +107,17 @@ const caseCalendar=createCaseCalendar({displayText:privateText,
   onSelect:id=>void selectCase(id),
   onPick:day=>{preferredAppointmentDate=day;},
   onCreate:day=>{if(passiveMail||appointmentBusy||appointmentLocked)return;pendingAppointmentDate=day;if(current()){appointmentEditor={appointment_date:day};setTab('schedule');}else render();},
-  onEdit:async(id,appointment)=>{if(appointmentBusy||appointmentLocked)return;await selectCase(id);if(selected!==id)return;setTab('schedule');if(appointment&&!passiveMail){appointmentEditor={...appointment};render();}else if(!appointment){detail.eventDateHelp=true;render();}}
+  onEdit:async(id,appointment)=>{
+    if(appointmentBusy||appointmentLocked)return;
+    const epoch=selectionEpoch+1;
+    await selectCase(id);
+    if(selected!==id||selectionEpoch!==epoch)return;
+    setTab('schedule');
+    if(appointment&&!passiveMail){
+      const latest=appointments.find(row=>row.id===appointment.id&&row.inquiry_id===id);
+      if(latest){appointmentEditor={...latest};render();}
+    }else if(!appointment){detail.eventDateHelp=true;render();}
+  }
 });
 const caseNames=createCaseNameView();
 let mailGalleries=[];
@@ -1555,8 +1565,8 @@ document.addEventListener('click',e=>{
 document.addEventListener('change',e=>{
   if(e.target.closest('#appointment-form')&&appointmentEditor&&e.target.name)appointmentEditor[e.target.name]=e.target.value;
   if(e.target.id!=='appointment-case-choice'||!e.target.value)return;
-  const id=e.target.value,day=pendingAppointmentDate;
-  void selectCase(id).then(()=>{if(selected!==id)return;appointmentEditor={appointment_date:day};pendingAppointmentDate=null;setTab('schedule');});
+  const id=e.target.value,day=pendingAppointmentDate,epoch=selectionEpoch+1;
+  void selectCase(id).then(()=>{if(selected!==id||selectionEpoch!==epoch)return;appointmentEditor={appointment_date:day};pendingAppointmentDate=null;setTab('schedule');});
 });
 document.addEventListener('input',e=>{
   if(e.target.closest('#appointment-form')&&appointmentEditor&&e.target.name)appointmentEditor[e.target.name]=e.target.value;
@@ -1580,7 +1590,7 @@ document.addEventListener('submit',e=>{
     appointments=appointments.filter(item=>item.id!==saved.id).concat(saved).sort((a,b)=>a.appointment_date.localeCompare(b.appointment_date)||a.start_time.localeCompare(b.start_time));
     if(!stillCurrent()){renderList();return;}
     appointmentEditor=null;pendingAppointmentDate=null;
-    if(caseId!==id){void selectCase(caseId).then(()=>{if(selected===caseId)setTab('schedule');});}else{renderList();render();}
+    if(caseId!==id){const nextEpoch=selectionEpoch+1;void selectCase(caseId).then(()=>{if(selected===caseId&&selectionEpoch===nextEpoch)setTab('schedule');});}else{renderList();render();}
   }).catch(()=>{appointmentLocked=true;if(stillCurrent())status.textContent='保存結果を更新して確認してください。';}).finally(()=>{appointmentBusy=false;});
 });
 for(const id of ['search','order','filter','type-filter','status-filter','year-filter','step-filter'])$(id).addEventListener(id==='search'?'input':'change',()=>{resetPrivacy();renderList();});
