@@ -15,6 +15,7 @@ const cases=[{id:a,event_name:'メイクイベント',event_date:'2026-12-26'},
   .map(item=>({...item,inquiry_number:item.id,status:'new_inquiry',case_type:'PA_EVENT'}));
 let appointments=[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',inquiry_id:a,title:'事前打ち合わせ',appointment_date:'2026-12-16',start_time:'10:00:00',updated_at:'1'},
   {id:'cccccccc-cccc-4ccc-8ccc-cccccccccccc',inquiry_id:c,title:'現地調査',appointment_date:'2026-12-16',start_time:'15:00:00',updated_at:'1'}];
+let saveCalls=0;
 
 async function database(){
   const db=new PGlite();
@@ -94,6 +95,7 @@ async function browserTest(){
       let body='';for await(const part of req)body+=part;
       const input=JSON.parse(body);
       if(req.method==='DELETE'){appointments=appointments.filter(x=>x.id!==input.id);return json({ok:true});}
+      saveCalls++;await new Promise(resolve=>setTimeout(resolve,500));
       const saved={...input.appointment,inquiry_id:input.caseId,id:input.previous?.id||'dddddddd-dddd-4ddd-8ddd-dddddddddddd',updated_at:String(Date.now())};
       appointments=appointments.filter(x=>x.id!==saved.id).concat(saved);return json(saved);
     }
@@ -143,8 +145,12 @@ async function browserTest(){
     const form=page.locator('#appointment-form');await form.waitFor();
     assert.equal(await form.locator('[name="start_time"]').inputValue(),'10:00');
     await form.locator('[name="start_time"]').fill('11:00');await form.getByRole('button',{name:'保存'}).click();
+    await page.getByRole('button',{name:'日程',exact:true}).click();
+    assert(await page.locator('#appointment-form [type="submit"]').isDisabled());
+    await page.locator('#appointment-form').dispatchEvent('submit');
     await page.locator('#detail-card').getByText('11:00',{exact:false}).first().waitFor();
     assert.equal(appointments.find(x=>x.inquiry_id===a).start_time,'11:00');
+    assert.equal(saveCalls,1);
     await page.reload();await calendar.getByText('2026年 12月',{exact:true}).waitFor();
     await calendar.getByRole('button',{name:'2026-12-16 2件'}).click();
     await calendar.getByText('11:00 事前打ち合わせ').waitFor();
