@@ -7,6 +7,7 @@ import {createMailBodyView} from './mail-body-view.mjs';
 import {createMailHtmlView} from './mail-html-view.mjs';
 import {createCaseBasicsEditor} from './case-basics.mjs';
 import {createCaseCalendar,caseColor,appointmentTime,compareAppointmentTimes} from './case-calendar.mjs';
+import {caseListGroups,groupDisplay} from './case-list-groups.mjs';
 import {createScheduleLinkEditor} from './schedule-link-editor.mjs';
 import {createManualIntake} from './manual-intake.mjs';
 import {createCaseNameView} from './case-name-view.mjs';
@@ -149,9 +150,11 @@ function renderList(){
   else caseCalendar.close();
   $('new-case').disabled=passiveMail||!session;
   renderCounts();updateFilterSummary();if(listError){$('case-list').innerHTML=errorBlock(listError,'案件一覧');return;}
-  const list=visibleCases();let month='',html='';
-  for(const c of list){
-    const d=eventDate(c),group=$('order').value==='event'?(d?d.slice(0,7):'開催日未定'):'';
+  const list=visibleCases();let month='',html=appointmentError?'<div class="read-error" role="status">関連予定を取得できませんでした。案件一覧は不完全です。更新して再確認してください。</div>':'';
+  const rows=caseListGroups(list,appointments);
+  if($('order').value==='received') rows.sort((a,b)=>list.indexOf(a.case)-list.indexOf(b.case)||(a.date||'9999').localeCompare(b.date||'9999'));
+  for(const row of rows){
+    const c=row.case,d=row.date,group=$('order').value==='event'?(d?d.slice(0,7):'開催日未定'):'';
     if(group&&group!==month){month=group;html+=`<div class="month">${escape(group.replace('-','年 '))}${d?'月':''}</div>`;}
     const a=attention(c),trade=c.commercialSummary;
     const commerce=trade
@@ -159,7 +162,8 @@ function renderList(){
         trade.accepted_estimate_version&&'同意 '+estimateVersion(trade.accepted_estimate_version),
         trade.billing_id&&billingBalanceLabel(trade)].filter(Boolean).join(' / ')
       : c.case_type==='PA_EVENT'?(c.commercialSummary===undefined?'商務取得中…':'商務未取得'):'';
-    html+=`<button class="case ${c.id===selected?'selected':''}" style="border-left:4px solid ${caseColor(c.id)}" data-case="${escape(c.id)}" aria-pressed="${c.id===selected}"><span class="caldate">${escape(shortDate(d))}<small>${escape(d?d.slice(0,4):'')}</small></span><span style="min-width:0"><span class="casename" title="${escape(privateText(c.event_name||'イベント名未設定'))}"><span class="case-name-track"><span>${tx(c.event_name||'イベント名未設定')}</span><span aria-hidden="true" hidden>${tx(c.event_name||'イベント名未設定')}</span></span></span><span class="caseline" style="display:block">${tx(c.organization_name||c.customer_name||c.contact_name||'顧客未設定')}</span>${a.label!==statusText(c)?'<span class="casefoot">'+(a.needsReview===true?'<span class="newdot" aria-label="顧客返信未確認"></span>':'')+'<span>'+escape(a.label)+'</span></span>':''}${commerce?`<span class="caseline" style="display:block">${escape(commerce)}</span>`:''}</span><span class="rightbadges"><span class="tiny ${statusColor(c)==='green'?'success':statusColor(c)==='amber'?'warning':'neutral'}">${escape(statusText(c))}</span>${a.needsReview===true?'<span class="tiny new">返信未確認</span>':''}</span></button>`;
+    const {title,time,summary}=groupDisplay(row);
+    html+=`<button class="case ${c.id===selected?'selected':''}" style="border-left:4px solid ${caseColor(c.id)}" data-case="${escape(c.id)}" aria-pressed="${c.id===selected}"><span class="caldate">${escape(shortDate(d))}<small>${escape(d?d.slice(0,4):'')}</small></span><span style="min-width:0"><span class="casename" title="${escape(privateText(title))}"><span class="case-name-track"><span>${tx(title)}</span><span aria-hidden="true" hidden>${tx(title)}</span></span></span><span class="caseline" style="display:block">${tx(c.organization_name||c.customer_name||c.contact_name||'顧客未設定')}　${tx(time)}</span>${summary?`<span class="caseline" style="display:block">${tx(summary)}</span>`:''}${a.label!==statusText(c)?'<span class="casefoot">'+(a.needsReview===true?'<span class="newdot" aria-label="顧客返信未確認"></span>':'')+'<span>'+escape(a.label)+'</span></span>':''}${commerce?`<span class="caseline" style="display:block">${escape(commerce)}</span>`:''}</span><span class="rightbadges"><span class="tiny ${statusColor(c)==='green'?'success':statusColor(c)==='amber'?'warning':'neutral'}">${escape(statusText(c))}</span>${a.needsReview===true?'<span class="tiny new">返信未確認</span>':''}</span></button>`;
   }
   $('case-list').innerHTML=html||'<div class="empty-state">該当する案件はありません</div>';
   caseNames.mount($('case-list'));

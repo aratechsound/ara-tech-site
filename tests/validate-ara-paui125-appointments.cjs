@@ -134,6 +134,10 @@ async function browserTest(){
     await page.goto(`http://127.0.0.1:${server.address().port}/pa-admin.html?case=${a}`);
     const calendar=page.locator('#case-calendar-host');
     await calendar.getByText('2026年 12月',{exact:true}).waitFor();
+    const caseRows=page.locator('#case-list [data-case]');
+    await caseRows.filter({hasText:'事前打ち合わせ'}).waitFor();
+    assert.equal(await caseRows.filter({hasText:'事前打ち合わせ'}).count(),1);
+    assert.equal(await caseRows.count(),5);
     await calendar.getByRole('button',{name:'2026-12-18 0件'}).click();
     await page.waitForTimeout(300);assert.equal(await calendar.locator('.calendar-cases:visible').count(),0);
     await calendar.getByRole('button',{name:'2026-12-18 0件'}).dblclick();
@@ -154,6 +158,7 @@ async function browserTest(){
     await page.locator('#appointment-form').dispatchEvent('submit');
     await page.locator('#detail-card').getByText('11:00',{exact:false}).first().waitFor();
     assert.equal(appointments.find(x=>x.inquiry_id===a).start_time,'11:00');
+    await caseRows.filter({hasText:'事前打ち合わせ'}).getByText(/11:00/).waitFor();
     assert.equal(saveCalls,1);
     await page.reload();await calendar.getByText('2026年 12月',{exact:true}).waitFor();
     await calendar.getByRole('button',{name:'2026-12-16 2件'}).click();
@@ -165,6 +170,7 @@ async function browserTest(){
     await page.getByRole('button',{name:'この予定を削除する'}).click();
     await page.waitForFunction(()=>!document.querySelector('[data-appointment-delete]'));
     assert.equal(appointments.some(x=>x.inquiry_id===a),false);
+    assert.equal(await caseRows.filter({hasText:'事前打ち合わせ'}).count(),0);
     await calendar.getByRole('button',{name:'2026-12-18 0件'}).click();
     await page.waitForTimeout(300);
     await page.locator('[data-appointment-new]').click();
@@ -177,6 +183,7 @@ async function browserTest(){
     await page.locator('#detail-card').getByText('新規予定').waitFor();
     assert.equal(appointments.find(x=>x.inquiry_id===a).appointment_date,'2026-12-18');
     assert.equal(appointments.find(x=>x.inquiry_id===a).memo,'架空のメモ');
+    await caseRows.filter({hasText:'新規予定'}).waitFor();
     for(const [title,start,end] of [['未定予定','',''],['開始のみ','08:00',''],['終了のみ','','12:00'],['両方指定','09:00','10:00']]){
       await page.locator('[data-appointment-new]').click();
       const edit=page.locator('#appointment-form');
