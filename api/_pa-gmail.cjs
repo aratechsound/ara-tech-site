@@ -779,15 +779,19 @@ async function syncRecontactCase(inquiry, actorId, fetchImpl, includeHistory = f
 async function syncRecontactCases({caseIds, actorId}, fetchImpl = fetch) {
     if (!Array.isArray(caseIds) || !caseIds.length || caseIds.length > 4 || caseIds.some(id => !isUuid(id))
         || new Set(caseIds).size !== caseIds.length) throw new Error('invalid_input');
-    const reopened = [], failed = [];
-    for (const id of caseIds) {
+    // Each case has its own revision guard and failure result. The existing
+    // four-case input limit also bounds concurrent Gmail and database reads.
+    const outcomes = await Promise.all(caseIds.map(async id => {
         try {
             const inquiry = await getInquiry(id, fetchImpl);
-            if (inquiry.id === id && inquiry.status === 'closed' && (await syncRecontactCase(inquiry, actorId, fetchImpl))?.state === 'reopened') reopened.push(id);
+            if (inquiry.id === id && inquiry.status === 'closed' && (await syncRecontactCase(inquiry, actorId, fetchImpl))?.state === 'reopened') return 'reopened';
+            return 'unchanged';
         } catch {
-            failed.push(id);
+            return 'failed';
         }
-    }
+    }));
+    const reopened = caseIds.filter((_, index) => outcomes[index] === 'reopened');
+    const failed = caseIds.filter((_, index) => outcomes[index] === 'failed');
     return {reopened,failed};
 }
 const recordSync = async ({ inquiryId, actorId, links, messages }, fetchImpl) => {

@@ -136,6 +136,25 @@ async function verifyDesk(f,id,addReply){
     await f.db.exec('reset role');
     await assert.rejects(f.db.query('select paui124_close_for_recontact($1,$2,1,now(),\'{}\')',[b,a]),/not_authorized/);
     await close(a); await close(b);
+    // Independent case lookups should overlap; a failed case must not block
+    // successful cases in the same bounded batch.
+    let inFlight=0, peak=0;
+    const delayed=async (url,options)=>{
+      if(String(url).includes('/pa_inquiries?')){
+        inFlight++;peak=Math.max(peak,inFlight);
+        try{await new Promise(resolve=>setTimeout(resolve,100));return await f.fetchImpl(url,options);}
+        finally{inFlight--;}
+      }
+      return f.fetchImpl(url,options);
+    };
+    const batch=await syncRecontactCases({caseIds:[a,b],actorId:f.actor},delayed);
+    assert.deepEqual(batch,{reopened:[],failed:[]});
+    assert.equal(peak,2,'independent case reads should overlap');
+    const oneFailure=async (url,options)=>{
+      if(String(url).includes('/pa_inquiries?') && String(url).includes(a)) throw Error('fixture_case_unavailable');
+      return f.fetchImpl(url,options);
+    };
+    assert.deepEqual(await syncRecontactCases({caseIds:[a,b],actorId:f.actor},oneFailure),{reopened:[],failed:[a]});
     assert.equal((await state(a)).status,'closed');
     assert.equal((await state(a)).current_step,null);
     assert.equal((await state(b)).current_step,rowB.current_step);
