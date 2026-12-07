@@ -2,12 +2,15 @@ import {eventDate} from './model.mjs';
 
 export const startTime = entry => String(entry.time || '').match(/(?:^|\D)([01]\d|2[0-3]):([0-5]\d)/)?.slice(1).join(':') || '';
 export function groupDisplay(group) {
-  const entries = group.entries;
+  // An undated time on the parent adds no schedule detail when appointments
+  // already describe the day. Keep the parent row when it is the only entry.
+  const detailed = group.entries.filter(entry => !entry.event || startTime(entry));
+  const entries = detailed.length ? detailed : group.entries;
   const title = entries.length === 1 ? entries[0].title : (group.case.event_name || 'イベント名未設定');
   const times = [...new Set(entries.map(startTime).filter(Boolean))];
   const single = entries[0];
   const time = entries.length === 1 ? (single.event ? single.time : single.time && single.end ? `${single.time.slice(0,5)}–${single.end.slice(0,5)}` : single.time ? `${single.time.slice(0,5)}〜` : single.end ? `終了 ${single.end.slice(0,5)}` : '') || '時刻未定' : times.join(' / ') || '時刻未定';
-  const summary = entries.length > 1 ? [...new Set(entries.map(entry => entry.event ? '案件本体' : entry.title))].join('・') : '';
+  const summary = entries.length > 1 ? [...new Set(entries.map(entry => entry.event ? '開催' : entry.title))].join('・') : '';
   return {title,time,summary};
 }
 
