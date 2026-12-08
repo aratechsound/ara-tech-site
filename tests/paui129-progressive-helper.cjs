@@ -77,6 +77,12 @@ async function benchmarkDesk(f,a,b){
   await page.locator('dialog.case-basics-dialog').waitFor({state:'detached',timeout:30000});
   const saved=(await f.db.query('select customer_name,organization_name from pa_inquiries where id=$1',[active])).rows[0];
   if(saved.customer_name!=='unsaved fixture draft'||saved.organization_name!=='Latest fixture')throw Error('rebased save lost changes');
+  await page.goto(`http://127.0.0.1:${server.address().port}/pa-admin.html`);
+  await page.locator('#case-list [data-case="'+active+'"]').first().click();
+  await f.db.query("update pa_inquiries set revision=revision+1,organization_name='Fresh selected fixture' where id=$1",[active]);
+  await page.locator('#refresh-cases:not([disabled])').waitFor({timeout:30000});
+  const selectedText=await page.locator('#case-list [data-case="'+active+'"].selected').first().innerText();
+  if(!selectedText.includes('Fresh selected fixture'))throw Error('unedited selection was not refreshed');
   console.log('PAUI129_STARTUP_BENCH '+JSON.stringify(results));
  }finally{await browser?.close();await new Promise(r=>server.close(r));await f.db.query('delete from pa_inquiries where id=$1',[active]);}
 }

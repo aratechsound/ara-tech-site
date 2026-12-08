@@ -1426,19 +1426,25 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     const map=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
     attentionError=att.status==='rejected'?att.reason:null;
     const attentionMap=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
-    let selectedBeforeUpdate=current();
+    let selectedBeforeUpdate=current(),autoSelect=null;
     const latestSelected=selectedBeforeUpdate&&list.value.cases.find(c=>c.id===selectedBeforeUpdate.id&&!uncheckedClosed.has(c.id));
     if(selectedBeforeUpdate&&(!latestSelected||latestSelected.revision!==selectedBeforeUpdate.revision
       ||JSON.stringify(map.get(selectedBeforeUpdate.id)||null)!==JSON.stringify(selectedBeforeUpdate.progress||null))){
-      caseReadConflict={id:selectedBeforeUpdate.id,priorNotice:caseNotice.textContent,latest:latestSelected?{...latestSelected,progress:map.get(latestSelected.id)||null,
-        attention:attentionMap.get(latestSelected.id)||null,attentionLoaded:att.status==='fulfilled'}:null};
-      caseNotice.textContent+=(caseNotice.textContent?' ':'')+'選択中の案件が別の操作で更新されました。入力内容を保持しています。最新情報を確認してください。';
-      const view=document.createElement('button');view.type='button';view.dataset.caseConflictView='true';view.textContent='最新情報を確認';view.addEventListener('click',showCaseConflictLatest);caseNotice.append(' ',view);
-      const dialog=document.querySelector('dialog[open]');
-      if(dialog&&!dialog.querySelector('[data-case-conflict]')){
-        const notice=document.createElement('p');notice.dataset.caseConflict='true';notice.setAttribute('role','alert');
-        notice.textContent='別の操作で更新されました。入力内容は保持されます。保存を停止しています。';
-        const dialogView=view.cloneNode(true);dialogView.addEventListener('click',showCaseConflictLatest);notice.append(' ',dialogView);dialog.prepend(notice);
+      const editing=Boolean(document.querySelector('dialog[open]')||appointmentEditor||detail.intakeComposer||replyState?.get().open||
+        central.querySelector('input:not([type="hidden"]):not([disabled]),textarea:not([disabled]),[contenteditable="true"]'));
+      if(!editing&&latestSelected){
+        autoSelect=selectedBeforeUpdate.id;++selectionEpoch;abortRequests();clearDetail();selected=null;selectedBeforeUpdate=null;
+      }else{
+        caseReadConflict={id:selectedBeforeUpdate.id,priorNotice:caseNotice.textContent,latest:latestSelected?{...latestSelected,progress:map.get(latestSelected.id)||null,
+          attention:attentionMap.get(latestSelected.id)||null,attentionLoaded:att.status==='fulfilled'}:null};
+        caseNotice.textContent+=(caseNotice.textContent?' ':'')+'選択中の案件が別の操作で更新されました。入力内容を保持しています。最新情報を確認してください。';
+        const view=document.createElement('button');view.type='button';view.dataset.caseConflictView='true';view.textContent='最新情報を確認';view.addEventListener('click',showCaseConflictLatest);caseNotice.append(' ',view);
+        const dialog=document.querySelector('dialog[open]');
+        if(dialog&&!dialog.querySelector('[data-case-conflict]')){
+          const notice=document.createElement('p');notice.dataset.caseConflict='true';notice.setAttribute('role','alert');
+          notice.textContent='別の操作で更新されました。入力内容は保持されます。保存を停止しています。';
+          const dialogView=view.cloneNode(true);dialogView.addEventListener('click',showCaseConflictLatest);notice.append(' ',dialogView);dialog.prepend(notice);
+        }
       }
     }
     cases=list.value.cases.filter(c=>!uncheckedClosed.has(c.id)).map(c=>selectedBeforeUpdate?.id===c.id?{...selectedBeforeUpdate,attention:attentionMap.get(c.id)||null,attentionLoaded:att.status==='fulfilled'}:({...c,progress:map.get(c.id)||null,attention:attentionMap.get(c.id)||null,
@@ -1451,7 +1457,7 @@ async function refresh({openCaseId,skipRecontact=false}={}){
         : {...row,commercialSummary:byId.get(row.id)||null});
       updateFilters();renderList();renderHeader();renderInspector();
     });
-    updateFilters();renderList();if(!selected)render();const requested=openCaseId||new URL(location.href).searchParams.get('case');if(!selected&&requested&&cases.some(c=>c.id===requested))await selectCase(requested,{restoreTab:!openCaseId});
+    updateFilters();renderList();if(!selected)render();const requested=autoSelect||openCaseId||new URL(location.href).searchParams.get('case');if(!selected&&requested&&cases.some(c=>c.id===requested))await selectCase(requested,{restoreTab:!openCaseId});
   }catch(error){if(epoch!==listEpoch)return;if(earlyPublished){$('manual-intake-status').textContent='終了案件の確認結果を取得できませんでした。一覧から再取得してください。';}else{cases=[];listError=error;renderList();render();}}
   finally{if(epoch===listEpoch)$('refresh-cases').disabled=false;}
 }
