@@ -38,6 +38,8 @@ export function createCaseBasicsEditor(){
   }
   return {
     close,
+    canRebase(){return Boolean(active?.rebase);},
+    rebase(latest){return active?.rebase?.(latest)===true;},
     open({inquiry,stillCurrent,save,readback,editMemo=false}){
       if(!stillCurrent())return;
       close();
@@ -111,7 +113,17 @@ export function createCaseBasicsEditor(){
           cancel.disabled=false;
         }
       });
-      active={dialog};
+      active={dialog,rebase(latest){
+        if(busy||!latest||latest.id!==inquiry.id||!Number.isSafeInteger(latest.revision)||latest.revision<1)return false;
+        for(const {key} of editable){
+          const input=form.elements[key],previous=original[key],next=String(latest[key]??'');
+          if(input.value===previous)input.value=next;
+          original[key]=next;
+        }
+        inquiry={...latest};locked=false;inputs.disabled=submit.disabled=false;
+        status.textContent='最新版を確認しました。入力内容と最新版を照合してから保存してください。';
+        return true;
+      }};
       document.body.append(dialog);
       dialog.showModal();
     }

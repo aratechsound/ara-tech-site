@@ -38,6 +38,7 @@ let estimateOriginalGallery=null;
 let appointments=[],appointmentError=null,appointmentEditor=null,pendingAppointmentDate=null,preferredAppointmentDate=null;
 let appointmentBusy=false,appointmentLocked=false;
 let lastAuthSignal=null,featureLoad='loading';
+let caseReadConflict=null;
 const requests=new Set(),commercialListRequests=new Set(),listSyncRequests=new Set(),mailSyncRequests=new Set(),replyRequests=new Set();let threadLink=null,replyState=null,replyComposer=null,caseMailSync=null,caseLoad=null;
 // Explicit passive mail viewing for audits: no mail POST or auto-import.
 const passiveMail=new URL(location.href).searchParams.get('mail-view')==='readonly';
@@ -47,6 +48,39 @@ function errorBlock(error,label=''){
   return `<div class="read-error" role="status">${escape(label)} ${escape(failText(error))}<small>取得不能を「なし」「未入金」「確認済み」と扱いません。再取得は明示操作です。</small></div>`;
 }
 function abortRequests(pending=requests){for(const controller of pending)controller.abort();pending.clear();}
+function showCaseConflictLatest(){
+  if(!caseReadConflict)return;
+  const box=document.createElement('dialog'),heading=document.createElement('h2'),body=document.createElement('div'),close=document.createElement('button');
+  heading.textContent='保存済みの最新情報';
+  const latest=caseReadConflict.latest;
+  if(!latest)body.textContent='最新情報を取得できませんでした。';
+  else for(const [label,key] of [['案件名','event_name'],['顧客','customer_name'],['団体','organization_name'],['メール','email'],['電話','phone'],['会場','venue'],['内部メモ','internal_memo'],['状態','status'],['更新日時','updated_at']]){
+    const row=document.createElement('p');row.textContent=label+'：'+String(latest[key]??'未提供');body.append(row);
+  }
+  close.type='button';close.textContent='閉じる';close.addEventListener('click',()=>{box.close();box.remove();});
+  box.addEventListener('close',()=>box.remove());
+  box.append(heading,body);
+  if(latest&&canEditCaseBasics(latest)&&caseBasicsEditor.canRebase()){
+    const resume=document.createElement('button');resume.type='button';resume.dataset.caseConflictView='true';resume.textContent='最新版を確認して編集を続ける';
+    resume.addEventListener('click',()=>{
+      if(!caseReadConflict||!caseBasicsEditor.rebase(latest))return;
+      const priorNotice=caseReadConflict.priorNotice;
+      cases=cases.map(c=>c.id===latest.id?latest:c);caseReadConflict=null;
+      document.querySelectorAll('[data-case-conflict]').forEach(node=>node.remove());
+      $('manual-intake-status').textContent=(priorNotice?priorNotice+' ':'')+'最新版を確認しました。入力内容を照合してから保存してください。';
+      renderList();box.close();box.remove();
+    });box.append(resume);
+  }
+  box.append(close);document.body.append(box);box.showModal();
+}
+document.addEventListener('click',event=>{
+  if(!caseReadConflict)return;
+  const button=event.target.closest('button');if(!button)return;
+  if(button.id==='refresh-cases'||button.matches('[data-case]')||button.dataset.caseConflictView==='true'||
+     /^(閉じる|キャンセル|戻る)$/.test(button.textContent.trim()))return;
+  event.preventDefault();event.stopImmediatePropagation();
+},true);
+document.addEventListener('submit',event=>{if(caseReadConflict){event.preventDefault();event.stopImmediatePropagation();}},true);
 function acceptActiveSession(next,epoch){
   if(epoch!==authEpoch||!session)return false;
   if(!next?.access_token||next.user?.id!==session.user?.id){signOut(false);return false;}
@@ -1319,6 +1353,12 @@ async function checkLiveMail(){
 }
 async function selectCase(id,{restoreTab=false}={}){
   if(!cases.some(c=>c.id===id))return;
+  if(caseReadConflict){
+    if(id===caseReadConflict.id&&!caseReadConflict.latest)return;
+    if(caseReadConflict.latest)cases=cases.map(c=>c.id===caseReadConflict.id?caseReadConflict.latest:c);
+    else cases=cases.filter(c=>c.id!==caseReadConflict.id);
+  }
+  caseReadConflict=null;
   const priorTab=restoreTab?new URL(location.href).searchParams.get('tab'):null;
   ++selectionEpoch;abortRequests();clearDetail();appointmentEditor=null;selected=id;replyState.setCase(id);
   tab=CASE_TABS.has(priorTab)?priorTab:'overview';
@@ -1333,6 +1373,7 @@ async function selectCase(id,{restoreTab=false}={}){
   caseLoad={id,epoch,promise,messages};await promise;if(epoch===selectionEpoch){await replyState.resumeSent();if(tab==='conversation')void syncSelectedMail();}
 }
 async function refresh({openCaseId,skipRecontact=false}={}){
+  caseReadConflict=null;
   ++selectionEpoch;const epoch=++listEpoch;abortRequests();clearDetail();selected=null;cases=[];listError=null;attentionError=null;
   abortRequests(commercialListRequests);abortRequests(listSyncRequests);
   renderList();render();$('case-list').innerHTML='<div class="load-state">案件一覧を取得中…</div>';$('refresh-cases').disabled=true;
@@ -1388,13 +1429,21 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     let selectedBeforeUpdate=current();
     const latestSelected=selectedBeforeUpdate&&list.value.cases.find(c=>c.id===selectedBeforeUpdate.id&&!uncheckedClosed.has(c.id));
     if(selectedBeforeUpdate&&(!latestSelected||latestSelected.revision!==selectedBeforeUpdate.revision
-      ||JSON.stringify(map.get(selectedBeforeUpdate.id)||null)!==JSON.stringify(selectedBeforeUpdate.progress||null)
-      ||att.status!=='fulfilled'||JSON.stringify(attentionMap.get(selectedBeforeUpdate.id)||null)!==JSON.stringify(selectedBeforeUpdate.attention||null))){
-      ++selectionEpoch;abortRequests();clearDetail();selected=null;selectedBeforeUpdate=null;
-      caseNotice.textContent='選択中の案件が更新されたため、再選択して最新の内容を確認してください。';
+      ||JSON.stringify(map.get(selectedBeforeUpdate.id)||null)!==JSON.stringify(selectedBeforeUpdate.progress||null))){
+      caseReadConflict={id:selectedBeforeUpdate.id,priorNotice:caseNotice.textContent,latest:latestSelected?{...latestSelected,progress:map.get(latestSelected.id)||null,
+        attention:attentionMap.get(latestSelected.id)||null,attentionLoaded:att.status==='fulfilled'}:null};
+      caseNotice.textContent+=(caseNotice.textContent?' ':'')+'選択中の案件が別の操作で更新されました。入力内容を保持しています。最新情報を確認してください。';
+      const view=document.createElement('button');view.type='button';view.dataset.caseConflictView='true';view.textContent='最新情報を確認';view.addEventListener('click',showCaseConflictLatest);caseNotice.append(' ',view);
+      const dialog=document.querySelector('dialog[open]');
+      if(dialog&&!dialog.querySelector('[data-case-conflict]')){
+        const notice=document.createElement('p');notice.dataset.caseConflict='true';notice.setAttribute('role','alert');
+        notice.textContent='別の操作で更新されました。入力内容は保持されます。保存を停止しています。';
+        const dialogView=view.cloneNode(true);dialogView.addEventListener('click',showCaseConflictLatest);notice.append(' ',dialogView);dialog.prepend(notice);
+      }
     }
-    cases=list.value.cases.filter(c=>!uncheckedClosed.has(c.id)).map(c=>selectedBeforeUpdate?.id===c.id?selectedBeforeUpdate:({...c,progress:map.get(c.id)||null,attention:attentionMap.get(c.id)||null,
+    cases=list.value.cases.filter(c=>!uncheckedClosed.has(c.id)).map(c=>selectedBeforeUpdate?.id===c.id?{...selectedBeforeUpdate,attention:attentionMap.get(c.id)||null,attentionLoaded:att.status==='fulfilled'}:({...c,progress:map.get(c.id)||null,attention:attentionMap.get(c.id)||null,
       attentionLoaded:att.status==='fulfilled'}));
+    if(selectedBeforeUpdate&&!cases.some(c=>c.id===selectedBeforeUpdate.id))cases.push(selectedBeforeUpdate);
     void summaries.then(byId=>{
       if(epoch!==listEpoch)return;
       cases=cases.map(row=>row.id===selected&&detail.deskCommercial
@@ -1476,6 +1525,7 @@ function openInfo(title,html){
   $('modal-close-top').focus();
 }
 function signOut(callAuth=true){
+  caseReadConflict=null;
   ++authEpoch;++selectionEpoch;++listEpoch;
   session=null;cases=[];selected=null;caseLoad=null;listError=null;attentionError=null;
   appointments=[];appointmentError=null;appointmentEditor=null;pendingAppointmentDate=null;preferredAppointmentDate=null;appointmentLocked=false;
