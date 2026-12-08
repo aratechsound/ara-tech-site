@@ -136,6 +136,7 @@ async function verifyDesk(f,id,addReply){
     await f.db.exec('reset role');
     await assert.rejects(f.db.query('select paui124_close_for_recontact($1,$2,1,now(),\'{}\')',[b,a]),/not_authorized/);
     await close(a); await close(b);
+    await require('./paui129-progressive-helper.cjs').benchmarkDesk(f,a,b);
     // Independent case lookups should overlap; a failed case must not block
     // successful cases in the same bounded batch.
     let inFlight=0, peak=0;

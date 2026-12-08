@@ -38,7 +38,7 @@ let estimateOriginalGallery=null;
 let appointments=[],appointmentError=null,appointmentEditor=null,pendingAppointmentDate=null,preferredAppointmentDate=null;
 let appointmentBusy=false,appointmentLocked=false;
 let lastAuthSignal=null,featureLoad='loading';
-const requests=new Set(),commercialListRequests=new Set(),mailSyncRequests=new Set(),replyRequests=new Set();let threadLink=null,replyState=null,replyComposer=null,caseMailSync=null,caseLoad=null;
+const requests=new Set(),commercialListRequests=new Set(),listSyncRequests=new Set(),mailSyncRequests=new Set(),replyRequests=new Set();let threadLink=null,replyState=null,replyComposer=null,caseMailSync=null,caseLoad=null;
 // Explicit passive mail viewing for audits: no mail POST or auto-import.
 const passiveMail=new URL(location.href).searchParams.get('mail-view')==='readonly';
 class ReadFailure extends Error{constructor(code,status){super(code);this.code=code;this.status=status;}}
@@ -1334,13 +1334,14 @@ async function selectCase(id,{restoreTab=false}={}){
 }
 async function refresh({openCaseId,skipRecontact=false}={}){
   ++selectionEpoch;const epoch=++listEpoch;abortRequests();clearDetail();selected=null;cases=[];listError=null;attentionError=null;
-  abortRequests(commercialListRequests);
+  abortRequests(commercialListRequests);abortRequests(listSyncRequests);
   renderList();render();$('case-list').innerHTML='<div class="load-state">案件一覧を取得中…</div>';$('refresh-cases').disabled=true;
   const summaries=commercialRead('summary',null,{track:commercialListRequests}).then(rows=>
     Array.isArray(rows)?new Map(rows.map(row=>[row.inquiry_id,row])):new Map(),()=>new Map());
   const ownerId=session?.user?.id;
   if(!appointmentBusy)appointmentLocked=false;
   const appointmentRead=integration.readAppointments?.(ownerId).then(rows=>({rows}),()=>({error:true}))||Promise.resolve({error:true});
+  let earlyPublished=false,uncheckedClosed=new Set();
   try{
     let [list,att]=await Promise.allSettled([api('/data/cases'),api('/data/attention')]);
     if(epoch!==listEpoch)return;
@@ -1353,24 +1354,46 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     const closedIds=list.value.cases.filter(c=>c.recontact_closed_at&&c.status==='closed').map(c=>c.id);
     const caseNotice=$('manual-intake-status');
     if(!passiveMail&&!skipRecontact&&closedIds.length){
+      // Closed cases can be reopened by the pending mail check. Do not show
+      // them as settled until that check and a fresh read have completed.
+      const pending=new Set(closedIds),progress=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
+      attentionError=att.status==='rejected'?att.reason:null;
+      const savedAttention=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
+      cases=list.value.cases.filter(c=>!pending.has(c.id)).map(c=>({...c,progress:progress.get(c.id)||null,
+        attention:savedAttention.get(c.id)||null,attentionLoaded:att.status==='fulfilled'}));
+      caseNotice.textContent='終了案件の再連絡を確認中です。一覧・カレンダーは確認後に更新されます。';
+      updateFilters();renderList();render();
+      earlyPublished=true;
+      const requested=openCaseId||new URL(location.href).searchParams.get('case');
+      if(requested&&cases.some(c=>c.id===requested))void selectCase(requested,{restoreTab:!openCaseId});
       let failed=false;
       for(let offset=0;offset<closedIds.length&&ownList();offset+=4){
         try{
           const {result}=await authenticatedMailRequest({action:'sync_recontact',case_ids:closedIds.slice(offset,offset+4)},ownList,
-            {timeout:65000,caseBound:false});
+            {timeout:65000,caseBound:false,track:listSyncRequests});
           failed ||= !Array.isArray(result?.failed)||result.failed.length>0;
-        }catch{failed=true;break;}
+          for(const id of Array.isArray(result?.failed)?result.failed:closedIds.slice(offset,offset+4))uncheckedClosed.add(id);
+        }catch{failed=true;for(const id of closedIds.slice(offset))uncheckedClosed.add(id);break;}
       }
       if(!ownList())return;
-      [list,att]=await Promise.allSettled([api('/data/cases'),api('/data/attention')]);
+      [list,att]=await Promise.allSettled([api('/data/cases',{track:listSyncRequests}),api('/data/attention',{track:listSyncRequests})]);
       if(!ownList())return;
       if(list.status!=='fulfilled')throw list.reason;
       if(failed)caseNotice.textContent='対応終了案件の再連絡を一部確認できませんでした。案件一覧から再取得できます。';
+      else caseNotice.textContent='';
     }
     const map=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
-    if(att.status==='rejected')attentionError=att.reason;
+    attentionError=att.status==='rejected'?att.reason:null;
     const attentionMap=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
-    cases=list.value.cases.map(c=>({...c,progress:map.get(c.id)||null,attention:attentionMap.get(c.id)||null,
+    let selectedBeforeUpdate=current();
+    const latestSelected=selectedBeforeUpdate&&list.value.cases.find(c=>c.id===selectedBeforeUpdate.id&&!uncheckedClosed.has(c.id));
+    if(selectedBeforeUpdate&&(!latestSelected||latestSelected.revision!==selectedBeforeUpdate.revision
+      ||JSON.stringify(map.get(selectedBeforeUpdate.id)||null)!==JSON.stringify(selectedBeforeUpdate.progress||null)
+      ||att.status!=='fulfilled'||JSON.stringify(attentionMap.get(selectedBeforeUpdate.id)||null)!==JSON.stringify(selectedBeforeUpdate.attention||null))){
+      ++selectionEpoch;abortRequests();clearDetail();selected=null;selectedBeforeUpdate=null;
+      caseNotice.textContent='選択中の案件が更新されたため、再選択して最新の内容を確認してください。';
+    }
+    cases=list.value.cases.filter(c=>!uncheckedClosed.has(c.id)).map(c=>selectedBeforeUpdate?.id===c.id?selectedBeforeUpdate:({...c,progress:map.get(c.id)||null,attention:attentionMap.get(c.id)||null,
       attentionLoaded:att.status==='fulfilled'}));
     void summaries.then(byId=>{
       if(epoch!==listEpoch)return;
@@ -1379,8 +1402,8 @@ async function refresh({openCaseId,skipRecontact=false}={}){
         : {...row,commercialSummary:byId.get(row.id)||null});
       updateFilters();renderList();renderHeader();renderInspector();
     });
-    updateFilters();renderList();render();const requested=openCaseId||new URL(location.href).searchParams.get('case');if(requested&&cases.some(c=>c.id===requested))await selectCase(requested,{restoreTab:!openCaseId});
-  }catch(error){if(epoch!==listEpoch)return;cases=[];listError=error;renderList();render();}
+    updateFilters();renderList();if(!selected)render();const requested=openCaseId||new URL(location.href).searchParams.get('case');if(!selected&&requested&&cases.some(c=>c.id===requested))await selectCase(requested,{restoreTab:!openCaseId});
+  }catch(error){if(epoch!==listEpoch)return;if(earlyPublished){$('manual-intake-status').textContent='終了案件の確認結果を取得できませんでした。一覧から再取得してください。';}else{cases=[];listError=error;renderList();render();}}
   finally{if(epoch===listEpoch)$('refresh-cases').disabled=false;}
 }
 function setTab(name){
@@ -1460,7 +1483,7 @@ function signOut(callAuth=true){
   for(const controller of replyRequests)controller.abort();replyRequests.clear();
   for(const controller of mailSyncRequests)controller.abort();mailSyncRequests.clear();
   mailDrafts.forgetFiles();
-  abortRequests();abortRequests(commercialListRequests);caseMailSync?.clear();clearDetail();replyState?.clearAuth();
+  abortRequests();abortRequests(commercialListRequests);abortRequests(listSyncRequests);caseMailSync?.clear();clearDetail();replyState?.clearAuth();
   $('modal-content').replaceChildren();$('modal-title').textContent='';
   resetCaseFilters();updateFilters();renderList();render();
   $('workspace').hidden=true;$('login-screen').hidden=false;$('sign-out').hidden=true;
