@@ -48,6 +48,10 @@ async function benchmarkDesk(f,a,b){
    await page.locator('#refresh-cases:not([disabled])').waitFor({timeout:30000});
    const selectedAfter=await page.locator('#case-list [data-case].selected').count(); if(syncDurations.length!==1)throw Error('sync did not complete after case selection'); if((await page.locator('#manual-intake-status').innerText()).includes('取得できません'))throw Error('sync reported failure');
    if(!selectedBefore||!selectedAfter)throw Error('selected case not preserved');
+   await page.locator('#toggle-filters').click();
+   await page.locator('#filter').selectOption('all');
+   for(const id of [a,b,active])if(await page.locator('#case-list [data-case="'+id+'"]').count()!==1)throw Error('successful sync did not restore every fixture case');
+   if(await page.locator('#manual-intake-status').innerText())throw Error('successful sync notice was not cleared');
    results.push({rowMs,calMs,clickable,selectedBefore,selectedAfter,syncDurations:[...syncDurations],casesRequests:counts['/data/cases']||0,attentionRequests:counts['/data/attention']||0,syncRequests:counts.sync||0});
   }
   forceFailure=true;
