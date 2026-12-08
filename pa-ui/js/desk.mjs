@@ -60,10 +60,11 @@ function showCaseConflictLatest(){
   close.type='button';close.textContent='閉じる';close.addEventListener('click',()=>{box.close();box.remove();});
   box.addEventListener('close',()=>box.remove());
   box.append(heading,body);
-  if(latest&&canEditCaseBasics(latest)&&caseBasicsEditor.canRebase()){
+  const basicsRebase=caseBasicsEditor.canRebase(),appointmentRebase=Boolean(appointmentEditor&&!appointmentBusy);
+  if(latest&&canEditCaseBasics(latest)&&(basicsRebase||appointmentRebase)){
     const resume=document.createElement('button');resume.type='button';resume.dataset.caseConflictView='true';resume.textContent='最新版を確認して編集を続ける';
     resume.addEventListener('click',()=>{
-      if(!caseReadConflict||!caseBasicsEditor.rebase(latest))return;
+      if(!caseReadConflict||basicsRebase&&!caseBasicsEditor.rebase(latest))return;
       const priorNotice=caseReadConflict.priorNotice;
       cases=cases.map(c=>c.id===latest.id?latest:c);caseReadConflict=null;
       document.querySelectorAll('[data-case-conflict]').forEach(node=>node.remove());
@@ -76,7 +77,7 @@ function showCaseConflictLatest(){
 document.addEventListener('click',event=>{
   if(!caseReadConflict)return;
   const button=event.target.closest('button');if(!button)return;
-  if(button.id==='refresh-cases'||button.matches('[data-case]')||button.dataset.caseConflictView==='true'||
+  if(button.id==='refresh-cases'||button.id==='sign-out'||button.matches('[data-case]')||button.dataset.caseConflictView==='true'||
      /^(閉じる|キャンセル|戻る)$/.test(button.textContent.trim()))return;
   event.preventDefault();event.stopImmediatePropagation();
 },true);

@@ -83,6 +83,20 @@ async function benchmarkDesk(f,a,b){
   await page.locator('#refresh-cases:not([disabled])').waitFor({timeout:30000});
   const selectedText=await page.locator('#case-list [data-case="'+active+'"].selected').first().innerText();
   if(!selectedText.includes('Fresh selected fixture'))throw Error('unedited selection was not refreshed');
+  await page.goto(`http://127.0.0.1:${server.address().port}/pa-admin.html`);
+  await page.locator('#case-list [data-case="'+active+'"]').first().click();
+  await page.locator('[data-tab="schedule"]').click();
+  await page.locator('[data-appointment-new]').click();
+  await page.locator('#appointment-form [name="title"]').fill('fixture schedule draft');
+  await page.locator('#appointment-form [name="appointment_date"]').fill('2026-12-13');
+  await f.db.query('update pa_inquiries set revision=revision+1 where id=$1',[active]);
+  await page.locator('#refresh-cases:not([disabled])').waitFor({timeout:30000});
+  if(await page.locator('#appointment-form [name="title"]').inputValue()!=='fixture schedule draft')throw Error('appointment draft was discarded');
+  await page.locator('#appointment-form button[type="submit"]').click();
+  if((await page.locator('#appointment-status').innerText()).includes('保存結果'))throw Error('conflicting appointment save was dispatched');
+  await page.locator('#manual-intake-status [data-case-conflict-view]').click();
+  await page.getByRole('button',{name:'最新版を確認して編集を続ける'}).click();
+  if(await page.locator('#appointment-form [name="title"]').inputValue()!=='fixture schedule draft')throw Error('appointment draft was lost when resuming');
   console.log('PAUI129_STARTUP_BENCH '+JSON.stringify(results));
  }finally{await browser?.close();await new Promise(r=>server.close(r));await f.db.query('delete from pa_inquiries where id=$1',[active]);}
 }
