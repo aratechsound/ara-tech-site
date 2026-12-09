@@ -74,6 +74,19 @@ function showCaseConflictLatest(){
   }
   box.append(close);document.body.append(box);box.showModal();
 }
+document.querySelector('.tabs').addEventListener('keydown', event => {
+  const control=event.target.closest('[data-tab]');
+  if(!control||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+  const tabs=[...event.currentTarget.querySelectorAll('[data-tab]:enabled')];
+  const index=tabs.indexOf(control);
+  if(index<0)return;
+  const next=event.key==='ArrowRight'?(index+1)%tabs.length:
+    event.key==='ArrowLeft'?(index+tabs.length-1)%tabs.length:
+    event.key==='Home'?0:event.key==='End'?tabs.length-1:-1;
+  if(next<0)return;
+  event.preventDefault();
+  tabs[next].focus();
+});
 document.addEventListener('click',event=>{
   if(!caseReadConflict)return;
   const button=event.target.closest('button');if(!button)return;
@@ -187,10 +200,17 @@ function renderList(){
   renderCounts();updateFilterSummary();if(listError){$('case-list').innerHTML=errorBlock(listError,'案件一覧');return;}
   const list=visibleCases();let month='',html=appointmentError?'<div class="read-error" role="status">関連予定を取得できませんでした。案件一覧は不完全です。更新して再確認してください。</div>':'';
   const rows=caseListGroups(list,appointments);
+  const byDate=$('order').value==='event';
+  let precedingDate;
   if($('order').value==='received') rows.sort((a,b)=>list.indexOf(a.case)-list.indexOf(b.case)||(a.date||'9999').localeCompare(b.date||'9999'));
   for(const row of rows){
     const c=row.case,d=row.date,group=$('order').value==='event'?(d?d.slice(0,7):'開催日未定'):'';
     if(group&&group!==month){month=group;html+=`<div class="month">${escape(group.replace('-','年 '))}${d?'月':''}</div>`;}
+    if(byDate&&d&&d!==precedingDate){
+      const [year,monthNumber,day]=d.split('-');
+      html+=`<h3 class="pro-date-group">${escape(year)}年${Number(monthNumber)}月${Number(day)}日</h3>`;
+    }
+    precedingDate=d;
     const a=attention(c),trade=c.commercialSummary;
     const commerce=trade
       ? [trade.current_estimate_version&&'見積 '+estimateVersion(trade.current_estimate_version),
@@ -210,8 +230,9 @@ function renderHeader(){
   const headerDate=$('header-date'), rawDate=c?String(eventDate(c)||''):'';
   const dateParts=rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   headerDate.hidden=!c;
+  headerDate.style.setProperty('--pro-date-marker',c?caseColor(c.id):'transparent');
   headerDate.setAttribute('aria-label','開催日 '+(rawDate||'未定'));
-  headerDate.innerHTML=dateParts?`<span>${escape(dateParts[1])}年</span><strong>${Number(dateParts[2])}/${Number(dateParts[3])}</strong>`:`<span>開催日</span><strong>${tx(rawDate||'未定')}</strong>`;
+  headerDate.innerHTML=dateParts?`<span>${Number(dateParts[2])} / ${escape(dateParts[1])}</span><strong>${Number(dateParts[3])}</strong>`:`<span>開催日</span><strong>${tx(rawDate||'未定')}</strong>`;
   $('title').textContent=privateText(c?.event_name||'案件を選択');
   $('head-state').textContent=c?statusText(c):'未選択';$('head-state').className='pill '+(c?statusColor(c):'blue');
   $('head-meta').innerHTML=c?`<span>開催 <b>${tx(eventDate(c)||'未定')}</b></span><span>会場 <b>${tx(c.venue||'未設定')}</b></span>`:'';
@@ -220,7 +241,7 @@ function renderHeader(){
   portal.hidden=passiveMail;
   if(c&&!passiveMail){portal.href='/pa/cases/'+encodeURIComponent(c.id)+'/portal';portal.removeAttribute('aria-disabled');portal.title='既存の案件別管理者ポータルを新しいタブで開く';}
   else{portal.removeAttribute('href');portal.setAttribute('aria-disabled','true');}
-  document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.disabled=!c;b.setAttribute('aria-selected',String(b.dataset.tab===tab));});
+  document.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.disabled=!c;b.setAttribute('aria-pressed',String(b.dataset.tab===tab));});
   const activeTab=document.querySelector('[data-tab].active'),tabRail=activeTab?.parentElement;
   if(activeTab&&tabRail){const item=activeTab.getBoundingClientRect(),rail=tabRail.getBoundingClientRect();if(item.left<rail.left)tabRail.scrollLeft+=item.left-rail.left;else if(item.right>rail.right)tabRail.scrollLeft+=item.right-rail.right;}
   const activeGroup=c&&tab==='conversation'?'inbox':c&&tab==='documents'?'files':'cases';
@@ -379,8 +400,7 @@ function conversation(c){
   const linkLabel=passiveMail?'顧客メール候補を確認':'顧客メールを関連付け';
   const syncHint=passiveMail?'検索・原本確認は読み取り専用です。':'やり取りを開くと、この案件に関連付け済みのスレッドを取り込みます。同期ではGmailを既読・確認済みにはしません。';
   const markAvailable=!passiveMail&&attention(c).needsReview===true&&Number.isFinite(Date.parse(c.attention?.last_seen_inbound_at||''));
-  return `<div class="toolbar">${flag(attention(c).needsReview===true?'red':'blue',attention(c).label)}${markAvailable?`<button class="action quiet" data-action="mark-read" ${detail.markHandled==='pending'?'disabled':''}>${detail.markHandled==='pending'?'保存中…':'確認済みにする'}</button>`:''}${detail.markHandled==='error'?'<span role="status">確認状態を保存できませんでした。再取得して確認してください。</span>':''}</div>
-    <h2 class="sectiontitle">やり取り <small>閲覧で既読にしません</small></h2>
+  return `<div class="pro-panel-heading"><h2 class="sectiontitle">やり取り <small>閲覧で既読にしません</small></h2><div class="toolbar">${flag(attention(c).needsReview===true?'red':'blue',attention(c).label)}${markAvailable?`<button class="action quiet" data-action="mark-read" ${detail.markHandled==='pending'?'disabled':''}>${detail.markHandled==='pending'?'保存中…':'確認済みにする'}</button>`:''}${detail.markHandled==='error'?'<span role="status">確認状態を保存できませんでした。再取得して確認してください。</span>':''}</div></div>
     <div role="status" id="case-mail-sync">${syncStatusHtml()}</div>
     <div class="inlinebtns"><button class="action quiet" data-action="mail-link">${linkLabel}</button>
       <button class="action quiet" data-action="mail-live" ${live?.state==='loading'?'disabled':''}>取込せず原本を確認</button></div>
@@ -1039,7 +1059,7 @@ function schedule(c){
     (canSendSchedule(c,'confirmed')?button('日程確保を知らせる','schedule-send-confirmed','blue')+
       button('日程確保不可を知らせる','schedule-send-unavailable','quiet'):'');
   return `<div class="toolbar">${button('‹ 概要に戻る','overview','quiet')}${flag('amber','日程調整')}</div>
-    <div class="schedule-hero"><strong>${escape(statusText(c))}</strong></div>
+    <div class="schedule-hero pro-schedule-state"><strong>${escape(statusText(c))}</strong></div>
     <div class="facts">${fact('確保日',p.confirmed_event_date)}${fact('確保時間',p.confirmed_event_time)}${fact('予約確定',p.booking_confirmed_on)}</div>
     ${detail.eventDateHelp&&!passiveMail?`<div class="inlinebtns">${button('開催日管理を開く','','quiet',true)}</div>`:''}
     ${appointmentSection(c)}
@@ -1100,7 +1120,7 @@ function materialIndexStatus(){
 }
 function documents(c){
   const management=passiveMail?'':`<a class="action quiet" href="/pa/cases/${encodeURIComponent(c.id)}/portal" target="_blank" rel="noopener noreferrer">資料の登録・版と共有を管理 ↗</a>`;
-  return `<h2 class="sectiontitle">資料</h2><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="commercial">取引書類</option><option value="other">その他の資料</option><option value="unknown">分類未確認</option></select><span class="file-count" id="file-count"></span>${management}</div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
+  return `<div class="pro-panel-heading"><h2 class="sectiontitle">資料</h2>${management}</div><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="commercial">取引書類</option><option value="other">その他の資料</option><option value="unknown">分類未確認</option></select><span class="file-count" id="file-count"></span></div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
 }
 function renderMailPreviews(){
   const id=selected,epoch=selectionEpoch;
@@ -1210,7 +1230,8 @@ function render(){
     node.getClientRects().length&&node.getBoundingClientRect().bottom>viewportTop):null;
   const anchorTop=anchor?.getBoundingClientRect().top;
   resetPrivacy();disposePreviews();renderHeader();renderInspector();
-  const c=current();if(!c){central.innerHTML=pendingAppointmentDate&&!passiveMail?`<div class="group"><h2>予定を追加する案件を選択</h2><select id="appointment-case-choice"><option value="">案件を選択</option>${cases.map(item=>`<option value="${escape(item.id)}">${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('')}</select></div>`:'<div class="empty-state">案件を選択すると、保存済みの実案件情報を表示します。</div>';return;}
+  const c=current();if(!c){delete central.dataset.caseTab;central.innerHTML=pendingAppointmentDate&&!passiveMail?`<div class="group"><h2>予定を追加する案件を選択</h2><select id="appointment-case-choice"><option value="">案件を選択</option>${cases.map(item=>`<option value="${escape(item.id)}">${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('')}</select></div>`:'<div class="empty-state">案件を選択すると、保存済みの実案件情報を表示します。</div>';return;}
+  central.dataset.caseTab=tab;
   const html=({overview,conversation,schedule,estimate,formal,invoice,documents,history}[tab]||overview)(c);
   central.innerHTML='<div id="delivery-warning">'+deliveryWarning(c)+'</div>'+html;
   if(detail.commercialPanel) ($('commercial-actions-host')||central).append(detail.commercialPanel.panel);
