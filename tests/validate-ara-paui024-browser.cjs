@@ -170,12 +170,17 @@ const root=path.resolve(__dirname,'..');
  await page.waitForFunction(()=>document.querySelector('[data-message="html"] .mail-excerpt').textContent.includes('Budget JPY 110,000'));
  assert.equal((await page.locator('[data-message="html"] .mail-excerpt').textContent()).trim(),'Budget JPY 110,000; 2 units on 2026/11/01.');assert.equal(await page.evaluate(()=>window.paui024Danger),undefined);assert.equal(await page.locator('.mail-row img,.mail-row script').count(),0);
  const bg=selector=>page.locator(selector).evaluate(n=>getComputedStyle(n).backgroundColor);
-  assert.equal(await bg('.top'),'rgb(19, 29, 38)');assert.equal(await bg('.aside'),'rgb(20, 31, 40)');assert.equal(await bg('.central'),'rgb(26, 32, 41)');assert.equal(await bg('.inspector'),'rgb(32, 40, 50)');assert.equal(await bg('.mail-row.received'),'rgba(0, 0, 0, 0)');
- assert.equal(await page.locator('.globalnav button.active').evaluate(n=>getComputedStyle(n).borderBottomColor),'rgb(255, 255, 255)');assert(await page.locator('.top .brand img').evaluate(n=>n.complete&&n.naturalWidth>0));
+ assert.equal(await bg('.top'),'rgb(32, 32, 32)');assert.equal(await bg('.aside'),'rgb(23, 23, 23)');assert.equal(await bg('.central'),'rgb(27, 27, 27)');assert.equal(await bg('.inspector'),'rgb(32, 32, 32)');assert.equal(await bg('.mail-row.received'),'rgba(0, 0, 0, 0)');
+ assert.equal(await page.locator('.globalnav button.active').evaluate(n=>getComputedStyle(n).borderBottomColor),'rgb(237, 237, 237)');assert(await page.locator('.top .brand img').evaluate(n=>n.complete&&n.naturalWidth>0));
  assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
  const before={...counts};for(let i=0;i<2;i++){await card.getByRole('button',{name:'全文を表示',exact:true}).click();assert((await body.textContent()).startsWith('お世話になっております。'));assert((await body.textContent()).includes('続きの原文です。'));assert(!await body.evaluate(n=>/auto|scroll/.test(getComputedStyle(n).overflowY)));assert(await card.locator('[data-quoted-body]').evaluate(n=>n.open));await card.getByRole('button',{name:'閉じる',exact:true}).click();assert.equal(await card.locator('[data-quoted-body]').evaluate(n=>n.open),false);}assert.deepEqual(counts,before);
  if(process.env.PAUI024_SCREENSHOT)await page.screenshot({path:process.env.PAUI024_SCREENSHOT});
- for(const width of [760,390]){await page.setViewportSize({width,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'small screen horizontal fit');assert.equal(await bg('.top'),'rgb(19, 29, 38)');await card.getByRole('button',{name:'全文を表示',exact:true}).click();assert.equal(await body.evaluate(n=>getComputedStyle(n).overflowY),'visible');await card.getByRole('button',{name:'閉じる',exact:true}).click();}
+ for(const width of [760,390]){await page.setViewportSize({width,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'small screen horizontal fit');assert.equal(await bg('.top'),'rgb(32, 32, 32)');await card.getByRole('button',{name:'全文を表示',exact:true}).click();assert.equal(await body.evaluate(n=>getComputedStyle(n).overflowY),'visible');await card.getByRole('button',{name:'閉じる',exact:true}).click();}
+ await page.locator('[data-theme-choice="light"]').click();
+ assert.equal(await bg('.top'),'rgb(255, 255, 255)');
+ assert.equal(await bg('.aside'),'rgb(241, 241, 241)');
+ assert.equal(await page.locator('.globalnav button.active').evaluate(n=>getComputedStyle(n).borderBottomColor),'rgb(32, 32, 32)');
+ await page.locator('[data-theme-choice="dark"]').click();
  if(process.env.PAUI024_SMALL_SCREENSHOT)await page.screenshot({path:process.env.PAUI024_SMALL_SCREENSHOT,fullPage:true});
  const featureTrigger=page.locator('#features-trigger');
  await featureTrigger.focus();
@@ -190,7 +195,7 @@ const root=path.resolve(__dirname,'..');
  await showGuide('PAUI-H-001');
  assert((await guide.innerText()).includes('既存の管理者セッションを復元します'));
  await page.keyboard.press('Escape');
- assert.equal(await page.locator('[data-tab="conversation"]').getAttribute('aria-selected'),'true');
+ assert.equal(await page.locator('[data-tab="conversation"]').getAttribute('aria-pressed'),'true');
  scheduleFixture=true;
  await page.goto(origin+'/pa-admin.html?case='+C+'&mail-view=readonly');
  await page.locator('#open-schedule').click();
@@ -278,6 +283,6 @@ const root=path.resolve(__dirname,'..');
  await posted;
  assert.deepEqual(gmailPosts,[{action:'manual_link',inquiry_id:C,gmail_thread_id:'thread_fixture',conversation_role:'secondary_conversation'}]);
  console.log('PASS CASE DESK normal mode manual link sends exactly one simulated write after approval');
- assert.deepEqual(errors,[]);assert(methods.every(m=>m==='GET'));console.log('PASS v10 dark 1440x900/760/390: safe mail, schedule, payment provenance, feature catalog, guide keyboard operations, and saved formal-order evidence');
+ assert.deepEqual(errors,[]);assert(methods.every(m=>m==='GET'));console.log('PASS Pro palette and 1440x900/760/390: safe mail, schedule, payment provenance, feature catalog, guide keyboard operations, and saved formal-order evidence');
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1;});
