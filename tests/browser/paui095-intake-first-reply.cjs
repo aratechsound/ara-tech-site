@@ -96,6 +96,82 @@ function sentPdf(mime) {
   return Buffer.from(data.replace(/\s/gu, ''), 'base64');
 }
 
+async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInvoice}){
+  const caseId=inquiry.id,pdf=await PDFDocument.create();pdf.addPage().drawText('Synthetic quote JPY 110,000');
+  const quote=Buffer.from(await pdf.save()),before=sent.length;
+  await page.getByRole('button',{name:'正式受注',exact:true}).click();
+  await page.getByRole('button',{name:'正式受注の操作',exact:true}).click();
+  await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+  const composer=page.getByRole('dialog',{name:'正式受注メールを作成'});
+  await composer.getByLabel('見積PDF原本').setInputFiles({name:'隔離見積書 日本語.pdf',mimeType:'application/pdf',buffer:quote});
+  await composer.getByLabel('税込見積金額（円）').fill('110000');
+  await composer.getByLabel('PDF原本と税込金額が一致することを確認しました').check();
+  await composer.getByRole('button',{name:'見積原本を登録'}).click();
+  await composer.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
+  assert.equal(sent.length,before);
+  await composer.getByLabel('To',{exact:true}).fill('public-customer@example.invalid');
+  await composer.getByLabel('件名',{exact:true}).fill('隔離正式受注');
+  await composer.getByLabel('本文',{exact:true}).fill('隔離試験の正式受注内容');
+  await composer.locator('input[name=files]').setInputFiles({name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('fixture reference')});
+  await composer.getByRole('button',{name:'送信内容を確認'}).click();
+  await composer.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+  await composer.getByLabel('宛先・件名・本文・添付・見積を確認しました').check();
+  await composer.getByRole('button',{name:'確認した内容で送信する'}).click();
+  await composer.getByText(/送信済みです|送信しました/u).waitFor({timeout:30000});
+  assert.equal(sent.length,before+1);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
+  const [outbox]=await rows("select secret_envelope from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
+  const customerUrl=decryptSecret(outbox.secret_envelope);assert.equal(new URL(customerUrl).origin,origin);
+  const customerContext=await browser.newContext({viewport:{width:390,height:844}});
+  try{
+    await customerContext.route('**/*',route=>new URL(route.request().url()).origin===origin||route.request().url().startsWith('blob:')?route.continue():route.abort());
+    const customer=await customerContext.newPage();await customer.goto(customerUrl);await customer.locator('#page').waitFor();
+    assert.match(await customer.locator('#quote-filename').innerText(),/隔離見積書 日本語\.pdf/u);
+    const download=customer.waitForEvent('download');await customer.locator('#save-quote').click();assert.deepEqual(fs.readFileSync(await (await download).path()),quote);
+    await customer.locator('#confirmer').fill('隔離試験の確認者');assert.equal(await customer.locator('#submit').isDisabled(),true);
+    await customer.locator('#agree').check();await customer.locator('#submit').click();await customer.locator('#dialog-accept').click();await customer.locator('#accepted').waitFor();
+    const receipt=customer.waitForEvent('download');await customer.locator('#save-receipt').click();assert.equal(fs.readFileSync(await (await receipt).path()).subarray(0,5).toString('ascii'),'%PDF-');
+  }finally{await customerContext.close();}
+  const [contract]=await rows('select snapshot from pa_contracts where inquiry_id=$1',[caseId]);assert.equal(contract.snapshot.acceptance.agreed,true);assert.equal(contract.snapshot.estimate.sha256,sha(quote));
+  if(await composer.isVisible())await composer.getByRole('button',{name:'閉じる'}).click();await page.reload();
+  await page.getByRole('button',{name:'請求・入金',exact:true}).click();await page.getByRole('button',{name:'請求・入金の操作',exact:true}).click();
+  if(separateInvoice){
+    await page.getByRole('button',{name:'請求書を登録・改訂'}).click();let dialog=page.getByRole('dialog',{name:'請求書を登録・改訂'});
+    await dialog.getByLabel('請求書PDF原本（必須）').setInputFiles({name:'隔離請求書.pdf',mimeType:'application/pdf',buffer:quote});
+    await dialog.getByLabel('税込総額（円）（必須）').fill('110000');await dialog.getByRole('button',{name:'原本と金額を確認'}).click();
+    dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await dialog.getByLabel('原本と総額が一致していることを確認しました（必須）').check();
+    await dialog.getByLabel('支払い基準').selectOption('yes');await dialog.getByRole('button',{name:'確認して登録'}).click();
+  }else{
+    await page.getByRole('button',{name:'見積 第1版を支払い基準にする'}).click();const dialog=page.getByRole('dialog',{name:'支払い基準を確認'});
+    await dialog.getByLabel('原本と総額を確認し、この書類を支払い確認に使います（必須）').check();await dialog.getByRole('button',{name:'この書類を基準にする'}).click();
+  }
+  await page.getByRole('button',{name:'入金を確認'}).click();let dialog=page.getByRole('dialog',{name:'入金を確認'});
+  await dialog.getByLabel('受領方法（必須）').selectOption(separateInvoice?'bank_transfer':'cash');
+  await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
+  await page.getByText(/入金確認済み/u).first().waitFor();
+  assert.notEqual((await rows('select status from pa_inquiries where id=$1',[caseId]))[0].status,'closed');
+  await page.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
+  await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
+  const closeResponse=page.waitForResponse(response=>response.url().includes('surface=commercial')&&response.request().postDataJSON()?.action==='close_business_case');
+  await dialog.getByRole('button',{name:'確認して案件を完了'}).click();
+  const closed=await closeResponse;
+  if(closed.status()!==200){
+    const response=await closed.json();assert.equal(response.code,'case_attention_unresolved');
+    assert.notEqual((await rows('select status from pa_inquiries where id=$1',[caseId]))[0].status,'closed');
+    await page.locator('[data-tab="conversation"]').click();
+    await page.getByRole('button',{name:'確認済みにする',exact:true}).click();
+    await page.waitForFunction(async()=>!document.querySelector('[data-action="mark-read"]'));
+    await page.getByRole('button',{name:'請求・入金',exact:true}).click();await page.getByRole('button',{name:'請求・入金の操作',exact:true}).click();
+    await page.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
+    await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
+    const retry=page.waitForResponse(response=>response.url().includes('surface=commercial')&&response.request().postDataJSON()?.action==='close_business_case');
+    await dialog.getByRole('button',{name:'確認して案件を完了'}).click();const after=await retry;assert.equal(after.status(),200,await after.text());
+  }
+  await page.waitForFunction(async id=>{const r=await fetch('/api/pa-mail?surface=commercial&view=case&case_id='+id,{headers:{authorization:'Bearer fixture-admin'}});return r.ok&&(await r.json()).result.case_status==='closed';},caseId);
+  assert.equal((await rows('select count(*)::int n from pa_payment_records where inquiry_id=$1',[caseId]))[0].n,0);
+  assert.equal((await rows('select count(*)::int n from pa_contracts where inquiry_id=$1',[caseId]))[0].n,1);
+  return {formalConsent:true,quoteOriginalMatched:true,paymentBasis:separateInvoice?'invoice':'estimate',paymentAndCompletionSeparate:true,simulatedSends:sent.length};
+}
+
 async function runCommerce({ page, browser, origin, inquiry, rows, sent, separateInvoice, multiplePayments }) {
   const caseId = inquiry.id;
   const pdf = await PDFDocument.create();
@@ -780,6 +856,8 @@ async function main() {
   try {
     // The isolated REST adapter represents the server's service role.
     await installCommercialMigrations(db);
+    if(process.argv.includes('--paui133'))for(const name of ['20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql','20261211100000_paui132_signed_changes.sql','20261211114000_paui132_estimate_composer_outbox.sql'])
+      await db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
     const [acl]=(await db.query(`select
       has_table_privilege('anon','public.paui114_desk_commercial_summary','SELECT') as anon,
       has_table_privilege('authenticated','public.paui114_desk_commercial_summary','SELECT') as authenticated,
@@ -1335,7 +1413,7 @@ async function main() {
     assert.equal(transport.sent.length,callCount);
     await replyForm.locator('[data-reply-close]').click();
     assert.equal(transport.sent.length, 3);
-    const flow = await runCommerce({
+    const flow = await (process.argv.includes('--paui133') ? runCommerce133 : runCommerce)({
       page, browser, origin, inquiry, rows, sent: transport.sent,
       separateInvoice: !process.argv.includes('--no-separate-invoice'),
       multiplePayments:process.argv.includes('--paui114-payments')

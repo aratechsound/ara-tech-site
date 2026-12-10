@@ -70,7 +70,7 @@ async function createFixture() {
     values.push(Number(value.slice(3)));
     where.push(`version<$${values.length}`);
    }
-   else if(((key==='id'&&['pa_payment_records','pa_payment_adjustments','pa_estimate_revisions','pa_commercial_outbox','pa_billings','pa_estimate_delivery_evidence'].includes(table))
+   else if(((key==='id'&&['pa_payment_records','pa_payment_adjustments','pa_estimate_revisions','pa_commercial_outbox','pa_billings','pa_estimate_delivery_evidence','paui133_payment_basis_events','paui133_invoice_revisions'].includes(table))
     ||key==='inquiry_id'&&table==='paui114_desk_commercial_summary')&&/^gt\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)){
     values.push(value.slice(3));
     where.push(`${key}>$${values.length}`);
