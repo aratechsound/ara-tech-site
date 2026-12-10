@@ -34,10 +34,10 @@ export function createMailDraftStore(storage) {
           if (drafts.has(key)) return drafts.get(key);
           try {
             const stored = JSON.parse(storage?.getItem(key) || 'null');
-            if (!stored || !Array.isArray(stored.files) || stored.files.length > 10
+            if (!stored || !Array.isArray(stored.files)
               || !stored.files.every(validInfo)) return null;
             return {
-              subject: draftText(stored.subject, 240), body: draftText(stored.body, 20000),
+              recipient: draftText(stored.recipient, 320), subject: draftText(stored.subject, 240), body: draftText(stored.body, 20000),
               cc: draftText(stored.cc, 10000), attachments: [], missingAttachments: stored.files, persisted: true
             };
           } catch {
@@ -47,12 +47,12 @@ export function createMailDraftStore(storage) {
         save(draft){
           const files = [...draft.attachments.map(attachmentInfo), ...draft.missingAttachments];
           const saved = {
-            subject:draftText(draft.subject, 240), body:draftText(draft.body, 20000),
+            recipient:draftText(draft.recipient, 320), subject:draftText(draft.subject, 240), body:draftText(draft.body, 20000),
             cc:draftText(draft.cc, 10000), files
           };
           let persisted = false;
           try {
-            if (storage && files.length <= 10 && files.every(validInfo)) {
+            if (storage && files.every(validInfo)) {
               storage.setItem(key, JSON.stringify(saved));
               persisted = true;
             }

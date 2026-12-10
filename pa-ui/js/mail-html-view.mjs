@@ -91,21 +91,18 @@ export function createMailHtmlView() {
       const title = document.createElement('h3');
       const status = document.createElement('p');
       const frame = document.createElement('iframe');
-      const reveal = document.createElement('button');
       const dismiss = document.createElement('button');
       const original = document.createElement('button');
       dialog.className = 'mail-html-dialog';
+      dialog.dataset.externalMoneyGuard = 'true';
       dialog.setAttribute('aria-label', '送信メールのHTML本文');
       title.textContent = '送信メールのHTML本文';
       status.setAttribute('role', 'status');
       status.textContent = '本文を読み込んでいます…';
       frame.setAttribute('sandbox', '');
       frame.hidden = true;
-      reveal.type = dismiss.type = original.type = 'button';
-      reveal.className = dismiss.className = original.className = 'lightbtn';
-      reveal.dataset.moneyToggle = '';
-      reveal.disabled = true;
-      reveal.textContent = 'HTML本文・金額を表示';
+      dismiss.type = original.type = 'button';
+      dismiss.className = original.className = 'lightbtn';
       dismiss.textContent = '閉じる';
       original.textContent = 'Gmail原本を保存（.eml）';
       original.hidden = true;
@@ -120,7 +117,7 @@ export function createMailHtmlView() {
       };
       dismiss.addEventListener('click', close);
       dialog.addEventListener('close', () => { if (active?.dialog === dialog) close(); });
-      dialog.append(title, status, reveal, original, dismiss, frame);
+      dialog.append(title, status, original, dismiss, frame);
       active = {dialog, frame};
       document.body.append(dialog);
       dialog.showModal();
@@ -137,7 +134,6 @@ export function createMailHtmlView() {
         }
         privateFrame(frame, 'srcdoc', srcdoc);
         frame.title = '送信メールのHTML本文';
-        reveal.disabled = false;
         status.textContent = partial?'HTML本文の一部を省略しています。原本をご確認ください。':result.source === 'delivery_template'
           ? '保存済みの送信本文を共通テンプレートで再構成しています。'
           : 'Gmail原本の書式を表示します。外部画像とリンクは無効です。';

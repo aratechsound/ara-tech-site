@@ -1,7 +1,7 @@
 import {escape} from './model.mjs';
 import {encodeAttachments, validateAttachmentSizes} from './reply-state.mjs';
 import {createMailReview} from './mail-review.mjs';
-const errors={intake_follow_up_not_linkable:'保存済みの初回返信とGmailの一致を確認できません。',login_required:'認証を確認できません。再ログイン後にプレビューしてください。',preview_expired:'プレビューの有効期限が切れました。もう一度プレビューしてください。',body_required:'本文を入力してください（20,000文字以内）。',attachment_limit:'添付は10件・合計3 MB以内の空でないファイルを選択してください。',invalid_reply_binding:'返信元・宛先の一致を確認できません。返信元を選び直してください。',send_already_attempted:'この内容の送信は試行済みです。再送せず送信履歴を確認してください。',send_lock_unavailable:'二重送信防止の記録を利用できません。送信は停止しています。',invalid_reply_cc:'CCは選択したメールの参加者だけを指定できます。',send_outcome_unknown:'送信結果UNKNOWN。再送せず、送信記録とGmail履歴を確認してください。'};
+const errors={intake_follow_up_not_linkable:'保存済みの初回返信とGmailの一致を確認できません。',login_required:'認証を確認できません。再ログイン後にプレビューしてください。',preview_expired:'プレビューの有効期限が切れました。もう一度プレビューしてください。',body_required:'本文を入力してください（20,000文字以内）。',attachment_limit:'添付は合計3 MiB以内の空でないファイルを選択してください。',invalid_reply_binding:'返信元・宛先の一致を確認できません。返信元を選び直してください。',send_already_attempted:'この内容の送信は試行済みです。再送せず送信履歴を確認してください。',send_lock_unavailable:'二重送信防止の記録を利用できません。送信は停止しています。',invalid_reply_cc:'CCは選択したメールの参加者だけを指定できます。',send_outcome_unknown:'送信結果UNKNOWN。再送せず、送信記録とGmail履歴を確認してください。'};
 Object.assign(errors,{
   reply_case_closed:'この案件は終了しています。最新の案件状態を確認してください。',
   invalid_confirmation:'送信前の確認が無効になりました。もう一度プレビューしてください。',
@@ -20,7 +20,7 @@ export function createReplyComposer({state,readHistory}){
       <div data-reply-editor><div class="reply-fields"><label>To<input data-reply-to readonly autocomplete="off"></label><label>CC（選択メールの参加者のみ）<input data-reply-cc type="text" autocomplete="off"></label></div>
       <label>件名<input data-reply-subject readonly></label>
       <label>本文<textarea data-reply-body rows="8" maxlength="20000"></textarea></label>
-      <label>添付ファイル<input data-reply-files type="file" multiple></label><p class="hint">最大10件、合計3 MB。受信メールの添付は自動で付け直しません。</p><ul data-reply-files-list></ul>
+      <label>添付ファイル<input data-reply-files type="file" multiple></label><p class="hint">合計3 MiBまで。受信メールの添付は自動で付け直しません。</p><ul data-reply-files-list></ul>
       <ul data-reply-missing-files></ul><p class="hint" data-reply-draft-status hidden></p>
       <div class="inlinebtns"><button type="button" class="action blue" data-reply-preview>プレビュー</button><button type="button" class="action quiet" data-reply-history>送信履歴を確認</button>
       <button type="button" class="lightbtn" data-reply-discard>下書きを破棄</button></div></div>

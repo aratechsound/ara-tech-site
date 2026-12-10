@@ -157,18 +157,15 @@ async function main() {
         const deskPreview = page.locator('.pa-confirmation-preview-dialog');
         const brandedFrame = deskPreview.locator('iframe.pa-confirmation-preview__email');
         assert.equal(await brandedFrame.getAttribute('sandbox'), '');
-        assert.equal(await brandedFrame.getAttribute('srcdoc'), null);
-        assert.doesNotMatch(await deskPreview.innerText(), /198,550/u);
-        await deskPreview.getByRole('button', { name: '金額・原本を表示' }).click();
         assert.match(await deskPreview.innerText(), /198,550/u);
         assert.match(await brandedFrame.getAttribute('srcdoc'), /ARA-TECH/u);
-        await deskPreview.getByRole('button', { name: '金額・原本を表示' }).click();
-        assert.equal(await brandedFrame.getAttribute('srcdoc'), null);
-        assert.doesNotMatch(await deskPreview.innerText(), /198,550/u);
+        assert.equal(await deskPreview.getByRole('button', { name: '金額・原本を表示' }).count(), 0);
         assert(await deskPreview.evaluate(node => node.getBoundingClientRect().width <= innerWidth));
         await page.screenshot({ path: path.join(out, 'desk-confirmation-390.png') });
         await page.getByLabel('上記の内容を確認しました。').check();
         await ownerButton().click();
+        const deskError = deskPreview.locator('.pa-confirmation-preview__error, .pa-confirmation-preview__stale');
+        if (await deskError.isVisible()) throw Error(`正式受注プレビュー: ${await deskError.innerText()}`);
         await page.locator('.pa-confirmation-final-dialog').waitFor({ state: 'visible' });
         // Simulate a case change while the final confirmation is displayed.
         await page.locator(`[data-case="${fixture.otherId}"]`).evaluate(node => node.click());
@@ -283,7 +280,6 @@ async function main() {
         const recordPayment = async ({ button, title, action, submit, amount, date }) => {
             await page.getByRole('button', { name: button, exact: true }).click();
             const paymentForm = page.getByRole('dialog', { name: title, exact: true });
-            await paymentForm.getByRole('button', { name: '金額を表示・入力' }).click();
             await paymentForm.getByLabel('実際の入金日').fill(date);
             await paymentForm.locator('input[type="number"]').fill(String(amount));
             await paymentForm.getByLabel('入金方法').selectOption('bank_transfer');
@@ -300,7 +296,6 @@ async function main() {
         assert.equal(originalPrepayment.billing_id, null);
         await page.getByRole('button', { name: '前払いを訂正', exact: true }).click();
         const correction = page.getByRole('dialog', { name: '前払い記録の訂正', exact: true });
-        await correction.getByRole('button', { name: '金額を表示・入力' }).click();
         await correction.getByLabel('対象記録').selectOption(originalPrepayment.id);
         await correction.getByLabel('訂正差額（減額はマイナス）').fill('-5000');
         await correction.getByLabel('訂正理由').fill('合成案件の照合による訂正');
@@ -311,13 +306,12 @@ async function main() {
         const settle = page.getByRole('button', { name: '実施・精算を確認', exact: true });
         await settle.click();
         let form = page.getByRole('dialog', { name: '実施・精算確認', exact: true });
-        assert.equal(await form.getByLabel('最終精算額（円）').inputValue(), '');
-        assert.equal(await form.getByRole('button', { name: '実施・精算を確定' }).isDisabled(), true);
+        assert.equal(await form.getByLabel('最終精算額（円）').inputValue(), '110000');
+        assert.equal(await form.getByRole('button', { name: '実施・精算を確定' }).isEnabled(), true);
         await page.keyboard.press('Escape');
         await form.waitFor({ state: 'detached' });
         assert.equal(apiActions.filter(action => action === 'confirm_settlement').length, 0);
         await settle.click();
-        await form.getByRole('button', { name: '金額を表示・入力' }).click();
         assert.equal(await form.getByLabel('最終精算額（円）').inputValue(), '110000');
         await form.getByLabel('確認根拠').fill('隔離案件の実施確認');
         await form.getByRole('button', { name: '実施・精算を確定' }).click();
@@ -329,7 +323,6 @@ async function main() {
             submit:'入金のみ記録', amount:20000, date:'2026-11-08' });
         await page.getByRole('button', { name: '案件完了を確認', exact: true }).click();
         form = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
-        await form.getByRole('button', { name: '金額を表示・入力' }).click();
         await form.getByLabel('実際の追加入金日').fill('2026-11-10');
         await form.getByLabel('入金方法').selectOption('bank_transfer');
         assert.equal(await form.getByLabel('今回確認した金額（円）').inputValue(), '65000');
@@ -394,7 +387,6 @@ async function main() {
             const name = invoice ? '請求書' : '見積書';
             await page.getByRole('button', { name: name + 'PDFを送る', exact: true }).click();
             const draft = page.getByRole('dialog', { name: name + 'の送付', exact: true });
-            await draft.getByRole('button', { name: '金額を表示・入力' }).click();
             await draft.getByLabel('税込金額（円）').fill('110000');
             await draft.locator('input[type=file]').setInputFiles({ name: filename, mimeType: 'application/pdf', buffer: bytes });
             if (invoice) await draft.getByLabel('合意した支払期限（未確定の場合は空欄）').fill('2026-11-30');
@@ -402,8 +394,7 @@ async function main() {
             const review = page.getByRole('dialog', { name: name + 'の送付内容', exact: true });
             await review.getByText(filename).waitFor();
             const send = review.getByRole('button', { name: name + 'を送信する', exact: true });
-            assert.equal(await send.isDisabled(), true);
-            await review.getByRole('button', { name: '本文・金額を表示' }).click();
+            assert.equal(await send.isEnabled(), true);
             assert.equal(await review.locator('iframe').getAttribute('sandbox'), '');
             assert.match(await review.locator('iframe').getAttribute('srcdoc'), /ARA-TECH/u);
             assert.equal(await send.isDisabled(), false);
@@ -494,7 +485,6 @@ async function main() {
         assert.equal(context.pages().length, 1);
         await page.getByRole('button', { name: '案件完了を確認', exact: true }).click();
         const closeInvoice = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
-        await closeInvoice.getByRole('button', { name: '金額を表示・入力' }).click();
         await closeInvoice.getByLabel('実際の追加入金日').fill('2026-11-12');
         await closeInvoice.getByLabel('入金方法').selectOption('bank_transfer');
         await closeInvoice.getByLabel('確認メモ').fill('隔離案件の請求書に対する入金を確認');

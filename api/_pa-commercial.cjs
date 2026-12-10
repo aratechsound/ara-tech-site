@@ -5,6 +5,8 @@ const pdf = require('./_pa-contract-pdf.cjs');
 const estimateAmount = require('./_pa-estimate-amount.cjs');
 const { issuanceTermsV4 } = require('./_pa-contract-terms.cjs');
 const { canonicalAssetKey } = require('./_pa-portal-candidates.cjs');
+const { requirePaCase } = require('./_ara-case.cjs');
+const { prepareCommercialDraft, prepareConfirmationDraft } = require('./_pa-confirmation-draft.cjs');
 
 const FORMAL_SNAPSHOT_VERSION = 'PA-FORMAL-V5-20260914-1';
 const PRE_ISSUE_PREVIEW_VERSION = 'PA-EST-006-PREVIEW-1';
@@ -102,12 +104,13 @@ const SAFE = new Set([
   'mail_outcome_unknown',
   'invalid_settlement', 'settlement_not_ready', 'contract_not_found', 'invalid_billing',
   'invalid_billing_mail', 'due_date_evidence_required', 'invoice_document_not_allowed', 'billing_revision_changed',
-  'billing_not_open', 'invalid_payment', 'payment_not_found', 'invalid_payment_adjustment',
+  'billing_not_open', 'invalid_payment', 'payment_not_found', 'invalid_payment_adjustment', 'invalid_refund', 'refund_exceeds_overpayment', 'invalid_cancellation_settlement', 'cancellation_already_recorded', 'cancellation_settlement_immutable',
   'accepted_contract_required', 'billing_already_exists',
   'case_not_ready_to_close', 'invoice_not_sent', 'payment_balance_not_zero',
   'reopen_reason_required', 'case_reopen_not_allowed', 'mail_adapter_not_configured', 'fake_adapter_requires_local_db',
   'outbox_key_not_configured', 'outbox_secret_invalid', 'invalid_commercial_request',
   'invalid_reply_cc', 'invalid_estimate_recovery', 'amount_extraction_mismatch', 'idempotency_payload_mismatch',
+  'invalid_confirmation_identity', 'invalid_confirmation_recipient', 'invalid_confirmation_body', 'invalid_reply_attachment', 'reply_attachments_too_large', 'invalid_header', 'invalid_body', 'pa_only_operation', 'confirmation_read_unavailable',
   'estimate_correction_reason_required', 'estimate_not_recoverable', 'estimate_already_corrected',
   'invalid_confirmation_reminder', 'confirmation_not_remindable',
   'confirmation_reminder_secret_unavailable', 'invalid_change_proposal',
@@ -115,6 +118,7 @@ const SAFE = new Set([
   'change_proposal_not_found', 'change_already_agreed', 'change_not_agreeable',
   'change_proposal_not_sent', 'change_after_billing_not_allowed', 'unresolved_change_orders', 'settlement_amount_mismatch',
   'commercial_history_immutable'
+  ,'invalid_payment_basis','payment_basis_changed','confirmation_carry_not_allowed','invalid_payment_confirmation','payment_confirmation_review_required','confirmation_cancel_reason_required','payment_confirmation_not_found','invalid_business_completion','case_attention_unresolved','business_completion_required'
   ,'stale_confirmation_preview', 'invalid_production_e2e_test', 'production_e2e_test_not_found',
   'production_e2e_test_already_archived', 'production_e2e_failpoint_already_used',
   'production_e2e_delivery_not_found', 'production_e2e_duplicate_delivery',
@@ -566,15 +570,30 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         ...(caseId?{inquiry_id:'eq.'+uuid(caseId)}:cursor?{inquiry_id:'gt.'+cursor}:{})
       });
       if (!Array.isArray(page)||caseId&&page.length>1) throw Error('service_unavailable');
-      if (!page.length) return result;
+      if (!page.length) break;
       for (const item of page) {
         if (!mail.isUuid(item.inquiry_id)||caseId&&item.inquiry_id!==caseId||cursor&&item.inquiry_id<=cursor)
           throw Error('service_unavailable');
         cursor=item.inquiry_id;
       }
       result.push(...page);
-      if(caseId)return result;
+      if(caseId)break;
     }
+    // A bounded, case-keyed read keeps absence separate from a failed read.
+    for(let offset=0;offset<result.length;offset+=100){
+      const batch=result.slice(offset,offset+100),ids=batch.map(item=>item.inquiry_id);
+      const [states,legacy]=await Promise.all([
+        rows('paui133_payment_basis',{select:'inquiry_id,status,revision',inquiry_id:`in.(${ids.join(',')})`,limit:'100'}),
+        rows('paui133_legacy_payment_cases',{select:'inquiry_id',inquiry_id:`in.(${ids.join(',')})`,limit:'100'})
+      ]);
+      if(!Array.isArray(states)||states.some(item=>!ids.includes(item.inquiry_id)||!['unconfirmed','confirmed','review'].includes(item.status))
+        ||new Set(states.map(item=>item.inquiry_id)).size!==states.length||!Array.isArray(legacy)
+        ||legacy.some(item=>!ids.includes(item.inquiry_id))||new Set(legacy.map(item=>item.inquiry_id)).size!==legacy.length)throw Error('service_unavailable');
+      const byId=new Map(states.map(item=>[item.inquiry_id,item]));
+      const legacyIds=new Set(legacy.map(item=>item.inquiry_id));
+      for(const item of batch)item.payment_status=byId.get(item.inquiry_id)?.status||(legacyIds.has(item.inquiry_id)?'review':'unset');
+    }
+    return result;
   }
 
   async function deskCase(caseId) {
@@ -637,6 +656,9 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       rows('pa_portal_photo_items', { portal_id: 'eq.' + portal.id, archived_at: 'is.null', select: 'id,portal_id,source_type,source_ref,display_filename,mime_type,caption,contributor_kind,owner_kind,source_created_at,sort_order,created_at,archived_at,canonical_attachment_key' })
     ]) : [[], []];
     const effectiveState = state || { inquiry_id: caseId, revision: 0, estimate_change_state: 'ready', fulfillment_state: 'not_confirmed', settlement_state: 'unsettled', unresolved_changes: false };
+    // PAUI-133 excludes the new PAUI-132 financial candidate tables. Existing
+    // payment and correction evidence remains available above, unchanged.
+    const billingAdjustments = [], refunds = [], cancellationSettlement = null;
     const {offers,readback}=confirmation;
     const safeOutbox = outbox.map(({ body_text: _bodyText, secret_envelope: _secretEnvelope, ...item }) => item);
     let terms=null;
@@ -647,7 +669,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       state: effectiveState,
       estimates: estimates.map((estimate) => ({ ...estimate, delivery: estimateDelivery(estimate, safeOutbox, offers, deliveryEvidence, gmailMessages) })),
       documents, offers, confirmation_readback:readback,
-      outbox: safeOutbox, billings, payments: payments.map((item) => ({ ...item, amount_minor: Number(item.amount) })), adjustments, change_orders: changeOrders,
+      outbox: safeOutbox, billings, billing_adjustments:billingAdjustments, refunds, cancellation_settlement:cancellationSettlement, payments: payments.map((item) => ({ ...item, amount_minor: Number(item.amount) })), adjustments, change_orders: changeOrders,
       estimate_delivery_evidence: deliveryEvidence, estimate_import_corrections: importCorrections,
       confirmation_preflight: {
         event_name: inquiry.event_name, event_date: inquiry.event_date, event_time: inquiry.event_time || null,
@@ -675,6 +697,203 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const bytes = fromBytea(item.content);
     if (pdf.sha(bytes) !== item.sha256) throw Error('document_identity_mismatch');
     return { bytes, filename: item.original_filename, mime_type: item.mime_type };
+  }
+
+  async function paymentBasisSnapshot(caseId) {
+    caseId=uuid(caseId);await mail.getInquiry(caseId,fetchImpl);
+    const [basis,events,invoices]=await Promise.all([one('paui133_payment_basis',{inquiry_id:'eq.'+caseId,select:'*'}),caseHistory('paui133_payment_basis_events',caseId,'created_at'),caseHistory('paui133_invoice_revisions',caseId,'created_at')]);
+    if(basis && (basis.inquiry_id!==caseId || !events.some(event=>Number(event.revision)===Number(basis.revision))))throw Error('service_unavailable');
+    return {basis,events,invoices};
+  }
+
+  async function registerInvoiceBasis(input,actor){
+    const bytes=Buffer.from(text(input.content_base64,8000000),'base64');
+    await pdf.validatePdf(bytes,text(input.sha256,64));
+    const attachment=pdfAttachment(input.filename,bytes);
+    if(bytes.length>1500000)throw Error('invalid_billing');
+    return rpc('paui133_register_invoice',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),
+      p_operation:uuid(input.operation_id),p_invoice:uuid(input.invoice_id),p_document:uuid(input.document_id),
+      p_filename:attachment.filename,p_content_base64:bytes.toString('base64'),p_sha256:pdf.sha(bytes),p_amount_minor:integer(input.amount_minor,1),
+      p_activate:input.activate===true,p_carry_confirmation:input.carry_confirmation===true});
+  }
+
+  // Draft rendering is read-only and cannot authorize issue or dispatch. The
+  // selected quote is loaded by case/revision, never accepted from the client.
+  async function confirmationDraftAuthority(input, purpose='confirmation') {
+    const caseId = uuid(input.case_id);
+    const [current, inquiry] = await Promise.all([snapshot(caseId), mail.getInquiry(caseId, fetchImpl)]);
+    requirePaCase(inquiry);
+    if (current.confirmation_readback !== 'complete') throw Error('confirmation_read_unavailable');
+    if (current.state.estimate_change_state !== 'ready') throw Error('commercial_state_changed');
+    if (current.offers.some(item => item.state === 'accepted')) throw Error('contract_already_accepted');
+    if (current.offers.some(item => item.state === 'active')) throw Error('confirmation_already_active');
+    const estimate = current.estimates.find(item => item.id === current.state.current_estimate_revision_id);
+    if (!estimate) throw Error('estimate_not_found');
+    if (current.confirmation_preflight.delivery_outcome_unresolved) throw Error('delivery_outcome_unresolved');
+    const original = await document(caseId, estimate.document_id);
+    if (original.mime_type !== 'application/pdf') throw Error('document_identity_mismatch');
+    await pdf.validatePdf(original.bytes, pdf.sha(original.bytes));
+    const draft = prepareCommercialDraft({ purpose, caseId, estimateId: estimate.id, documentId: estimate.document_id,
+      estimateSha256: pdf.sha(original.bytes), recipient: input.recipient, subject: input.subject, body: input.body,
+      quote: { filename: original.filename, mime_type: original.mime_type, data: original.bytes.toString('base64url') },
+      additionalAttachments: input.attachments });
+    const body = mail.normalizeCustomerBody(purpose==='confirmation'?draft.bodyTemplate.replace('{{CONFIRMATION_URL}}', CONFIRMATION_URL_PLACEHOLDER):draft.bodyTemplate);
+    const agreement = purpose==='confirmation'?termsForIssue(text(inquiry.event_date, 10)):null;
+    const binding = { draft: draft.fingerprint, case_revision: inquiry.updated_at || null,
+      state_revision: Number(current.state.revision), estimate_revision_number: Number(estimate.revision_number),
+      estimate_amount_minor: Number(estimate.amount_minor), conditions: estimate.conditions_snapshot || {},
+      terms: agreement, rendered_body: body };
+    const preview = { preview_kind: 'draft_read_only', send_authorized: false,
+      fingerprint: pdf.sha(Buffer.from(canonical(binding), 'utf8')), recipient: draft.recipient,
+      subject: draft.subject, body, html: mail.buildCustomerHtml(body), attachments: draft.manifest,
+      estimate: { id: estimate.id, document_id: estimate.document_id, revision_number: Number(estimate.revision_number),
+        amount_minor: Number(estimate.amount_minor), original_filename:original.filename,sha256: draft.manifest[0].sha256 },
+      terms:agreement?{cancellation_terms:agreement.cancellation_terms,payment_terms:agreement.payment_terms,payment_due_date:agreement.payment_due_date}:null };
+    return { preview, current, inquiry, estimate, original, draft, agreement };
+  }
+  async function confirmationDraftPreview(input) { return (await confirmationDraftAuthority(input)).preview; }
+  async function estimateDraftPreview(input) { return (await confirmationDraftAuthority(input,'estimate')).preview; }
+
+  async function invoiceDraftAuthority(input){
+    const caseId=uuid(input.case_id),invoiceId=uuid(input.invoice_id);
+    const [payment,inquiry,invoice]=await Promise.all([paymentBasisSnapshot(caseId),mail.getInquiry(caseId,fetchImpl),
+      one('paui133_invoice_revisions',{id:'eq.'+invoiceId,inquiry_id:'eq.'+caseId,select:'*'})]);
+    requirePaCase(inquiry);
+    if(!invoice||['closed','declined','schedule_unavailable','on_hold'].includes(inquiry.status)||inquiry.deleted_at)throw Error('case_unavailable');
+    const original=await document(caseId,invoice.document_id);await pdf.validatePdf(original.bytes,pdf.sha(original.bytes));
+    const draft=prepareCommercialDraft({purpose:'invoice',caseId,estimateId:invoice.id,documentId:invoice.document_id,
+      estimateSha256:pdf.sha(original.bytes),recipient:input.recipient,subject:input.subject,body:input.body,
+      quote:{filename:original.filename,mime_type:original.mime_type,data:original.bytes.toString('base64url')},additionalAttachments:input.attachments});
+    const body=mail.normalizeCustomerBody(draft.bodyTemplate),basisRevision=Number(payment.basis?.revision||0);
+    const binding={draft:draft.fingerprint,case_updated_at:inquiry.updated_at||null,case_status:inquiry.status,
+      basis_revision:basisRevision,invoice_revision:Number(invoice.revision_number),amount_minor:Number(invoice.amount_minor),rendered_body:body};
+    return {invoice,draft,basisRevision,preview:{preview_kind:'draft_read_only',send_authorized:false,
+      fingerprint:pdf.sha(Buffer.from(canonical(binding),'utf8')),recipient:draft.recipient,subject:draft.subject,body,
+      attachments:draft.manifest,estimate:{id:invoice.id,document_id:invoice.document_id,revision_number:Number(invoice.revision_number),
+        amount_minor:Number(invoice.amount_minor),original_filename:original.filename,sha256:draft.manifest[0].sha256},terms:null}};
+  }
+  async function invoiceDraftPreview(input){return (await invoiceDraftAuthority(input)).preview;}
+  async function queueInvoiceDraftAndSend(input,actor){
+    const caseId=uuid(input.case_id),operationId=uuid(input.operation_id),invoiceId=uuid(input.invoice_id);
+    const previous=await one('pa_commercial_outbox',{operation_id:'eq.'+operationId,select:'*'});
+    if(previous){
+      if(previous.inquiry_id!==caseId||previous.job_kind!=='invoice'||previous.aggregate_id!==invoiceId||previous.reply_binding?.purpose!=='invoice'
+       ||previous.reply_binding?.actor_id!==actor.id||previous.reply_binding?.preview_fingerprint!==input.preview_fingerprint)throw Error('idempotency_payload_mismatch');
+      const invoice=await one('paui133_invoice_revisions',{id:'eq.'+invoiceId,inquiry_id:'eq.'+caseId,select:'*'});
+      if(!invoice)throw Error('document_identity_mismatch');const original=await document(caseId,invoice.document_id);
+      const draft=prepareCommercialDraft({purpose:'invoice',caseId,estimateId:invoice.id,documentId:invoice.document_id,
+       estimateSha256:pdf.sha(original.bytes),recipient:input.recipient,subject:input.subject,body:input.body,
+       quote:{filename:original.filename,mime_type:original.mime_type,data:original.bytes.toString('base64url')},additionalAttachments:input.attachments});
+      if(draft.fingerprint!==previous.reply_binding.paui132_draft_fingerprint)throw Error('idempotency_payload_mismatch');
+      return {outbox_id:previous.id,state:previous.state,provider_message_id:previous.provider_message_id||null,already_committed:true,
+        ...(previous.state==='sent'?await projectSentConfirmation(previous,actor):{})};
+    }
+    const prepared=await invoiceDraftAuthority(input);
+    if(prepared.preview.fingerprint!==text(input.preview_fingerprint,64))throw Error('stale_confirmation_preview');
+    const {draft,basisRevision,invoice}=prepared,manifest=draft.manifest.slice(1).map(({role,...file})=>file);
+    const files=draft.attachments.slice(1).map((file,index)=>({...manifest[index],data:Buffer.from(file.data,'base64url').toString('base64')}));
+    const queued=await rpc('paui133_queue_invoice_mail',{p_actor:actor.id,p_case:caseId,p_invoice:invoice.id,p_expected_basis_revision:basisRevision,
+      p_operation:operationId,p_recipient:draft.recipient,p_subject:draft.subject,p_body:prepared.preview.body,
+      p_binding:{delivery_mode:'new_message',purpose:'invoice',actor_id:actor.id,basis_revision:basisRevision,preview_fingerprint:prepared.preview.fingerprint,
+        paui132_draft_fingerprint:draft.fingerprint,paui132_reference_attachments:manifest},p_files:files});
+    if(queued.already_committed)return {...queued};
+    const result=await dispatch({case_id:caseId,job_id:queued.outbox_id},actor);return {outbox_id:queued.outbox_id,...result};
+  }
+
+  async function queueEstimateDraftAndSend(input,actor) {
+    const caseId=uuid(input.case_id),operationId=uuid(input.operation_id);
+    const previous=await one('pa_commercial_outbox',{operation_id:'eq.'+operationId,select:'*'});
+    if(previous){
+      if(previous.inquiry_id!==caseId||previous.job_kind!=='estimate'||previous.reply_binding?.purpose!=='estimate'
+        ||previous.reply_binding?.actor_id!==actor.id||previous.reply_binding?.preview_fingerprint!==input.preview_fingerprint)throw Error('idempotency_payload_mismatch');
+      const estimate=await one('pa_estimate_revisions',{id:'eq.'+previous.aggregate_id,inquiry_id:'eq.'+caseId,select:'*'});
+      if(!estimate)throw Error('document_identity_mismatch');
+      const original=await document(caseId,estimate.document_id);
+      const draft=prepareCommercialDraft({purpose:'estimate',caseId,estimateId:estimate.id,documentId:estimate.document_id,
+        estimateSha256:pdf.sha(original.bytes),recipient:input.recipient,subject:input.subject,body:input.body,
+        quote:{filename:original.filename,mime_type:original.mime_type,data:original.bytes.toString('base64url')},additionalAttachments:input.attachments});
+      if(draft.fingerprint!==previous.reply_binding.paui132_draft_fingerprint)throw Error('idempotency_payload_mismatch');
+      return {outbox_id:previous.id,state:previous.state,provider_message_id:previous.provider_message_id||null,already_committed:true,
+        ...(previous.state==='sent'?await projectSentConfirmation(previous,actor):{})};
+    }
+    const prepared=await confirmationDraftAuthority(input,'estimate');
+    if(prepared.preview.fingerprint!==text(input.preview_fingerprint,64))throw Error('stale_confirmation_preview');
+    const {draft,current,estimate}=prepared;
+    const manifest=draft.manifest.slice(1).map(({role,...file})=>file);
+    const files=draft.attachments.slice(1).map((file,index)=>({...manifest[index],data:Buffer.from(file.data,'base64url').toString('base64')}));
+    const queued=await rpc('paui132_queue_estimate_mail',{p_actor:actor.id,p_case:caseId,p_estimate:estimate.id,p_expected_revision:current.state.revision,
+      p_operation:operationId,p_recipient:draft.recipient,p_subject:draft.subject,p_body:prepared.preview.body,
+      p_binding:{delivery_mode:'new_message',purpose:'estimate',actor_id:actor.id,preview_fingerprint:prepared.preview.fingerprint,
+        paui132_draft_fingerprint:draft.fingerprint,paui132_reference_attachments:manifest},p_files:files});
+    if(queued.already_committed)return {...queued};
+    const result=await dispatch({case_id:caseId,job_id:queued.outbox_id},actor);
+    return {outbox_id:queued.outbox_id,...result};
+  }
+
+  // The issue endpoint creates a queued confirmation only; it never dispatches.
+  async function issueDraftConfirmation(input, actor) {
+    const caseId = uuid(input.case_id), operationId = uuid(input.operation_id);
+    const priorJob = await one('pa_commercial_outbox', { operation_id: 'eq.' + operationId, select: '*' });
+    if (priorJob) {
+      const offer = await one('pa_contract_offers', { id: 'eq.' + priorJob.aggregate_id, select: '*' });
+      if (!offer || priorJob.inquiry_id !== caseId || priorJob.job_kind !== 'confirmation'
+        || priorJob.reply_binding?.delivery_mode !== 'new_message'
+        || offer.snapshot?.customer_acknowledgement?.preview_fingerprint !== input.preview_fingerprint) throw Error('idempotency_payload_mismatch');
+      const original = await document(caseId, offer.snapshot.estimate.document_id);
+      const candidate = prepareConfirmationDraft({ caseId, estimateId: offer.estimate_revision_id,
+        documentId: offer.snapshot.estimate.document_id, estimateSha256: offer.quote_sha256,
+        recipient: input.recipient, subject: input.subject, body: input.body,
+        quote: {filename:original.filename,mime_type:original.mime_type,data:original.bytes.toString('base64url')},
+        additionalAttachments: input.attachments });
+      if (candidate.fingerprint !== priorJob.reply_binding.paui132_draft_fingerprint) throw Error('idempotency_payload_mismatch');
+      return {id:offer.id,version:offer.version,outbox_id:priorJob.id,already_committed:true,secret_url_returned_once:null};
+    }
+    const prepared = await confirmationDraftAuthority(input);
+    if (prepared.preview.fingerprint !== text(input.preview_fingerprint, 64)) throw Error('stale_confirmation_preview');
+    const { current, inquiry, estimate, original, draft, agreement } = prepared;
+    const token = crypto.randomBytes(32).toString('hex');
+    const origin = String(process.env.PA_PUBLIC_ORIGIN || 'https://ara-tech.cc').replace(/\/+$/u, '');
+    const confirmationUrl = origin + '/pa-contract.html#' + token;
+    const manifest = draft.manifest.slice(1).map(({role, ...file}) => file);
+    const files = draft.attachments.slice(1).map((file, index) => ({ ...manifest[index], data: Buffer.from(file.data, 'base64url').toString('base64') }));
+    const result = await rpc('paui132_issue_confirmation', {
+      p_actor:actor.id,p_case:caseId,p_expected_revision:current.state.revision,p_estimate:estimate.id,
+      p_offer:crypto.randomUUID(),p_operation:operationId,p_token_hash:pdf.sha(token),p_secret_envelope:encryptSecret(confirmationUrl),
+      p_snapshot:{snapshot_schema_version:FORMAL_SNAPSHOT_VERSION,confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,
+        preview_binding:{case_updated_at:inquiry.updated_at,estimate_id:estimate.id,revision_number:Number(estimate.revision_number),
+          amount_minor:Number(estimate.amount_minor),document_id:estimate.document_id,filename:original.filename,sha256:draft.manifest[0].sha256},
+        customer_acknowledgement:{estimate_revision_id:estimate.id,amount_minor:Number(estimate.amount_minor),source:'owner_pre_issue_preview',preview_fingerprint:prepared.preview.fingerprint},
+        conditions:estimate.conditions_snapshot,...agreement},
+      p_recipient:draft.recipient,p_subject:draft.subject,p_body:draft.bodyTemplate,
+      p_reply_binding:{confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,delivery_mode:'new_message',thread_id:null,
+        paui132_draft_fingerprint:draft.fingerprint,paui132_reference_attachments:manifest},p_files:files
+    });
+    return {...result,secret_url_returned_once:result.already_committed ? null : confirmationUrl};
+  }
+
+  async function issueDraftConfirmationAndSend(input, actor) {
+    const prior = await one('pa_commercial_outbox',{operation_id:'eq.'+uuid(input.operation_id),select:'id'});
+    // A repeated operation is only read back; it is never a new send attempt.
+    if (prior) {
+      const result = await issueDraftConfirmation(input,actor);
+      const job = await one('pa_commercial_outbox',{id:'eq.'+result.outbox_id,select:'*'});
+      return {id:result.id,outbox_id:result.outbox_id,state:job?.state || 'unknown',provider_message_id:job?.provider_message_id || null,already_committed:true,
+        ...(job?.state==='sent'?await projectSentConfirmation(job,actor):{})};
+    }
+    const reviewed = await confirmationDraftAuthority(input);
+    if (reviewed.preview.fingerprint !== text(input.preview_fingerprint,64)) throw Error('stale_confirmation_preview');
+    const issued = await issueDraftConfirmation(input,actor);
+    if (issued.already_committed) {
+      const job = await one('pa_commercial_outbox',{id:'eq.'+issued.outbox_id,select:'*'});
+      return {id:issued.id,outbox_id:issued.outbox_id,state:job?.state || 'unknown',provider_message_id:job?.provider_message_id || null,already_committed:true,
+        ...(job?.state==='sent'?await projectSentConfirmation(job,actor):{})};
+    }
+    const ready = await issuedConfirmationAuthority({case_id:input.case_id,offer_id:issued.id},actor);
+    if (ready.email.recipient !== reviewed.preview.recipient || ready.email.subject !== reviewed.preview.subject
+      || ready.email.body !== reviewed.preview.body || canonical(ready.authority.attachments) !== canonical(reviewed.draft.manifest.slice(1).map(({role,...item})=>item))
+      || ready.offer.estimate_revision_id !== reviewed.estimate.id) throw Error('stale_confirmation_preview');
+    const sent = await dispatch({case_id:input.case_id,offer_id:issued.id,job_id:issued.outbox_id,preview_fingerprint:ready.fingerprint},actor);
+    return {id:issued.id,outbox_id:issued.outbox_id,...sent};
   }
 
   async function mailPreview({ caseId, actor, body, attachments = [], replySource = null, ccAddresses = [] }) {
@@ -831,6 +1050,21 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     return { current, inquiry, estimate, documentRow, quoteBytes, confirmationAttachment, agreement, bodyTemplate, email, customerSnapshot, authority, fingerprint };
   }
 
+  async function loadConfirmationReferences(job) {
+    const manifest = job.reply_binding?.paui132_reference_attachments;
+    if (!Array.isArray(manifest)) throw Error('document_identity_mismatch');
+    const stored = await rows('paui132_confirmation_attachments', {outbox_id:'eq.'+job.id,inquiry_id:'eq.'+job.inquiry_id,
+      select:'position,filename,mime_type,content,sha256',order:'position.asc'});
+    if (!Array.isArray(stored) || stored.length !== manifest.length) throw Error('document_identity_mismatch');
+    return stored.map((file, index) => {
+      const bytes = fromBytea(file.content), expected = manifest[index];
+      if (Number(file.position) !== index || file.filename !== expected?.filename || file.mime_type !== expected?.mime_type
+        || file.sha256 !== expected?.sha256 || bytes.length !== Number(expected?.size) || pdf.sha(bytes) !== file.sha256)
+        throw Error('document_identity_mismatch');
+      return {filename:file.filename,mime_type:file.mime_type,data:bytes.toString('base64url')};
+    });
+  }
+
   async function issuedConfirmationAuthority(input, actor) {
     const caseId = uuid(input.case_id);
     const offerId = uuid(input.offer_id);
@@ -843,6 +1077,35 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       one('pa_commercial_outbox', { inquiry_id: 'eq.' + caseId, aggregate_id: 'eq.' + offerId, job_kind: 'eq.confirmation', select: '*' })
     ]);
     if (!offer || !job || !['queued', 'failed'].includes(job.state) || !job.secret_envelope || Number(new Date(offer.expires_at)) <= Date.now()) throw Error('invalid_contract');
+    if (job.reply_binding?.delivery_mode === 'new_message') {
+      const estimate = current.estimates.find(item => item.id === offer.estimate_revision_id);
+      const documentRow = estimate && current.documents.find(item => item.id === estimate.document_id);
+      if (!estimate || !documentRow || current.state.current_estimate_revision_id !== estimate.id
+        || current.state.estimate_change_state !== 'ready' || offer.snapshot?.estimate?.estimate_id !== estimate.id
+        || offer.snapshot?.estimate?.document_id !== documentRow.id || offer.snapshot?.estimate?.sha256 !== documentRow.sha256
+        || Number(offer.snapshot?.estimate?.revision_number) !== Number(estimate.revision_number)
+        || Number(offer.snapshot?.estimate?.amount_minor) !== Number(estimate.amount_minor)
+        || offer.snapshot?.recipient !== job.recipient || !Array.isArray(job.attachment_ids)
+        || job.attachment_ids.length !== 1 || job.attachment_ids[0] !== documentRow.id
+        || pdf.sha(Buffer.from(postgresJsonbText(offer.snapshot), 'utf8')) !== offer.snapshot_sha256) throw Error('document_identity_mismatch');
+      const quoteBytes = fromBytea(offer.quote_pdf), original = await document(caseId, documentRow.id);
+      if (pdf.sha(quoteBytes) !== offer.quote_sha256 || !original.bytes.equals(quoteBytes)) throw Error('document_identity_mismatch');
+      await pdf.validatePdf(quoteBytes, offer.quote_sha256);
+      const manifest = job.reply_binding.paui132_reference_attachments;
+      const references = await loadConfirmationReferences(job);
+      const attachment = mail.normalizeReplyAttachments([{filename:original.filename,mime_type:original.mime_type,data:quoteBytes.toString('base64url')},...references]);
+      const bodyTemplate = text(job.body_text, 20000);
+      if (bodyTemplate.split('{{CONFIRMATION_URL}}').length !== 2) throw Error('invalid_contract');
+      const body = mail.normalizeCustomerBody(bodyTemplate.replace('{{CONFIRMATION_URL}}', CONFIRMATION_URL_PLACEHOLDER));
+      const email = {recipient:job.recipient,subject:job.subject,body,html:mail.buildCustomerHtml(body),gmail_thread_id:null,reply_source_message_id:null,cc_addresses:[]};
+      const authority = {offer_id:offer.id,offer_version:Number(offer.version),offer_snapshot_sha256:offer.snapshot_sha256,
+        outbox_id:job.id,outbox_state:job.state,recipient:job.recipient,subject:job.subject,
+        body_template_sha256:pdf.sha(Buffer.from(bodyTemplate,'utf8')),rendered_body_sha256:pdf.sha(Buffer.from(body,'utf8')),
+        estimate_sha256:offer.quote_sha256,attachments:manifest,current_estimate_revision_id:current.state.current_estimate_revision_id,
+        delivery_mode:'new_message'};
+      return {current,offer,job,estimate,documentRow,quoteBytes,attachment,email,authority,
+        fingerprint:pdf.sha(Buffer.from(canonical(authority),'utf8'))};
+    }
     const estimate = current.estimates.find((item) => item.id === offer.estimate_revision_id);
     const documentRow = estimate && current.documents.find((item) => item.id === estimate.document_id);
     if (!estimate || !documentRow || current.state.current_estimate_revision_id !== estimate.id
@@ -936,6 +1199,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       },
       estimate: { ...prepared.offer.snapshot.estimate, bytes: prepared.quoteBytes.length },
       email: { subject: prepared.email.subject, body: prepared.email.body, html: prepared.email.html },
+      attachments: prepared.attachment.map(({filename,mime_type,size,data}) => ({filename,mime_type,size:size ?? Buffer.from(data,'base64url').length})),
       versions: { customer: CUSTOMER_CONFIRMATION_TEMPLATE_VERSION, receipt: RECEIPT_TEMPLATE_VERSION }
     };
   }
@@ -1317,7 +1581,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       p_operation: uuid(input.operation_id), p_contract: uuid(input.contract_id),
       p_estimate: uuid(input.estimate_revision_id), p_document: uuid(input.document_id),
       p_filename: attachment.filename, p_content_base64: bytes.toString('base64'), p_sha256: pdf.sha(bytes),
-      p_amount_minor: integer(input.amount_minor, 1, 9999999999), p_currency: text(input.currency || 'JPY', 3),
+      p_amount_minor: integer(input.amount_minor, -9999999999, 9999999999), p_currency: text(input.currency || 'JPY', 3),
       p_tax_basis: text(input.tax_basis, 20), p_conditions: object(input.conditions),
       p_recipient: preview.recipient, p_subject: preview.subject, p_body: preview.body, p_reply_binding: replyBinding(preview)
     });
@@ -1326,6 +1590,19 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   const recordChangeAgreement = (input, actor) => rpc('pa_v5_record_change_agreement', {
     p_actor: actor.id, p_case: uuid(input.case_id), p_change: uuid(input.change_order_id),
     p_expected_revision: integer(input.expected_revision), p_operation: uuid(input.operation_id), p_evidence: object(input.evidence)
+  });
+  const applyBillingChange = (input,actor) => rpc('paui132_apply_billing_change',{
+    p_actor:actor.id,p_case:uuid(input.case_id),p_billing:uuid(input.billing_id),p_change:uuid(input.change_order_id),
+    p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_evidence:object(input.evidence)
+  });
+  const recordRefund = (input,actor) => rpc('paui132_record_refund',{
+    p_actor:actor.id,p_case:uuid(input.case_id),p_billing:uuid(input.billing_id),p_expected_revision:integer(input.expected_revision),
+    p_operation:uuid(input.operation_id),p_amount_minor:integer(input.amount_minor,1,9999999999),p_refund_date:text(input.refund_date,10),
+    p_method:text(input.method,20),p_evidence:text(input.evidence,2000)
+  });
+  const recordCancellationSettlement = (input,actor) => rpc('paui132_record_cancellation_settlement',{
+    p_actor:actor.id,p_case:uuid(input.case_id),p_contract:uuid(input.contract_id),p_expected_revision:integer(input.expected_revision),
+    p_operation:uuid(input.operation_id),p_fee_minor:integer(input.fee_minor,0,9999999999),p_evidence:object(input.evidence)
   });
 
   const defaultTransport = async (job, attachments, deliveryTrace, internal = {}) => {
@@ -1339,6 +1616,11 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     deliveryTrace.phase = 'secret_resolution';
     let body = job.body_text;
     if (job.secret_envelope) body = body.replace('{{CONFIRMATION_URL}}', decryptSecret(job.secret_envelope));
+    if (['confirmation','estimate','invoice'].includes(job.job_kind) && job.reply_binding?.delivery_mode === 'new_message') {
+      return gmail.sendNewCommercial({inquiryId:job.inquiry_id,actorId:job.actor_id,recipient:job.recipient,
+        subject:job.subject,body,attachments,jobId:job.id,deliveryTrace,
+        allowCancelledInvoice:job.job_kind==='invoice'&&job.reply_binding?.purpose==='invoice'},fetchImpl);
+    }
     if (job.job_kind === 'confirmation' && job.reply_binding?.delivery_mode === 'standalone_production_e2e') {
       deliveryTrace.phase = 'production_e2e_guard';
       const metadata = await productionE2eMetadata(job.inquiry_id);
@@ -1360,6 +1642,16 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }
     if(job.job_kind==='accept_receipt'){
       const binding=job.reply_binding||{};
+      if (binding.delivery_mode === 'new_message') {
+        const [contract,source] = await Promise.all([
+          one('pa_contracts',{id:'eq.'+job.aggregate_id,inquiry_id:'eq.'+job.inquiry_id,select:'snapshot'}),
+          one('pa_commercial_outbox',{aggregate_id:'eq.'+job.aggregate_id,inquiry_id:'eq.'+job.inquiry_id,job_kind:'eq.confirmation',select:'recipient,reply_binding'})
+        ]);
+        if (!contract || !source || contract.snapshot?.recipient !== job.recipient || source.recipient !== job.recipient
+          || source.reply_binding?.delivery_mode !== 'new_message') throw Error('recipient_changed');
+        return gmail.sendNewCommercial({inquiryId:job.inquiry_id,actorId:job.actor_id,recipient:job.recipient,
+          subject:job.subject,body,attachments,jobId:job.id,deliveryTrace},fetchImpl);
+      }
       const options={inquiryId:job.inquiry_id,actorId:job.actor_id,body,attachments,mode:'normal',ccAddresses:binding.cc_addresses||[],subjectOverride:job.subject,deliveryTrace,
         ...(binding.reply_source_explicit?{replySourceMessageId:binding.reply_source_message_id,replySourceThreadId:binding.reply_source_thread_id}:{})};
       const preview=await gmail.replyPreview(options,fetchImpl);
@@ -1392,6 +1684,25 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }, fetchImpl);
   };
 
+  async function projectSentConfirmation(job, actor) {
+    if (!['confirmation','accept_receipt','estimate','invoice'].includes(job?.job_kind) || job.reply_binding?.delivery_mode !== 'new_message') return {};
+    try {
+      if (job.state !== 'sent' || !job.provider_message_id || !job.provider_thread_id) throw Error('mail_index_pending');
+      let docs = [];
+      if (job.job_kind === 'accept_receipt') docs = await require('./_pa-contract.cjs').createService({fetchImpl}).receiptAttachments(job.inquiry_id,job.aggregate_id);
+      else {
+        for (const id of job.attachment_ids || []) {
+          const item = await document(job.inquiry_id,id);
+          docs.push({filename:item.filename,mime_type:item.mime_type,data:item.bytes.toString('base64url')});
+        }
+        docs.push(...await loadConfirmationReferences(job));
+      }
+      const body = job.secret_envelope ? job.body_text.replace('{{CONFIRMATION_URL}}',decryptSecret(job.secret_envelope)) : job.body_text;
+      return await gmail.projectNewCommercialDelivery({inquiryId:job.inquiry_id,actorId:actor.id,recipient:job.recipient,
+        subject:job.subject,body,attachments:docs,jobId:job.id,messageId:job.provider_message_id,threadId:job.provider_thread_id},fetchImpl);
+    } catch { return {readback_pending:true}; }
+  }
+
   async function dispatch(input, actor, internal = {}) {
     const jobId = uuid(input.job_id);
     if (internal.legacyRecoveryAuthorization && (jobId !== legacyRecoveryAuthority.outbox_id
@@ -1417,8 +1728,9 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const claimed = await rpc('pa_v5_outbox_claim', { p_actor: actor.id, p_job: jobId, p_lease: lease });
     if (claimed?.state === 'cancelled') return claimed;
     if (claimed?.already_committed && claimed.state === 'sent') {
-      const completed = await one('pa_commercial_outbox', { id: 'eq.' + jobId, select: 'provider_message_id' });
-      return { state: 'sent', provider_message_id: completed?.provider_message_id || null, already_committed: true };
+      const completed = await one('pa_commercial_outbox', { id: 'eq.' + jobId, select: '*' });
+      return { state: 'sent', provider_message_id: completed?.provider_message_id || null, already_committed: true,
+        ...await projectSentConfirmation(completed,actor) };
     }
     const job = await one('pa_commercial_outbox', { id: 'eq.' + jobId, select: '*' });
     let sent;
@@ -1434,6 +1746,10 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
             || source.filename !== offer.snapshot?.quote?.filename) throw Error('document_identity_mismatch');
         }
         documents.push({ filename: source.filename, mime_type: source.mime_type, data: source.bytes.toString('base64url') });
+      }
+      if (['confirmation','estimate','invoice'].includes(job.job_kind) && job.reply_binding?.delivery_mode === 'new_message') {
+        documents.push(...await loadConfirmationReferences(job));
+        documents = mail.normalizeReplyAttachments(documents);
       }
       if (sendTransport) {
         deliveryTrace.phase = 'provider_request';
@@ -1456,7 +1772,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       }
     } catch (error) {
       let failure = deliveryFailureDetails(error, deliveryTrace);
-      if (job.reply_binding?.confirmation_mode === DIRECT_CONFIRM_WITH_ESTIMATE
+      if ((job.reply_binding?.confirmation_mode === DIRECT_CONFIRM_WITH_ESTIMATE || ['estimate','invoice'].includes(job.reply_binding?.purpose))
         && deliveryTrace.provider_request_started
         && (deliveryTrace.provider_http_status >= 500
           || (deliveryTrace.provider_http_status >= 200 && deliveryTrace.provider_http_status < 300))) {
@@ -1481,11 +1797,14 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         p_delivery_state: 'sent', p_failure_phase: null, p_failure_code: null, p_safe_message: null,
         p_provider_started: true, p_provider_response: true, p_provider_status: deliveryTrace.provider_http_status || 200
       });
-      return { state: 'sent', provider_message_id: sent.gmail_message_id };
+      const completed = await one('pa_commercial_outbox', {id:'eq.'+jobId,select:'*'});
+      return { state: 'sent', provider_message_id: sent.gmail_message_id, ...await projectSentConfirmation(completed,actor) };
     } catch {
       const recorded = await one('pa_commercial_outbox', { id: 'eq.' + jobId, select: 'state,provider_message_id' }).catch(() => null);
       if (recorded?.state === 'sent' && recorded.provider_message_id === sent.gmail_message_id) {
-        return { state: 'sent', provider_message_id: sent.gmail_message_id, already_committed: true, finish_response_recovered: true };
+        const completed = await one('pa_commercial_outbox', {id:'eq.'+jobId,select:'*'});
+        return { state: 'sent', provider_message_id: sent.gmail_message_id, already_committed: true, finish_response_recovered: true,
+          ...await projectSentConfirmation(completed,actor) };
       }
       await finishOutbox({
         p_actor: actor.id, p_job: jobId, p_lease: lease, p_state: 'unknown',
@@ -1703,7 +2022,11 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   });
 
   return {
-    snapshot, deskSummaries, deskCase, document, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, dispatch,
+    snapshot, deskSummaries, deskCase, document, paymentBasisSnapshot, registerInvoiceBasis, confirmationDraftPreview, estimateDraftPreview, queueEstimateDraftAndSend, invoiceDraftPreview, queueInvoiceDraftAndSend, issueDraftConfirmation, issueDraftConfirmationAndSend, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, applyBillingChange, recordRefund, recordCancellationSettlement, dispatch,
+    selectPaymentBasis:(input,actor)=>rpc('paui133_select_payment_basis',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_source_kind:text(input.source_kind,20),p_source_id:uuid(input.source_id),p_expected_document:uuid(input.document_id),p_expected_amount:integer(input.amount_minor,1),p_carry_confirmation:input.carry_confirmation===true}),
+    confirmPaymentBasis:(input,actor)=>rpc('paui133_confirm_payment',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_method:text(input.method,20),p_payment_date:text(input.payment_date,10,true)||null,p_review_reason:text(input.review_reason,2000,true)||null}),
+    cancelPaymentConfirmation:(input,actor)=>rpc('paui133_cancel_payment_confirmation',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_reason:text(input.reason,2000)}),
+    closeBusinessCase:(input,actor)=>rpc('paui133_close_business_case',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_business_outcome:text(input.business_outcome,20),p_no_payment_reason:text(input.no_payment_reason,2000,true)||null}),
     changeBillingPaymentDates: (input, actor) => rpc('paui114_change_billing_payment_dates', {
       p_actor:actor.id, p_case:uuid(input.case_id), p_billing:uuid(input.billing_id),
       p_expected_revision:integer(input.expected_revision,0), p_operation:uuid(input.operation_id),

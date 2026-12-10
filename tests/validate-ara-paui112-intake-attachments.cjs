@@ -92,7 +92,8 @@ async function main() {
 
     const previewAction = { ...a, action:'preview_content_hearing' };
     await assertRejected({ ...previewAction, attachments:[{ ...valid, data:'A==' }] }, 'invalid_reply_attachment');
-    await assertRejected({ ...previewAction, attachments:Array(11).fill(attachment(1)) }, 'invalid_reply_attachment');
+    const manyResponse = await request({ ...previewAction, attachments:Array(11).fill(attachment(1)) });
+    assert.equal(manyResponse.data.attachments.length, 11);
     const max = attachment(3 * 1024 * 1024);
     const limitResponse = await request({ ...previewAction, attachments:[max] });
     assert.equal(limitResponse.data.attachments[0].size, 3 * 1024 * 1024);

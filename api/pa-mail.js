@@ -31,8 +31,8 @@ const {
 const commercialHandler = require("./_pa-commercial-handler.cjs");
 
 const MAX_BODY_BYTES = 32_000;
-// 3 MiB becomes at most 4,194,317 base64url bytes across ten files.
-// Reserve space for UTF-8 JSON and stay below Vercel's 4.5 MB request limit.
+// Encoded attachments, filenames and message fields share this request limit.
+// Keep the complete UTF-8 JSON body below Vercel's default request limit.
 const MAX_INTAKE_BODY_BYTES = 4_400_000;
 const INTAKE_PREVIEW_TTL_MS = 10 * 60 * 1000;
 // Older deployments ignore attachments on send_content_hearing. They reject

@@ -91,6 +91,7 @@ async function verifyDesk(f,id,addReply){
     for (const migration of ['20261006010000_emp001_staff_portal.sql','20261008010000_emp017_staff_link_redisplay.sql','20261206122326_paui124_customer_recontact.sql']) {
       await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',migration),'utf8'));
     }
+    if(process.env.PAUI133_CLOSURE_GUARD)await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
     const a = '11111111-1111-4111-8111-111111111111';
     const b = '22222222-2222-4222-8222-222222222222';
     const cases = [
@@ -206,7 +207,13 @@ async function verifyDesk(f,id,addReply){
     assert.equal((await state(b)).status,'needs_confirmation');
     assert.equal((await state(b)).current_step,rowB.current_step);
     assert.equal((await state(b)).close_reason,null);
+    if(process.env.PAUI133_CLOSURE_GUARD){
+      await assert.rejects(f.db.query("update pa_inquiries set status='closed' where id=$1",[b]),/business_completion_required/u);
+      // Synthesize a pre-existing historical paid close in the isolated DB.
+      await f.db.exec('alter table pa_inquiries disable trigger paui133_guard_business_close_before_update');
+    }
     await f.db.query("update pa_inquiries set status='closed' where id=$1",[b]);
+    if(process.env.PAUI133_CLOSURE_GUARD)await f.db.exec('alter table pa_inquiries enable trigger paui133_guard_business_close_before_update');
     await f.db.query("update pa_case_progress set close_reason='payment_received' where inquiry_id=$1",[b]);
     await scan(b);
     assert.equal((await state(b)).close_reason,'payment_received');

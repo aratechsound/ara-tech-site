@@ -1,0 +1,118 @@
+'use strict';
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { setup } = require('./validate-pam-025-direct-confirmation.cjs');
+const { createService } = require('../api/_pa-commercial.cjs');
+
+async function main() {
+  global.fetch = async () => { throw Error('LIVE_NETWORK_FORBIDDEN'); };
+  const f = await setup();
+  try {
+    for (const file of ['20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql'])
+      await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',file),'utf8'));
+    await f.createEstimate();
+    await f.db.query('delete from pa_gmail_thread_links where inquiry_id=$1',[f.inquiryId]);
+    await f.db.query('update pa_inquiries set email=null where id=$1',[f.inquiryId]);
+    const fetchImpl = async (url, options = {}) => {
+      if (new URL(url).pathname.endsWith('/paui132_confirmation_attachments')) {
+        const params = new URL(url).searchParams, job = params.get('outbox_id').slice(3), caseId = params.get('inquiry_id').slice(3);
+        const rows = (await f.db.query('select position,filename,mime_type,content,sha256 from paui132_confirmation_attachments where outbox_id=$1 and inquiry_id=$2 order by position',[job,caseId])).rows;
+        return new Response(JSON.stringify(rows.map(row => ({...row,content:'\\x'+Buffer.from(row.content).toString('hex')}))),{status:200,headers:{'content-type':'application/json'}});
+      }
+      if (!new URL(url).pathname.endsWith('/rpc/paui132_issue_confirmation')) return f.fetchImpl(url, options);
+      const input = JSON.parse(options.body), keys = Object.keys(input);
+      const sql = `select public.paui132_issue_confirmation(${keys.map((key,i) => `${key} => $${i+1}`).join(',')}) result`;
+      const values = keys.map(key => typeof input[key] === 'object' ? JSON.stringify(input[key]) : input[key]);
+      const result = (await f.db.query(sql,values)).rows[0].result;
+      return new Response(JSON.stringify(result),{status:200,headers:{'content-type':'application/json'}});
+    };
+    let deliveryCount=0;
+    const sendTransport=async(job,files)=>{
+      deliveryCount++;
+      assert.equal(job.recipient,'changed@example.invalid');
+      assert.deepEqual(files.map(file=>file.filename),['見積書 2026.10.18 龍姫湖まつり（正式原本）.pdf','資料.txt']);
+      assert.deepEqual(Buffer.from(files[1].data,'base64url'),Buffer.from('reference'));
+      return {gmail_message_id:'synthetic_message_1',gmail_thread_id:'synthetic_thread_1'};
+    };
+    const providerTest=Boolean(process.env.PAUI132_PROVIDER_TEST || process.env.PAUI132_PROVIDER_UNKNOWN);
+    const service=createService({fetchImpl,...(providerTest ? {} : {sendTransport})});
+    const input={case_id:f.inquiryId,recipient:'changed@example.invalid',subject:'変更件名',body:'自由本文',
+      attachments:[{filename:'資料.txt',mime_type:'text/plain',data:Buffer.from('reference').toString('base64url')}]};
+    const preview=await service.confirmationDraftPreview(input,f.actor);
+    const op=crypto.randomUUID(), issue={...input,preview_fingerprint:preview.fingerprint,operation_id:op};
+    for (const change of [{recipient:'other@example.invalid'},{subject:'変更後'},{body:'変更後'}, {attachments:[]}])
+      await assert.rejects(service.issueDraftConfirmation({...issue,...change},f.actor),/stale_confirmation_preview/u);
+    assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
+    if (process.env.PAUI132_SINGLE_CONFIRM) {
+      const sent=await service.issueDraftConfirmationAndSend(issue,f.actor);
+      assert.equal(sent.state,'sent');
+      assert.equal(deliveryCount,1);
+      const repeated=await service.issueDraftConfirmationAndSend(issue,f.actor);
+      assert.equal(repeated.already_committed,true);assert.equal(repeated.readback_pending,true);
+      assert.equal(deliveryCount,1);
+      console.log('PAUI-132 single-confirm issue/send: PASS');
+      return;
+    }
+    const issued=await service.issueDraftConfirmation(issue,f.actor);
+    const row=(await f.db.query('select x.recipient,x.subject,x.body_text,o.snapshot,i.email from pa_commercial_outbox x join pa_contract_offers o on o.id=x.aggregate_id join pa_inquiries i on i.id=x.inquiry_id where x.id=$1',[issued.outbox_id])).rows[0];
+    assert.equal(row.recipient,input.recipient); assert.equal(row.snapshot.recipient,input.recipient);
+    assert.equal(row.email,null); assert.equal(row.subject,input.subject);
+    assert.match(row.body_text,/\{\{CONFIRMATION_URL\}\}/u);
+    assert.equal((await f.db.query('select count(*)::int n from paui132_confirmation_attachments where outbox_id=$1',[issued.outbox_id])).rows[0].n,1);
+    assert.equal((await service.issueDraftConfirmation(issue,f.actor)).already_committed,true);
+    await assert.rejects(service.issueDraftConfirmation({...issue,body:'変えた本文'},f.actor),/idempotency_payload_mismatch/u);
+    const sendPreview=await service.confirmationSendPreview({case_id:f.inquiryId,offer_id:issued.id},f.actor);
+    assert.equal(sendPreview.recipient.to,input.recipient);
+    assert.deepEqual(sendPreview.attachments.map(file=>file.filename),[row.snapshot.estimate.original_filename,'資料.txt']);
+    assert.match(sendPreview.email.body,/自由本文/u);
+    await assert.rejects(f.db.query('select public.pa_v5_outbox_claim($1,$2,$3)',[f.actor.id,issued.outbox_id,crypto.randomUUID()]),/confirmation_send_owner_approval_required/u);
+    const dispatch={case_id:f.inquiryId,offer_id:issued.id,job_id:issued.outbox_id,preview_fingerprint:sendPreview.fingerprint};
+    await assert.rejects(service.dispatch({...dispatch,preview_fingerprint:'0'.repeat(64)},f.actor),/stale_confirmation_preview/u);
+    if (process.env.PAUI132_PROVIDER_UNKNOWN) {
+      f.state.transport='uncertain';
+      await assert.rejects(service.dispatch(dispatch,f.actor));
+      assert.equal((await f.db.query('select state from pa_commercial_outbox where id=$1',[issued.outbox_id])).rows[0].state,'unknown');
+      await assert.rejects(service.dispatch(dispatch,f.actor));
+      assert.equal(f.state.sendCount,1);
+      console.log('PAUI-132 unknown delivery: PASS');
+      return;
+    }
+    const delivered=await service.dispatch(dispatch,f.actor);
+    assert.equal(delivered.state,'sent');
+    assert.equal(delivered.readback_pending,true,'provider receipt persists even when history cannot be verified');
+    const repeated=await service.dispatch(dispatch,f.actor);
+    assert.equal(repeated.already_committed,true);
+    assert.equal(repeated.readback_pending,true);
+    if (process.env.PAUI132_PROVIDER_TEST) {
+      assert.equal(f.state.sendCount,1);
+      assert.equal(f.state.lastRaw.threadId,undefined);
+      const raw=Buffer.from(f.state.lastRaw.raw,'base64url').toString('utf8');
+      assert.match(raw,/To: changed@example\.invalid/u);
+      assert.match(raw,/Message-ID: <pa-once-[a-f0-9]{64}@ara-tech\.cc>/u);
+      assert.match(raw,/https:\/\/example\.invalid\/pa-contract\.html#/u);
+      assert.match(raw,/cmVmZXJlbmNl/u);
+      const token=issued.secret_url_returned_once.split('#')[1];
+      const offer=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0];
+      if (process.env.PAUI132_RECEIPT_UNKNOWN) f.state.transport='uncertain';
+      const accepted=await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:true});
+      assert.equal(accepted.state,'accepted');
+      const receiptJob=(await f.db.query("select recipient,state from pa_commercial_outbox where aggregate_id=$1 and job_kind='accept_receipt'",[issued.id])).rows[0];
+      assert.equal(receiptJob.recipient,input.recipient);
+      assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,1);
+      assert.equal(accepted.email_status,receiptJob.state);
+      assert.equal(accepted.receipt_status,'ready');
+      assert.equal(accepted.email_status,process.env.PAUI132_RECEIPT_UNKNOWN?'unknown':'sent');
+      assert.equal(f.state.sendCount,2);
+      const repeatedAcceptance=await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:true});
+      assert.equal(repeatedAcceptance.already_received,true);
+      assert.equal(f.state.sendCount,2);
+    } else {
+      assert.equal(deliveryCount,1);
+      assert.equal(f.state.sendCount,0);
+    }
+    console.log('PAUI-132 draft issue: PASS');
+  } finally { await f.db.close(); }
+}
+main().catch(error => {console.error(error);process.exitCode=1;});

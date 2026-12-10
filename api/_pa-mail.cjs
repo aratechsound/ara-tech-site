@@ -470,7 +470,6 @@ const encodeBase64Lines = (value) => {
     return encoded.match(/.{1,76}/gu)?.join("\r\n") || "";
 };
 
-const MAX_REPLY_ATTACHMENTS = 10;
 const MAX_REPLY_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 const safeMailAttachmentMimeType = (value) => {
     const mime = String(value || "").trim().toLowerCase();
@@ -485,7 +484,7 @@ const decodeReplyAttachmentData = (value) => {
 };
 const normalizeReplyAttachments = (value) => {
     if (value === undefined || value === null) return [];
-    if (!Array.isArray(value) || value.length > MAX_REPLY_ATTACHMENTS) throw new Error("invalid_reply_attachment");
+    if (!Array.isArray(value)) throw new Error("invalid_reply_attachment");
     let totalBytes = 0;
     return value.map((attachment) => {
         if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) throw new Error("invalid_reply_attachment");

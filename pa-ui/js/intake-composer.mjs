@@ -5,6 +5,18 @@ import {createMailReview} from './mail-review.mjs';
 export const followUpType = 'content_hearing_follow_up';
 
 const attachmentLabel = (name, size) => name + '（' + Math.ceil(size / 1024) + ' KB）';
+const maxIntakeRequestBytes = 4_400_000;
+
+export function checkIntakeRequestSize(inquiryId, draft, action, confirmationToken) {
+  const payload = {
+    action, inquiry_id: inquiryId, expected_recipient: draft.recipient,
+    subject: draft.subject, body: draft.body, attachments: draft.attachments,
+    ...(confirmationToken && {confirmation_token: confirmationToken})
+  };
+  if (new TextEncoder().encode(JSON.stringify(payload)).length > maxIntakeRequestBytes) {
+    throw Error('intake_request_too_large');
+  }
+}
 
 export function createIntakeComposer({inquiry, draft, requestPreview, send, close}) {
   const form = document.createElement('form');
@@ -15,7 +27,7 @@ export function createIntakeComposer({inquiry, draft, requestPreview, send, clos
     <div data-intake-editor><label>宛先<input type="email" name="recipient" readonly></label>
     <label>件名<input name="subject" maxlength="240" required></label>
     <label>本文<textarea name="body" rows="8" maxlength="20000" required></textarea></label>
-    <label>添付ファイル（最大10件・合計3 MiB）<input name="files" type="file" multiple></label>
+    <label>添付ファイル（合計3 MiBまで）<input name="files" type="file" multiple></label>
     <ul data-intake-files></ul>
     <ul data-intake-missing-files></ul><p class="hint" data-intake-draft-status hidden></p>
     <div class="inlinebtns"><button type="button" class="action blue" data-intake-preview>プレビュー</button>
@@ -116,7 +128,7 @@ export function createIntakeComposer({inquiry, draft, requestPreview, send, clos
       preview.disabled = Boolean(missingFiles.length);
     } catch {
       preview.disabled = true;
-      message('添付は空でないファイル10件・合計3 MiB以内です。超過した添付を外してください。');
+      message('添付は空でないファイルを合計3 MiB以内で選択してください。');
     }
   };
   files.onchange = () => {
@@ -150,6 +162,7 @@ export function createIntakeComposer({inquiry, draft, requestPreview, send, clos
       const encoded = await encodeAttachments(selectedFiles);
       if (revision !== requestRevision || !form.isConnected) return;
       draft.attachments = encoded.map(({filename, mime_type, data}) => ({filename, mime_type, data}));
+      checkIntakeRequestSize(inquiry.id, draft, 'preview_content_hearing');
       const result = await requestPreview(draft);
       if (revision !== requestRevision || !form.isConnected) return;
       if (typeof result.html !== 'string' || !result.html || result.recipient !== draft.recipient ||
@@ -159,6 +172,7 @@ export function createIntakeComposer({inquiry, draft, requestPreview, send, clos
           result.attachments.some((attachment, i) => !attachment.filename || attachment.size !== encoded[i].size)) {
         throw Error('preview_unavailable');
       }
+      checkIntakeRequestSize(inquiry.id, draft, 'send_content_hearing_confirmed', result.confirmation_token);
       mailReview.show(result.html);
       previewFiles.replaceChildren(...result.attachments.map(attachment => {
         const item = document.createElement('li');
@@ -166,8 +180,13 @@ export function createIntakeComposer({inquiry, draft, requestPreview, send, clos
         return item;
       }));
       snapshot = {...draft, confirmationToken:result.confirmation_token, expiresAt:Date.parse(result.expires_at)};
-    } catch {
-      if (revision === requestRevision) { previewing=false;message('プレビューを表示できません。宛先と内容を確認してください。'); }
+    } catch (error) {
+      if (revision === requestRevision) {
+        previewing=false;
+        message(error.message === 'intake_request_too_large'
+          ? '添付を含む送信データが上限を超えています。添付を減らして再度確認してください。'
+          : 'プレビューを表示できません。宛先と内容を確認してください。');
+      }
       return;
     }
     previewing=false;

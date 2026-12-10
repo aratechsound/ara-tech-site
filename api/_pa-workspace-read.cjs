@@ -388,6 +388,42 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     // Metadata projection only. No inferred contract state or delivery authority.
     return {estimates,documents,offers,billings,read_projection:true};
   }
+  // Traverse the same case-scoped, RLS-protected reads used by the desk.
+  // Per-case failures remain visible rather than being reported as empty.
+  async function globalCaseItems(kind,token){
+    const cases=await allRows('pa_inquiries',{select:'id,event_name,inquiry_number',deleted_at:'is.null',order:'id.asc'},token);
+    if(cases.some(c=>!UUID.test(c.id||''))||new Set(cases.map(c=>c.id)).size!==cases.length)throw new ReadError('invalid_read_response',503);
+    const entries=[],failures=[];let cursor=0;
+    const work=async()=>{
+      for(;;){
+        const index=cursor++;if(index>=cases.length)return;const c=cases[index];
+        const base={case_id:c.id,case_name:c.event_name||c.inquiry_number||'案件',inquiry_number:c.inquiry_number||null};
+        if(kind==='mail'){
+          try{
+            const messages=await mail(c.id,token);
+            for(const m of messages)if(m.direction==='inbound')entries.push({...base,kind:'mail',message_id:m.gmail_message_id,
+              subject:m.subject||'',occurred_at:m.received_at||m.sent_at||null,from:m.from_address||'',attachment_count:Array.isArray(m.attachment_metadata)?m.attachment_metadata.length:null});
+          }catch{failures.push({...base,source:'mail'});}
+        }else{
+          const [mailResult,commercialResult,materialResult]=await Promise.allSettled([mail(c.id,token),commercial(c.id,token),materials(c.id,token)]);
+          if(mailResult.status==='fulfilled')for(const m of mailResult.value)for(const a of Array.isArray(m.attachment_metadata)?m.attachment_metadata:[])
+            entries.push({...base,kind:'mail_attachment',name:a.original_filename||a.filename||'添付名未取得',occurred_at:m.received_at||m.sent_at||null});
+          else failures.push({...base,source:'mail_attachments'});
+          if(commercialResult.status==='fulfilled')for(const d of commercialResult.value.documents)
+            entries.push({...base,kind:'commercial_document',name:d.original_filename||'原本名未取得',occurred_at:d.created_at||null});
+          else failures.push({...base,source:'commercial_documents'});
+          if(materialResult.status==='fulfilled'){
+            for(const card of materialResult.value.cards)for(const version of card.versions||[])
+              entries.push({...base,kind:'portal_version',name:version.display_filename||card.title||'資料名未取得',occurred_at:version.source_created_at||version.created_at||null});
+            for(const photo of materialResult.value.photos)entries.push({...base,kind:'portal_photo',name:photo.display_filename||photo.caption||'画像名未取得',occurred_at:photo.source_created_at||photo.created_at||null});
+          }else failures.push({...base,source:'portal_materials'});
+        }
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(4,cases.length)},work));
+    entries.sort((a,b)=>String(b.occurred_at||'').localeCompare(String(a.occurred_at||''))||a.case_id.localeCompare(b.case_id));
+    return {entries,failures,case_count:cases.length,complete:failures.length===0,scope:'readable_non_deleted_cases'};
+  }
   async function document(id,documentId,token){
     await readableCase(id,token);assertId(documentId);
     const found=await rows('pa_commercial_documents',{id:'eq.'+documentId,inquiry_id:'eq.'+id,select:'id,inquiry_id,mime_type,content,sha256',limit:2},token);
@@ -415,7 +451,9 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
         if(u.pathname==='/data/cases'){
           const [cases,progress]=await Promise.all([allRows('pa_inquiries',{select:'*',deleted_at:'is.null',order:'id.asc'},token),allRows('pa_case_progress',{select:'*',order:'inquiry_id.asc'},token)]);
           result={cases,progress};
-        }else if(segments.length===4&&segments[1]==='case'&&segments[3]==='mail-sync'){
+        }else if(u.pathname==='/data/global-mail')result=await globalCaseItems('mail',token);
+        else if(u.pathname==='/data/global-materials')result=await globalCaseItems('materials',token);
+        else if(segments.length===4&&segments[1]==='case'&&segments[3]==='mail-sync'){
           const id=assertId(segments[2]);await readableCase(id,token);
           const found=await rows('paui041_mail_sync_state',{inquiry_id:'eq.'+id,select:'inquiry_id,state',limit:2},token);
           if(found.length>1||found.some(r=>r.inquiry_id!==id))throw new ReadError('case_binding_mismatch',403);

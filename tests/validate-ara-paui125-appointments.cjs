@@ -146,9 +146,9 @@ async function browserTest(){
     await calendar.getByRole('button',{name:'2026-12-16 2件'}).click();
     await calendar.getByText('事前打ち合わせ',{exact:false}).waitFor();
     assert.equal(await calendar.getByText('現地調査',{exact:false}).count(),1);
-    await calendar.getByText('金額非表示').waitFor();
-    assert(!((await calendar.innerText()).includes('12,000円')));
-    assert(!((await calendar.locator('.calendar-cases').innerHTML()).includes('12,000円')));
+    // PAUI-122/132 preserves original text rather than replacing amounts.
+    await calendar.getByText('現地調査 12,000円',{exact:false}).waitFor();
+    assert(!((await calendar.innerText()).includes('金額非表示')));
     await calendar.getByRole('button',{name:/メイクイベント 事前打ち合わせ/}).dblclick();
     const form=page.locator('#appointment-form');await form.waitFor();
     assert.equal(await form.locator('[name="start_time"]').inputValue(),'10:00');

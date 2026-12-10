@@ -339,7 +339,6 @@ let gmailReplyContext = null;
 let gmailReplyRevision = 0;
 let gmailSyncSerial = 0;
 let commercialComposerOperation = null;
-const MAX_GMAIL_REPLY_ATTACHMENTS = 10;
 const MAX_GMAIL_REPLY_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 let currentSessionUser = null;
 let activeCaseTab = "active";
@@ -604,13 +603,8 @@ const gmailReplyAttachmentPayload = async (attachments = gmailReplyAttachments) 
 })));
 const addGmailReplyAttachments = (files) => {
     const incoming = Array.from(files || []).filter((file) => file && typeof file.name === "string");
-    const nextCount = gmailReplyAttachments.length + incoming.length;
     const nextBytes = [...gmailReplyAttachments.map(({ file }) => Number(file.size || 0)), ...incoming.map((file) => Number(file.size || 0))]
         .reduce((total, size) => total + size, 0);
-    if (nextCount > MAX_GMAIL_REPLY_ATTACHMENTS) {
-        setMessage($("#gmail-reply-message"), `添付は最大${MAX_GMAIL_REPLY_ATTACHMENTS}件です。`, "error");
-        return;
-    }
     if (incoming.some((file) => !Number.isFinite(file.size) || file.size < 1) || nextBytes > MAX_GMAIL_REPLY_ATTACHMENT_BYTES) {
         setMessage($("#gmail-reply-message"), `添付の合計は${formatAttachmentSize(MAX_GMAIL_REPLY_ATTACHMENT_BYTES)}までです。`, "error");
         return;
@@ -1889,8 +1883,9 @@ const populateCaseForm = (item) => {
     $("#case-received-at").value = toLocalDateTimeInput(item.received_at);
     $("#case-status").value = editorStatus(item, currentProgress);
     $("#formal-order-option").disabled = formalOrderDisplayStatus(item, currentProgress) !== formalOrderStatus;
-    $("#owner-paid-completion-option").disabled = !isPaCase(item)
-        || (isClosedCase({ ...item, progress: currentProgress }) && currentProgress?.close_reason !== "payment_received");
+    // Historic closed values remain visible, but new payment and business
+    // completion confirmations are performed separately in CASE DESK.
+    $("#owner-paid-completion-option").disabled = true;
     $("#customer-name").value = item.customer_name || "";
     $("#organization-name").value = item.organization_name || "";
     $("#contact-name").value = item.contact_name || "";
@@ -2063,16 +2058,8 @@ const populateProgressManagement = () => {
         || (!closed && workflowStepForCase(item) === 13);
     paymentSection.classList.toggle("hidden", !showPayment);
     renderPaymentHistory();
-    paymentForm.classList.toggle("hidden", currentPayments.length > 0 || paymentClosed);
-    if (!showPayment || currentPayments.length > 0 || paymentClosed) return;
-
-    paymentForm.reset();
-    $("#payment-date").value = new Date().toISOString().slice(0, 10);
-    $("#payment-amount").value = currentProgress.invoice_amount ?? "";
-    $("#payment-method").value = "bank_transfer";
-    $("#payment-confirmed-by").value = currentSessionUser?.email || "ログイン中の管理者";
-    $("#payment-mismatch-warning").classList.add("hidden");
-    clearMessage($("#payment-message"));
+    paymentForm.classList.add("hidden");
+    if(showPayment) setMessage($("#payment-message"), "新しい入金確認と案件完了はCASE DESKの請求・入金から行ってください。過去の入金履歴はここで確認できます。", "info");
     resetPaymentConfirmation();
 };
 

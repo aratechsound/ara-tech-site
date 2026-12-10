@@ -1,0 +1,25 @@
+'use strict';
+const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
+const {setup}=require('./validate-pam-025-direct-confirmation.cjs');
+async function main(){
+ global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN');};const f=await setup();
+ try{
+  const estimate=await f.createEstimate();
+  await f.db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
+  await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
+  const previous=crypto.randomUUID();
+  await f.db.query("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-01',50000,'cash','fixture partial receipt',$3,'fixture owner')",[previous,f.inquiryId,f.actor.id]);
+  const before=(await f.db.query('select * from pa_payment_records where id=$1',[previous])).rows[0];
+  assert.equal((await f.db.query('select count(*)::int n from paui133_legacy_payment_cases where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+  const quote=(await f.db.query('select document_id,amount_minor from pa_estimate_revisions where id=$1',[estimate.id])).rows[0];
+  const select='select public.paui133_select_payment_basis($1,$2,$3,$4,$5,$6,$7,$8,$9) result';
+  const chosen=(await f.db.query(select,[f.actor.id,f.inquiryId,0,crypto.randomUUID(),'estimate',estimate.id,quote.document_id,quote.amount_minor,false])).rows[0].result;
+  assert.equal(chosen.status,'review');
+  const confirm='select public.paui133_confirm_payment($1,$2,$3,$4,$5,$6,$7)';
+  await assert.rejects(f.db.query(confirm,[f.actor.id,f.inquiryId,1,crypto.randomUUID(),'cash',null,null]),/payment_confirmation_review_required/u);
+  assert.deepEqual((await f.db.query('select * from pa_payment_records where id=$1',[previous])).rows[0],before);
+  assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+  console.log('PAUI-133 existing partial payment remains review: PASS');
+ }finally{await f.db.close();}
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

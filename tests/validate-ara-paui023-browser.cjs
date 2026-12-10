@@ -43,6 +43,8 @@ const root=path.resolve(__dirname,'..');
  if(p==='/data/cases')value=authorization==='Bearer fixture-second'
   ?{cases:[{id:E,event_name:'別アカウントの合成案件',status:'new',case_type:'OTHER'}],progress:[]}
   :{cases:[{id:C,event_name:'第8回広島都市学園大学みやこ祭',status:'new',case_type:'PA_EVENT',event_date:'2026-10-20'},{id:D,event_name:'短名',status:'on_hold',case_type:'OTHER',event_date:'2027-01-01'},{id:'closed',event_name:'完了fixture',status:'closed'}],progress:[{inquiry_id:C,current_step:2},{inquiry_id:D,current_step:3}]};
+ else if(p==='/data/global-mail')value={case_count:2,complete:false,entries:[{case_id:C,case_name:'第8回広島都市学園大学みやこ祭',subject:'横断メール',from:'fixture@example.invalid'}],failures:[{case_id:D,case_name:'短名',source:'mail'}]};
+ else if(p==='/data/global-materials')value={case_count:2,complete:true,entries:[{case_id:D,case_name:'短名',name:'横断資料.pdf'}],failures:[]};
  else if(p.startsWith('/data/commercial/'))value={estimates:[],offers:[],documents:[],billings:[]};
  else if(p.startsWith('/data/materials/'))value={cards:[],photos:[]};
  else if(p==='/data/mail/'+C)value=Array.from({length:18},(_,i)=>({gmail_message_id:'m'+i,inquiry_id:C,direction:'inbound',subject:'Fixture '+i,snippet:i===0?'保存済み抜粋':null,attachment_metadata:[]}));
@@ -79,7 +81,20 @@ const root=path.resolve(__dirname,'..');
  const badge=await caseC.locator('.rightbadges').boundingBox(),box=await caseC.boundingBox();assert(badge.x+badge.width<=box.x+box.width);
  await page.setViewportSize({width:1000,height:800});await page.setViewportSize({width:1440,height:900});
  console.log('PASS names: accurate overflow, short static, seamless cycle, 24px/s, hover, keyboard, reduced-motion, badge and resize');
- await caseC.click();await page.getByRole('button',{name:'やり取り',exact:true}).click();
+ await caseC.click();
+ if(process.env.PAUI132_TAB_REVIEW){
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:900});
+   for(const [name,label] of [['overview','概要'],['conversation','やり取り'],['schedule','日程'],['estimate','見積'],['formal','正式受注'],['invoice','請求・入金'],['documents','資料'],['history','履歴']]){
+    await page.locator(`.tabs [data-tab="${name}"]`).click();
+    assert.equal(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(node=>node.classList.contains('active')),true,`${label} navigation at ${width}px`);
+    assert.equal(await page.locator('#detail-card').isVisible(),true);
+   }
+  }
+  await page.setViewportSize({width:1440,height:900});
+  console.log('PASS PAUI-132 eight tabs: selection at 1440px and 390px');
+ }
+ await page.getByRole('button',{name:'やり取り',exact:true}).click();
  const card=i=>page.locator('[data-message="m'+i+'"]');
  await page.waitForFunction(()=>document.querySelector('[data-message="m0"] .mail-excerpt').textContent.includes('本文 m0'));assert.equal(counts.m0,1);
  await card(1).getByRole('button',{name:'全文を表示',exact:true}).waitFor();await page.waitForFunction(()=>document.querySelector('[data-message="m1"] .mail-excerpt').textContent.includes('本文 m1'));
@@ -108,8 +123,9 @@ const root=path.resolve(__dirname,'..');
  });
  const html=page.getByRole('dialog',{name:'送信メールのHTML本文'});
  await html.getByText('HTML本文の一部を省略しています。原本をご確認ください。').waitFor();
- await html.getByRole('button',{name:'HTML本文・金額を表示'}).click();
  const htmlFrame=html.locator('iframe');
+ await htmlFrame.waitFor({state:'visible'});
+ assert.equal(await html.getByRole('button',{name:'HTML本文・金額を表示'}).count(),0);
  assert.equal(await htmlFrame.getAttribute('sandbox'),'');
  assert.doesNotMatch(await htmlFrame.getAttribute('srcdoc'),/runDangerousFixture|fixture\.invalid/u);
  await html.getByRole('button',{name:'閉じる',exact:true}).click();
@@ -124,7 +140,17 @@ const root=path.resolve(__dirname,'..');
  await page.locator('#filter').selectOption('completed');assert.equal(await page.locator('.case').count(),1);await page.locator('#filter').selectOption('action');assert.equal(await page.locator('.case').count(),1);
  await page.getByRole('button',{name:'詳細条件を閉じる ▲',exact:true}).click();assert.equal(await page.locator('#filter').inputValue(),'action');assert((await page.locator('#filter-summary').innerText()).includes('要対応'));assert.equal(await page.locator('#title').innerText(),title);
  await page.locator('#toggle-filters').focus();await page.keyboard.press('Enter');await page.getByRole('button',{name:'条件をリセット',exact:true}).click();assert.equal(await page.locator('#filter').inputValue(),'active');assert.equal(await page.locator('#order').inputValue(),'event');assert.equal(await page.locator('#title').innerText(),title);
+ await page.locator('#case-summary').click();assert.equal(await page.locator('#filter').inputValue(),'action');assert.equal(await page.locator('.case').count(),1);assert.equal(await page.locator('#title').innerText(),title);
+ await page.getByRole('button',{name:'条件をリセット',exact:true}).click();
  await page.locator('#search').fill('みやこ祭');assert.equal(await page.locator('.case').count(),1);assert((await page.locator('.asidebottom').innerText()).includes('表示 1 / 3件'));
+ await page.getByRole('button',{name:/全案件・管理/}).click();await page.getByRole('button',{name:'すべての受信メール'}).click();
+ await page.getByText('横断メール',{exact:true}).waitFor();assert.match(await page.locator('#global-view-status').innerText(),/一部取得できませんでした/u);assert.match(await page.locator('#global-view-list').innerText(),/短名：受信メールを取得できませんでした/u);
+ await page.locator('#modal-close').click();await page.getByRole('button',{name:/全案件・管理/}).click();await page.getByRole('button',{name:'すべての資料'}).click();await page.getByText('横断資料.pdf',{exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'案件の資料を開く'}).count(),1);await page.locator('#modal-close').click();
+ if(process.env.PAUI132_TAB_REVIEW){
+  await page.getByRole('button',{name:/全案件・管理/}).click();
+  const popup=page.waitForEvent('popup');await page.getByRole('button',{name:'未紐付けメール・削除した案件を既存管理画面で開く'}).click();
+  const management=await popup;await management.waitForLoadState('domcontentloaded');assert.equal(new URL(management.url()).pathname,'/pa-admin-legacy.html');await management.close();
+ }
  console.log('PASS search: collapsed defaults, all filters immediate, persistence, explicit reset, counts, keyboard and selection unchanged');
  const mismatch=await page.evaluate(async()=>{
   const {createMailBodyView}=await import('/pa-ui/js/mail-body-view.mjs');

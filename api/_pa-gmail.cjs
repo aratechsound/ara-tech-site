@@ -234,7 +234,7 @@ const normalizeMessage = (message) => {
         has_plain_body: Boolean(parts.plain),
         body_text_truncated: plain.length > MAIL_BODY_PREVIEW_LIMIT || missing.has("text/plain"),
         body_html_truncated: parts.html.length > MAIL_BODY_PREVIEW_LIMIT || missing.has("text/html"),
-        attachments: attachments.slice(0, 100),
+        attachments,
         rfc_message_id: String(headers["message-id"] || "").trim(),
         references: String(headers.references || "").replace(/[\r\n]/gu, " ").trim().slice(0, 998)
     };
@@ -616,11 +616,12 @@ const replySourceHash = (source) => crypto.createHash("sha256").update(JSON.stri
     to: source.to_addresses, cc: source.cc_addresses, rfc: source.rfc_message_id, references: source.references
 })).digest("hex");
 
-const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata, snapshot }, fetchImpl) => {
+const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata, snapshot, trustedOutboundId }, fetchImpl) => {
     const thread = snapshot || await gmailThread(threadId, fetchImpl);
     const bounded = !isPaCase(inquiry) || ["gmail_owner_confirmed", "general_public_form"].includes(inquiry.first_form_data?.import_source);
     const messages = (thread.messages || []).filter(raw => !(raw.labelIds || []).some(id => ['DRAFT', 'SPAM', 'TRASH'].includes(id))).map(normalizeMessage).filter((message) => {
         if (!validGmailId(message.id) || message.thread_id !== threadId) return false;
+        if (trustedOutboundId && message.id === trustedOutboundId && message.direction === 'outbound') return true;
         if (!bounded) return true;
         try { guardReplySource(inquiry, message); return true; } catch { return false; }
     });
@@ -1314,6 +1315,60 @@ const sendStandalone = async ({ inquiryId, actorId, body, attachments = [], atta
     return { gmail_message_id: sent.id, gmail_thread_id: sent.threadId, production_e2e_standalone: true, rfc_message_id: messageId };
 };
 
+// New commercial threads use the separately approved outbox as their authority.
+// The caller must claim and revalidate that outbox before invoking this helper.
+const sendNewCommercial = async ({ inquiryId, actorId, recipient, subject, body, attachments, jobId, deliveryTrace, allowCancelledInvoice = false }, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !isUuid(actorId) || !isUuid(jobId)) throw new Error('invalid_confirmation');
+    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    requirePaCase(inquiry);
+    if (inquiry.id !== inquiryId || (replyCaseEnded(inquiry) && !(allowCancelledInvoice && inquiry.status==='cancelled' && !inquiry.deleted_at))) throw new Error('reply_case_closed');
+    const normalizedAttachments = normalizeReplyAttachments(attachments);
+    const config = mailConfig();
+    updateDeliveryTrace(deliveryTrace, { phase: 'gmail_oauth' });
+    const token = await getGmailAccessToken(config, fetchImpl);
+    const messageId = `<pa-once-${crypto.createHash('sha256').update(`paui132:${jobId}`).digest('hex')}@ara-tech.cc>`;
+    const raw = buildRawMessage({to:recipient,subject,body,messageType:'customer_receipt',attachments:normalizedAttachments,messageId,config});
+    updateDeliveryTrace(deliveryTrace, { phase:'gmail_api_request',provider_request_started:true });
+    const response = await fetchImpl('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+        method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json',accept:'application/json'},
+        body:JSON.stringify({raw})
+    });
+    updateDeliveryTrace(deliveryTrace,{phase:'gmail_api_response',provider_response_received:true,provider_http_status:response.status});
+    if (!response.ok) throw new Error(`gmail_send_${response.status}`);
+    const sent = await response.json();
+    updateDeliveryTrace(deliveryTrace,{phase:'gmail_response_validation'});
+    if (!validGmailId(sent?.id) || !validGmailId(sent?.threadId)) throw new Error('gmail_send_invalid');
+    return {gmail_message_id:sent.id,gmail_thread_id:sent.threadId,rfc_message_id:messageId,commercial_new_message:true};
+};
+
+// This projection is retryable and never calls Gmail's send endpoint. The
+// caller must first persist the provider receipt in the sent outbox row.
+const projectNewCommercialDelivery = async ({inquiryId,actorId,recipient,subject,body,attachments,jobId,messageId,threadId}, fetchImpl = fetch) => {
+    if (![inquiryId,actorId,jobId].every(isUuid) || !validGmailId(messageId) || !validGmailId(threadId)) throw Error('invalid_confirmation');
+    const inquiry = await getInquiry(inquiryId,fetchImpl);
+    requirePaCase(inquiry);
+    const raw = await gmailMessage(messageId,fetchImpl), message = normalizeMessage(raw);
+    const expectedRfc = `<pa-once-${crypto.createHash('sha256').update(`paui132:${jobId}`).digest('hex')}@ara-tech.cc>`;
+    const expectedAttachments = normalizeReplyAttachments(attachments);
+    if (message.id !== messageId || message.thread_id !== threadId || message.direction !== 'outbound'
+        || message.rfc_message_id.toLowerCase() !== expectedRfc || message.subject !== cleanHeader(subject,240)
+        || message.to_addresses.length !== 1 || !sameAddress(message.to_addresses[0],recipient)
+        || message.body_text_truncated || message.body_text.replace(/\r\n?/gu,'\n').trim() !== normalizeCustomerBody(body).replace(/\r\n?/gu,'\n').trim()
+        || message.attachments.length !== expectedAttachments.length) throw Error('mail_index_pending');
+    for (let index=0; index<expectedAttachments.length; index++) {
+        const actual = message.attachments[index], expected = expectedAttachments[index];
+        const part = attachmentPart(raw.payload,actual.id);
+        if (!part || safeAttachmentMimeType(part.mimeType) !== expected.mime_type) throw Error('mail_index_pending');
+        const encoded = part.body?.data || (part.body?.attachmentId && (await gmailJson(`/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part.body.attachmentId)}`,{},fetchImpl)).data);
+        if (!encoded || !Buffer.from(encoded,'base64url').equals(Buffer.from(expected.data,'base64url'))) throw Error('mail_index_pending');
+    }
+    await linkThread({inquiryId,threadId,source:'gmail_message_id',role:'secondary_conversation',actorId,preserveExisting:true},fetchImpl);
+    const indexed = await indexThread({inquiry,inquiryId,threadId,snapshot:{messages:[raw]},
+        managedMetadata:new Map([[messageId,expectedAttachments.map(file=>file.filename)]]),trustedOutboundId:messageId},fetchImpl);
+    if (!indexed.messages.some(item=>item.id===messageId && item.direction==='outbound')) throw Error('mail_index_pending');
+    return {readback_pending:false};
+};
+
 const probeStandaloneDelivery = async ({ jobId, recipient, subject }, fetchImpl = fetch) => {
     if (!sameAddress(recipient, PRODUCTION_E2E_RECIPIENT)) throw new Error("invalid_production_e2e_test");
     const rfcMessageId = productionE2eMessageId(jobId);
@@ -1523,4 +1578,6 @@ module.exports.verifyReplyPreview = verifyReplyPreview;
 module.exports.replyPreviewToken = replyPreviewToken;
 module.exports.verifyPreviewToken = verifyPreviewToken;
 module.exports.reconcileReply = reconcileReply;
+module.exports.sendNewCommercial = sendNewCommercial;
+module.exports.projectNewCommercialDelivery = projectNewCommercialDelivery;
 module.exports.reconcileIntakeFollowUp = reconcileIntakeFollowUp;

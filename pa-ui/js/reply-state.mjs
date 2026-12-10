@@ -24,7 +24,7 @@ export function createAttemptStore(storage, storageKey=keyFor){
   };
 }
 export function validateAttachmentSizes(files){
-  if(files.length>10||files.some(f=>!f.size)||files.reduce((n,f)=>n+f.size,0)>3*1024*1024)throw Error('attachment_limit');
+  if(files.some(f=>!f.size)||files.reduce((n,f)=>n+f.size,0)>3*1024*1024)throw Error('attachment_limit');
 }
 export async function encodeAttachments(files){
   validateAttachmentSizes(files);
@@ -173,6 +173,7 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
       if(!payload.body||payload.body.length>20000){state.phase='editing';state.error='body_required';notify();return;}
       try{const data=await request({action:'reply_preview',operation_protocol:1,...payload},()=>valid(g,r,c));if(!valid(g,r,c))return;const p=data.preview;
         if(!boundContext(p)||p.recipient!==context.recipient||p.subject!==context.subject||p.reply_source_authority_hash!==context.reply_source_authority_hash||p.mode!=='normal'||!p.confirmation_token||!p.html||Date.parse(p.expires_at)<=now()||JSON.stringify(p.cc_addresses)!==JSON.stringify(payload.cc_addresses))throw Error('invalid_reply_binding');
+        if(!Array.isArray(p.attachments)||p.attachments.length!==state.attachments.length||p.attachments.some((file,index)=>!file.filename||file.size!==state.attachments[index].size))throw Error('invalid_reply_binding');
         if(!/^[a-f0-9]{64}$/.test(p.operation_id||''))throw Error('reply_protocol_unavailable');
         state.preview={...p,payload,key:p.operation_id};state.phase='ready';state.confirmed=false;
       }catch(e){if(!valid(g,r,c))return;state.preview=null;state.phase='editing';state.error=e.message||'preview_unavailable';}

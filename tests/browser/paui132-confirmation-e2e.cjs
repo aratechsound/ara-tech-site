@@ -1,0 +1,109 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE);
+const {setup}=require('../validate-pam-025-direct-confirmation.cjs');
+const {createService}=require('../../api/_pa-commercial.cjs');
+const {createHandler}=require('../../api/_pa-commercial-handler.cjs');
+const root=path.resolve(__dirname,'../..');
+const source=fs.readFileSync(path.join(__dirname,'pa-est-006-preview.cjs'),'utf8');
+const harness=Function('return ('+source.match(/const harness = ([\s\S]*?);\r?\nasync function counts/u)[1]+')')();
+const deskHarness=id=>`<!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"></head><body><main id="desk"></main><script type="module">
+import{renderDeskConfirmationActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};const controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);
+const context={case:current,signal:controller.signal,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openFileSearch:()=>{},confirmationDraft:draftStore.forCase('fixture-owner',current.id,'confirmation'),estimateDraft:draftStore.forCase('fixture-owner',current.id,'estimate'),
+readSnapshot:async()=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture-admin'},body:JSON.stringify({action:'snapshot',case_id:current.id})});return (await r.json()).result;},refreshCommercial:async()=>{}};
+renderDeskConfirmationActions(document.querySelector('#desk'),context);</script></body></html>`;
+const readBody=req=>new Promise((resolve,reject)=>{const chunks=[];req.on('data',b=>chunks.push(b));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks)));}catch(e){reject(e);}});});
+const adapt=res=>{res.status=n=>{res.statusCode=n;return res;};res.json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return res;};return res;};
+async function main(){
+ let f,server,browser;const errors=[],actions=[];let deliveries=0;
+ try{
+  f=await setup();
+  const estimateMode=Boolean(process.env.PAUI133_ESTIMATE);
+  for(const name of [...(estimateMode?['20261204040858_paui114_preserve_active_confirmation.sql']:[]),'20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql',...(estimateMode?['20261211114000_paui132_estimate_composer_outbox.sql']:[])])
+    await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+  if(!process.env.PAUI132_NEW_ESTIMATE)await f.createEstimate();
+  const fetchImpl=async(url,options={})=>{
+   const u=new URL(url);
+   if(u.pathname.endsWith('/paui132_confirmation_attachments')){
+    const rows=(await f.db.query('select position,filename,mime_type,content,sha256 from paui132_confirmation_attachments where outbox_id=$1 and inquiry_id=$2 order by position',[u.searchParams.get('outbox_id').slice(3),u.searchParams.get('inquiry_id').slice(3)])).rows;
+    return new Response(JSON.stringify(rows.map(x=>({...x,content:'\\x'+Buffer.from(x.content).toString('hex')}))),{status:200});
+   }
+   if(u.pathname.endsWith('/rpc/paui132_issue_confirmation')||u.pathname.endsWith('/rpc/paui132_queue_estimate_mail')){
+    const fn=u.pathname.endsWith('/paui132_queue_estimate_mail')?'paui132_queue_estimate_mail':'paui132_issue_confirmation';
+    const input=JSON.parse(options.body),keys=Object.keys(input),query=`select public.${fn}(${keys.map((k,i)=>`${k} => $${i+1}`).join(',')}) result`;
+    const rows=await f.db.query(query,keys.map(k=>typeof input[k]==='object'?JSON.stringify(input[k]):input[k]));
+    return new Response(JSON.stringify(rows.rows[0].result),{status:200});
+   }
+   return f.fetchImpl(url,options);
+  };
+  const kinds=[['pdf','application/pdf'],['csv','text/csv'],['xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],['docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document'],['png','image/png'],['txt','text/plain']];
+  const extras=process.env.PAUI132_MANY_ATTACHMENTS?Array.from({length:11},(_,i)=>({name:`資料${i}.${kinds[i%kinds.length][0]}`,mimeType:kinds[i%kinds.length][1],buffer:Buffer.from(`fixture-${i}`)})):[{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('first')},{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('second')}];
+  const service=createService({fetchImpl,sendTransport:async(job,files)=>{
+   deliveries++;assert.equal(job.recipient,'changed@example.invalid');assert.equal(files.length,extras.length+1);
+   assert.deepEqual(Buffer.from(files[0].data,'base64url'),f.quote);
+   assert.deepEqual(files.slice(1).map(file=>Buffer.from(file.data,'base64url').toString()),extras.map(file=>file.buffer.toString()));
+   assert.deepEqual(files.slice(1).map(file=>file.filename),extras.map(file=>file.name));
+   return {gmail_message_id:'fake_browser_1',gmail_thread_id:'fake_thread_1'};
+  }});
+  const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),related_materials:[]}):target[property]});
+  const handler=createHandler({service:safeService,admin:async()=>f.actor,rate:async()=>({allowed:true})});
+  server=http.createServer(async(req,res)=>{try{
+   const url=new URL(req.url,'http://localhost');
+   if(url.pathname==='/harness.html'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(f.inquiryId):harness(f.inquiryId));}
+   if(url.pathname==='/api/pa-mail'){const body=await readBody(req);actions.push(body.action);return handler({...req,body},adapt(res));}
+   const file=path.resolve(root,decodeURIComponent(url.pathname.slice(1)));assert(file.startsWith(root+path.sep));
+   if(!fs.existsSync(file)){res.writeHead(404);return res.end();}
+   const type={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html'}[path.extname(file)]||'application/octet-stream';
+   res.writeHead(200,{'Content-Type':type+'; charset=utf-8'});fs.createReadStream(file).pipe(res);
+  }catch(e){res.writeHead(500);res.end(e.message);}});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
+  process.env.ALLOWED_ORIGINS=base;process.env.PA_PUBLIC_ORIGIN=base;
+  browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
+  const page=await browser.newPage({viewport:{width:1440,height:900}});page.on('pageerror',error=>errors.push(error.message));
+  const buttonName=estimateMode?'見積書PDFを送る':'正式受注確認へ進む';
+  await page.goto(base+'/harness.html');await page.getByRole('button',{name:buttonName,exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:estimateMode?'見積メールを作成':'正式受注メールを作成'});
+  if(process.env.PAUI132_NEW_ESTIMATE){
+   await dialog.getByLabel('見積PDF原本').setInputFiles({name:'新規見積.pdf',mimeType:'application/pdf',buffer:f.quote});
+   await dialog.getByLabel('税込見積金額（円）').fill('110000');
+   assert.equal(await dialog.getByRole('button',{name:'見積原本を登録'}).isDisabled(),true);
+   assert.equal(await dialog.locator('iframe[title="選択した見積原本"]').isVisible(),true);
+   await dialog.getByLabel('PDF原本と税込金額が一致することを確認しました').check();
+   await dialog.getByRole('button',{name:'見積原本を登録'}).click();
+   await dialog.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
+   assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
+  }
+  await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');await dialog.getByLabel('件名',{exact:true}).fill('変更した件名');await dialog.getByLabel('本文',{exact:true}).fill('自由な本文');
+  await dialog.locator('input[name=files]').setInputFiles(extras);
+  if(process.env.PAUI132_RELOAD){
+   await dialog.getByText('資料.txt（1 KB）').first().waitFor();
+   await page.reload();await page.getByRole('button',{name:buttonName,exact:true}).click();
+   assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
+   assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+   assert.equal(await dialog.locator('[data-missing] li').count(),2);
+   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
+   await dialog.locator('input[name=files]').setInputFiles([{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('first')},{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('second')}]);
+   await dialog.locator('[data-missing] li').first().waitFor({state:'detached'});
+  }
+  await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+  if(estimateMode)await dialog.getByText('送信前の確認').waitFor();else await dialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+  assert.match(await dialog.innerText(),/changed@example\.invalid/u);assert.match(await dialog.innerText(),/110,000/u);
+  await dialog.getByRole('button',{name:'編集に戻る'}).click();
+  await page.setViewportSize({width:390,height:900});
+  assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+  await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+  if(estimateMode)await dialog.getByText('送信前の確認').waitFor();else await dialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+  assert.equal(deliveries,0);await dialog.getByRole('checkbox').check();
+  await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+  await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
+  assert.equal(deliveries,1);assert.equal(actions.filter(x=>x===(estimateMode?'queue_estimate_draft_and_send':'issue_draft_confirmation_and_send')).length,1);
+  const stored=(await f.db.query('select recipient,state from pa_commercial_outbox where job_kind=$1',[estimateMode?'estimate':'confirmation'])).rows;
+  assert.equal(stored.length,1);assert.equal(stored[0].recipient,'changed@example.invalid');assert.equal(stored[0].state,'sent');
+  const saved=(await f.db.query('select filename,content from paui132_confirmation_attachments where inquiry_id=$1 order by position',[f.inquiryId])).rows;
+  assert.deepEqual(saved.map(item=>item.filename),extras.map(file=>file.name));
+  assert.deepEqual(saved.map(item=>Buffer.from(item.content).toString()),extras.map(file=>file.buffer.toString()));
+  assert.deepEqual(errors,[]);assert.equal(f.state.sendCount,0);
+  console.log('PAUI-132 browser to isolated delivery: PASS');
+ }finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));await f?.db.close();}
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

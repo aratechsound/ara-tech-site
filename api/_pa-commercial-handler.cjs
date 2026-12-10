@@ -8,12 +8,13 @@ const canReopenPaidCase = actorId => {
 };
 
 const ACTIONS = new Set([
-  'issue_direct_confirmation_and_send',
-  'snapshot', 'document', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
+  'issue_direct_confirmation_and_send', 'issue_draft_confirmation', 'issue_draft_confirmation_and_send', 'estimate_draft_preview', 'queue_estimate_draft_and_send',
+  'payment_basis_snapshot','select_payment_basis','confirm_payment_basis','cancel_payment_confirmation','register_invoice_basis','close_business_case','invoice_draft_preview','queue_invoice_draft_and_send',
+  'snapshot', 'document', 'confirmation_draft_preview', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
   'confirm_settlement', 'create_billing', 'change_billing_payment_dates', 'record_payment', 'record_prepayment', 'adjust_payment',
   'close_case', 'reopen_case', 'reopen_paid_case', 'dispatch_outbox', 'recovery_candidates', 'recovery_preview', 'recover_estimate',
   'correct_estimate', 'remind_confirmation', 'create_change_proposal', 'create_confirmed_change_proposal',
-  'record_change_agreement', 'composer_preview',
+  'record_change_agreement', 'apply_billing_change', 'record_refund', 'record_cancellation_settlement', 'composer_preview',
   'create_production_e2e_clone', 'arm_production_e2e_failpoint', 'reconcile_production_e2e_unknown',
   'production_e2e_recovery_preview', 'recover_production_e2e_delivery', 'archive_production_e2e_case'
 ]);
@@ -58,7 +59,22 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
       let result;
       switch (input.action) {
         case 'snapshot': result = {...await service.snapshot(input.case_id),can_reopen_paid_case:canReopenPaidCase(actor.id)}; break;
+        case 'payment_basis_snapshot': result=await service.paymentBasisSnapshot(input.case_id); break;
+        case 'select_payment_basis':
+        case 'confirm_payment_basis':
+        case 'cancel_payment_confirmation':
+        case 'register_invoice_basis':
+        case 'close_business_case':
+          if(!canReopenPaidCase(actor.id))throw Error('not_authorized');
+          result=await ({select_payment_basis:service.selectPaymentBasis,confirm_payment_basis:service.confirmPaymentBasis,cancel_payment_confirmation:service.cancelPaymentConfirmation,register_invoice_basis:service.registerInvoiceBasis,close_business_case:service.closeBusinessCase}[input.action])(input,actor);break;
         case 'document': return streamAttachmentResponse(res, await service.document(input.case_id, input.document_id));
+        case 'confirmation_draft_preview': result = await service.confirmationDraftPreview(input, actor); break;
+        case 'estimate_draft_preview': result = await service.estimateDraftPreview(input, actor); break;
+        case 'invoice_draft_preview': result = await service.invoiceDraftPreview(input, actor); break;
+        case 'queue_invoice_draft_and_send': result = await service.queueInvoiceDraftAndSend(input, actor); break;
+        case 'queue_estimate_draft_and_send': result = await service.queueEstimateDraftAndSend(input, actor); break;
+        case 'issue_draft_confirmation': result = await service.issueDraftConfirmation(input, actor); break;
+        case 'issue_draft_confirmation_and_send': result = await service.issueDraftConfirmationAndSend(input, actor); break;
         case 'confirmation_preview': result = await service.confirmationPreview(input, actor); break;
         case 'confirmation_receipt_preview': return streamAttachmentResponse(res, await service.confirmationReceiptPreview(input, actor));
         case 'confirmation_send_preview': result = await service.confirmationSendPreview(input, actor); break;
@@ -75,7 +91,7 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         case 'record_payment': result = await service.recordPayment(input, actor); break;
         case 'record_prepayment': result = await service.recordPrepayment(input, actor); break;
         case 'adjust_payment': result = await service.adjustPayment(input, actor); break;
-        case 'close_case': result = await service.close(input, actor); break;
+        case 'close_case': throw Error('business_completion_required');
         case 'reopen_case':
         case 'reopen_paid_case':
           if(!canReopenPaidCase(actor.id))throw Error('not_authorized');
@@ -91,6 +107,9 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
           if(typeof input.preview_token!=='string'||!input.preview_token)throw Error('invalid_confirmation');
           result = await service.createChangeProposal(input, actor); break;
         case 'record_change_agreement': result = await service.recordChangeAgreement(input, actor); break;
+        case 'apply_billing_change': result = await service.applyBillingChange(input, actor); break;
+        case 'record_refund': result = await service.recordRefund(input, actor); break;
+        case 'record_cancellation_settlement': result = await service.recordCancellationSettlement(input, actor); break;
         case 'composer_preview': result = await service.composerPreview(input, actor); break;
         case 'create_production_e2e_clone': result = await service.createProductionE2eClone(input, actor); break;
         case 'arm_production_e2e_failpoint': result = await service.armProductionE2eFailpoint(input, actor); break;

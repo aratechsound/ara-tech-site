@@ -55,7 +55,7 @@ assert.match(multipleAttachmentRaw, /filename\*=UTF-8''schedule\.xlsx/u);
 
 assert.throws(() => mail.normalizeReplyAttachments([{ filename: "bad.pdf", mime_type: "application/pdf" }]), /invalid_reply_attachment/u, "malformed attachment shapes must fail closed");
 assert.throws(() => mail.normalizeReplyAttachments([{ filename: "bad.pdf", mime_type: "application/pdf", data: "not+base64" }]), /invalid_reply_attachment/u);
-assert.throws(() => mail.normalizeReplyAttachments(Array.from({ length: 11 }, (_, index) => attachment(`file-${index}.pdf`, "application/pdf", "x"))), /invalid_reply_attachment/u);
+assert.equal(mail.normalizeReplyAttachments(Array.from({ length: 11 }, (_, index) => attachment(`file-${index}.pdf`, "application/pdf", "x"))).length, 11);
 
 Object.assign(process.env, {
     GMAIL_CLIENT_ID: "test-client",

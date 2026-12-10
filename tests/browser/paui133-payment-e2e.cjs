@@ -1,0 +1,131 @@
+'use strict';
+const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),http=require('node:http'),path=require('node:path');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE),{setup}=require('../validate-pam-025-direct-confirmation.cjs');
+const {createService}=require('../../api/_pa-commercial.cjs'),{createHandler}=require('../../api/_pa-commercial-handler.cjs');
+const root=path.resolve(__dirname,'../..');
+const read=req=>new Promise((resolve,reject)=>{const a=[];req.on('data',x=>a.push(x));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(a)));}catch(e){reject(e);}});});
+async function main(){let f,server,browser,summaryFail=false;
+ global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN');};
+ try{
+  f=await setup();const estimate=await f.createEstimate();
+  await f.db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
+  await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
+  for(const name of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210195309_paui133_invoice_mail.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+  await f.db.query("insert into pa_case_mail_attention(inquiry_id,attention_state) values($1,'handled')",[f.inquiryId]);
+  const est=(await f.db.query('select * from pa_estimate_revisions where id=$1',[estimate.id])).rows[0];
+  const document=(await f.db.query('select id,original_filename from pa_commercial_documents where id=$1',[est.document_id])).rows[0];
+  const fetchImpl=async(url,options={})=>{const u=new URL(url),table=u.pathname.split('/').at(-1);
+   if(u.pathname.includes('/rpc/paui133_')){
+    const args=JSON.parse(options.body),keys=Object.keys(args);try{const r=await f.db.query(`select public.${table}(${keys.map((k,i)=>`${k} => $${i+1}`).join(',')}) result`,keys.map(k=>typeof args[k]==='object'&&args[k]!==null?JSON.stringify(args[k]):args[k]));return new Response(JSON.stringify(r.rows[0].result),{status:200});}
+    catch(error){console.error('fixture rpc:',table,error.message);return new Response(JSON.stringify({message:error.message}),{status:400});}
+   }
+   if(table==='paui132_confirmation_attachments'){
+    const rows=(await f.db.query('select position,filename,mime_type,content,sha256 from paui132_confirmation_attachments where outbox_id=$1 and inquiry_id=$2 order by position',[u.searchParams.get('outbox_id').slice(3),u.searchParams.get('inquiry_id').slice(3)])).rows;
+    return new Response(JSON.stringify(rows.map(x=>({...x,content:'\\x'+Buffer.from(x.content).toString('hex')}))),{status:200});
+   }
+   if(['paui133_payment_basis','paui133_payment_basis_events','paui133_invoice_revisions'].includes(table)){
+    const inquiry=u.searchParams.get('inquiry_id').slice(3),cursor=u.searchParams.get('id');
+    const rows=(await f.db.query(`select * from public.${table} where inquiry_id=$1${cursor?` and id${cursor.startsWith('eq.')?'=':'>'}$2`:''} order by ${table==='paui133_payment_basis'?'revision':'id'} limit 100`,[inquiry,...(cursor?[cursor.slice(3)]:[])])).rows;
+    return new Response(JSON.stringify(rows),{status:200});
+   }
+   return f.fetchImpl(url,options);
+  };
+  let deliveries=0;const service=createService({fetchImpl,sendTransport:async(job,files)=>{deliveries++;assert.equal(job.job_kind,'invoice');assert.equal(job.recipient,'invoice@example.invalid');assert.deepEqual(Buffer.from(files[0].data,'base64url'),f.quote);return {gmail_message_id:'fixture_invoice',gmail_thread_id:'fixture_thread'};}});process.env.PA_MAIL_OWNER_USER_ID=f.actor.id;
+  const handler=createHandler({service,admin:async token=>({id:token==='owner'?f.actor.id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}),rate:async()=>({allowed:true})});
+  server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://localhost');
+   if(u.pathname==='/'){
+    const snapshot={case_status:'reviewing',can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id},estimates:[est],documents:[document],billings:[]};
+    res.writeHead(200,{'content-type':'text/html; charset=utf-8'});return res.end(`<!doctype html><main id="billing"></main><script type="module">
+import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:${JSON.stringify(f.inquiryId)}},controller=new AbortController();const ctx={case:c,signal:controller.signal,getCurrentCase:()=>c,getAccessToken:async()=> 'owner',readSnapshot:async()=>fetch('/fixture/snapshot').then(r=>r.json())};ctx.refreshCommercial=async()=>renderDeskBillingActions(document.querySelector('#billing'),ctx);await ctx.refreshCommercial();</script>`);
+   }
+   if(u.pathname==='/fixture/snapshot'){
+    const docs=(await f.db.query('select id,original_filename from pa_commercial_documents where inquiry_id=$1',[f.inquiryId])).rows;
+    const status=(await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status;
+    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({case_status:status,can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id},estimates:[est],documents:docs,billings:[]}));
+   }
+   if(u.pathname==='/fixture/case-status')return res.end((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status);
+   if(u.pathname==='/fixture/fail-summary'){summaryFail=true;return res.end('ok');}
+   if(u.pathname==='/pa-ui/js/integration.mjs'){
+    res.writeHead(200,{'content-type':'text/javascript'});return res.end(`export const workspaceAuth={async restore(){return {user:{id:'fixture-owner'},access_token:'fixture',expires_at:9999999999};},async current(){return this.restore();},subscribe(){}};export const readUrl=p=>'/fixture/read?path='+encodeURIComponent(p);export const legacyUrl=()=>'/forbidden';`);
+   }
+   if(u.pathname==='/fixture/read'){
+    const readPath=u.searchParams.get('path');let result=[];
+    if(readPath==='/data/cases'){
+      const row=(await f.db.query('select status,event_name,event_date from pa_inquiries where id=$1',[f.inquiryId])).rows[0];
+      result={cases:[{...row,id:f.inquiryId,case_type:'PA_EVENT'}],progress:[]};
+    }else if(readPath==='/data/attention')result=[{inquiry_id:f.inquiryId,attention_state:'handled'}];
+    else if(readPath==='/data/desk-commercial-summary'){
+      if(summaryFail){res.writeHead(503,{'content-type':'application/json'});return res.end(JSON.stringify({ok:false,code:'service_unavailable'}));}
+      const row=(await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
+      result=[{inquiry_id:f.inquiryId,payment_status:row?.status||'unset'}];
+    }
+    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({ok:true,result}));
+   }
+   if(u.pathname==='/api/pa-mail'){const body=await read(req);res.status=n=>{res.statusCode=n;return res;};res.json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return res;};return handler({...req,headers:req.headers,body},res);}
+   const file=path.resolve(root,decodeURIComponent(u.pathname.slice(1)));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.writeHead(404);return res.end();}
+   const type={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html'}[path.extname(file)]||'application/octet-stream';
+   res.writeHead(200,{'content-type':type+'; charset=utf-8'});fs.createReadStream(file).pipe(res);
+  }catch(error){console.error('fixture server:',error.message);res.writeHead(500);res.end(error.message);}});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.1:${server.address().port}`;process.env.ALLOWED_ORIGINS=base;
+  const denied=await fetch(base+'/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer other'},body:JSON.stringify({action:'select_payment_basis',case_id:f.inquiryId})}).catch(()=>null);
+  // global fetch is blocked, so authorization is also checked through the UI browser request below.
+  assert.equal(denied,null);
+  browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});const page=await browser.newPage({viewport:{width:390,height:900}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('response',async r=>{if(r.url().includes('/api/pa-mail')&&r.status()>=400)console.error('fixture API:',r.status(),await r.text());});await page.goto(base+'/');
+  const deniedResponses=await page.evaluate(async(caseId)=>Promise.all(['select_payment_basis','confirm_payment_basis','cancel_payment_confirmation'].map(async action=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer other'},body:JSON.stringify({action,case_id:caseId})});return {status:r.status,body:await r.json()};})),f.inquiryId);
+  for(const response of deniedResponses){assert.equal(response.status,401);assert.equal(response.body.code,'not_authorized');}
+  const billing=page.locator('#billing');await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).waitFor({timeout:3000}).catch(async e=>{console.error('fixture UI:',await billing.innerText(),'errors:',errors);throw e;});await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).click();let dialog=page.getByRole('dialog',{name:'支払い基準を確認'});
+  await dialog.getByLabel('原本と総額を確認し、この書類を支払い確認に使います（必須）').check();await dialog.getByRole('button',{name:'この書類を基準にする'}).click();
+  await billing.getByRole('button',{name:'入金を確認'}).waitFor({timeout:3000}).catch(async e=>{console.error('after select:',await billing.innerText(),(await f.db.query('select revision,status from paui133_payment_basis')).rows);throw e;});await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});await dialog.getByLabel('受領方法（必須）').selectOption('bank_transfer');
+  await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();await billing.getByText(/入金確認済み/u).waitFor();
+  const basis=(await f.db.query('select * from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];assert.equal(basis.status,'confirmed');assert.equal(basis.document_id,document.id);
+  await billing.getByRole('button',{name:'入金確認を取り消す'}).click();dialog=page.getByRole('dialog',{name:'入金確認の取消'});
+  await dialog.getByLabel('取消理由（必須）').fill('合成の誤確認');await dialog.getByRole('button',{name:'理由を記録して取り消す'}).click();await billing.getByText(/未確認/u).waitFor();
+  assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'unconfirmed');
+  assert.equal((await f.db.query('select count(*)::int n from paui133_payment_basis_events where inquiry_id=$1',[f.inquiryId])).rows[0].n,3);
+  await billing.getByRole('button',{name:'請求書を登録・改訂'}).click();dialog=page.getByRole('dialog',{name:'請求書を登録・改訂'});
+  await dialog.getByLabel('請求書PDF原本（必須）').setInputFiles({name:'請求書.pdf',mimeType:'application/pdf',buffer:f.quote});
+  await dialog.getByLabel('税込総額（円）（必須）').fill('110000');await dialog.getByRole('button',{name:'原本と金額を確認'}).click();
+  dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await dialog.getByLabel('原本と総額が一致していることを確認しました（必須）').check();
+  await dialog.getByLabel('支払い基準').selectOption('yes');await dialog.getByRole('button',{name:'確認して登録'}).click();
+  await billing.getByText(/請求書.pdf/u).waitFor();assert.equal((await f.db.query('select source_kind from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].source_kind,'invoice');
+  await billing.getByRole('button',{name:'請求書 第1版を送る'}).click();dialog=page.getByRole('dialog',{name:'請求書メールを作成'});
+  await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+  await dialog.getByText('送信前の確認').waitFor();await dialog.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();
+  await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+  assert.equal(deliveries,1);await dialog.getByRole('button',{name:'閉じる'}).click();
+  await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
+  await dialog.getByLabel('受領方法（必須）').selectOption('cash');await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
+  await billing.getByText(/入金確認済み/u).waitFor();assert.equal((await f.db.query("select count(*)::int n from paui133_payment_basis_events where method='cash'")).rows[0].n,1);
+  await billing.getByRole('button',{name:'請求書を登録・改訂'}).click();dialog=page.getByRole('dialog',{name:'請求書を登録・改訂'});
+  await dialog.getByLabel('請求書PDF原本（必須）').setInputFiles({name:'請求書改訂.pdf',mimeType:'application/pdf',buffer:f.quote});
+  await dialog.getByLabel('税込総額（円）（必須）').fill('120000');await dialog.getByRole('button',{name:'原本と金額を確認'}).click();
+  dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await dialog.getByLabel('原本と総額が一致していることを確認しました（必須）').check();
+  await dialog.getByLabel('支払い基準').selectOption('yes');await dialog.getByRole('button',{name:'確認して登録'}).click();
+  await billing.getByText(/要確認/u).first().waitFor({timeout:5000}).catch(async e=>{console.error('after invoice revision:',await billing.innerText(),(await f.db.query('select revision,status from paui133_payment_basis')).rows);throw e;});
+  assert.deepEqual((await f.db.query('select revision_number,amount_minor from paui133_invoice_revisions order by revision_number')).rows.map(x=>[x.revision_number,Number(x.amount_minor)]),[[1,110000],[2,120000]]);
+  assert.equal((await f.db.query('select count(*)::int n from pa_payment_records')).rows[0].n,0);
+  await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
+  await dialog.getByLabel('受領方法（必須）').selectOption('cash');await dialog.getByLabel('過去の記録を確認した内容（必須）').fill('合成の改訂額の全額受領を確認');
+  await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
+  await billing.getByText(/入金確認済み/u).waitFor();
+  assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+  await billing.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
+  await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
+  await dialog.getByRole('button',{name:'確認して案件を完了'}).click();
+  await page.waitForFunction(async()=>{const r=await fetch('/fixture/case-status');return (await r.text())==='closed';});
+  const desk=await browser.newPage({viewport:{width:1440,height:900}}),deskErrors=[];desk.on('pageerror',e=>deskErrors.push(e.message));
+  const summaryRead=desk.waitForResponse(r=>r.url().includes('desk-commercial-summary')&&r.status()===200);await desk.goto(base+'/pa-admin.html');await summaryRead;
+  await desk.waitForFunction(()=>document.querySelector('#case-list')&&!document.querySelector('#case-list .case'));
+  await billing.getByRole('button',{name:'入金確認を取り消す'}).click();dialog=page.getByRole('dialog',{name:'入金確認の取消'});
+  await dialog.getByLabel('取消理由（必須）').fill('完了後の合成訂正');await dialog.getByRole('button',{name:'理由を記録して取り消す'}).click();
+  await billing.getByText(/未確認/u).waitFor();
+  assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'unconfirmed');
+  await desk.reload();await desk.locator(`[data-case="${f.inquiryId}"]`).getByText('支払い未確認').waitFor();
+  await desk.locator('#toggle-filters').click();await desk.locator('#filter').selectOption('action');assert.equal(await desk.locator(`[data-case="${f.inquiryId}"]`).count(),1);
+  await desk.evaluate(()=>fetch('/fixture/fail-summary'));await desk.reload();await desk.locator(`[data-case="${f.inquiryId}"]`).getByText('支払い状態未取得').waitFor();
+  assert.deepEqual(deskErrors,[]);await desk.close();
+  assert.equal((await f.db.query('select count(*)::int n from pa_payment_records')).rows[0].n,0);assert.equal((await f.db.query('select count(*)::int n from pa_contracts')).rows[0].n,0);
+  assert.equal((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');assert.deepEqual(errors,[]);console.log('PAUI-133 payment browser to isolated DB: PASS');
+ }finally{await browser?.close();if(server)await new Promise(r=>server.close(r));await f?.db.close();}
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

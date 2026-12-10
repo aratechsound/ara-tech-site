@@ -104,16 +104,23 @@ export function attention(c){
   if(state==='none')return {known:true,label:'保存済み新着なし',needsReview:false};
   return {known:false,label:'新着状態未定義',needsReview:null};
 }
+export function paymentAttention(c){
+  if(c.case_type==='PA_EVENT'&&c.paymentSummaryFailed)return {needsReview:isClosedCase(c),label:'支払い状態未取得'};
+  const status=c.commercialSummary?.payment_status;
+  if(status==='review')return {needsReview:true,label:'支払い・要確認'};
+  if(status==='unconfirmed')return {needsReview:true,label:'支払い未確認'};
+  return {needsReview:false,label:null};
+}
 export function reviewCounts(items){
-  return {needsReview:items.filter(c=>attention(c).needsReview===true).length,unknown:items.filter(c=>!attention(c).known).length};
+  return {needsReview:items.filter(c=>attention(c).needsReview===true||paymentAttention(c).needsReview).length,unknown:items.filter(c=>!attention(c).known).length};
 }
 export function filterCases(items,{term='',review='active',type='',status='',year='',step=''}={}){
   const q=term.toLocaleLowerCase('ja').trim();
   return items.filter(c=>(!q||[c.event_name,c.organization_name,c.customer_name,c.contact_name,c.venue,c.inquiry_number,c.case_type].join(' ').toLocaleLowerCase('ja').includes(q))
-    &&(review!=='active'||!isClosedCase(c))
+    &&(review!=='active'||!isClosedCase(c)||paymentAttention(c).needsReview)
     &&(review!=='completed'||isClosedCase(c))
     &&(review!=='unread'||attention(c).needsReview===true)
-    &&(review!=='action'||!isClosedCase(c)&&(attention(c).needsReview===true||['needs_confirmation','on_hold','follow_up_pending'].includes(c.status)||c.progress?.is_on_hold))
+    &&(review!=='action'||paymentAttention(c).needsReview||!isClosedCase(c)&&(attention(c).needsReview===true||['needs_confirmation','on_hold','follow_up_pending'].includes(c.status)||c.progress?.is_on_hold))
     &&(!type||c.case_type===type)&&(!status||displayStatus(c)===status)&&(!year||String(eventDate(c)||'').startsWith(year))&&(!step||String(c.progress?.current_step||'')===step));
 }
 export function scheduleState(token,now=Date.now()){

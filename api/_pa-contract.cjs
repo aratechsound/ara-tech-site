@@ -212,7 +212,12 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
     const commercial=require('./_pa-commercial.cjs').createService({fetchImpl});
     const sent=await commercial.dispatch({job_id:result.outbox_id},{id:result.actor_id});
     email_status=sent.state;
-   }catch{email_status='failed';}
+   }catch{
+    try{
+     const delivery=await one('pa_commercial_outbox',{id:`eq.${result.outbox_id}`,select:'state'});
+     email_status=['queued','processing','sent','failed','unknown','cancelled'].includes(delivery?.state)?delivery.state:'unknown';
+    }catch{email_status='unknown';}
+   }
   }
   return {...result,receipt_status,email_status};
  }

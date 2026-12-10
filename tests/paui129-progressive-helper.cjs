@@ -151,7 +151,6 @@ async function benchmarkDesk(f,a,b){
   await page.locator('[data-action="commercial-actions"]').click();
   await page.getByRole('button',{name:'見積原本を登録（送信しない）'}).click();
   const commercialDialog=page.locator('dialog[open].pa-commercial-dialog');
-  await commercialDialog.getByRole('button',{name:'金額を表示・入力'}).click();
   await commercialDialog.locator('[name="amount"]').fill('10000');
   await commercialDialog.locator('[name="file"]').setInputFiles({name:'fixture.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 fixture')});
   await f.db.query('update pa_inquiries set revision=revision+1 where id=$1',[active]);

@@ -133,12 +133,11 @@ async function main() {
     const frame = dialog.locator('iframe');
     const content = dialog.frameLocator('iframe');
     const open = async (selector,status) => {
+      const before = localImages.length;
       await page.locator(selector).getByRole('button',{name:'HTML本文を表示',exact:true}).click();
       await dialog.getByText(status,{exact:false}).waitFor();
-      assert.equal(await frame.getAttribute('srcdoc'),null);
-      assert.equal(await frame.isHidden(),true);
-      const before = localImages.length;
-      await dialog.getByRole('button',{name:'HTML本文・金額を表示',exact:true}).click();
+      assert.equal(await frame.isVisible(),true);
+      assert.equal(await dialog.getByRole('button',{name:'HTML本文・金額を表示',exact:true}).count(),0);
       await content.getByText('お見積りを送付します。',{exact:false}).waitFor();
       assert.equal(await frame.getAttribute('sandbox'),'');
       assert.match(await frame.getAttribute('srcdoc'),/default-src 'none'/u);
@@ -153,7 +152,7 @@ async function main() {
       assert(localImages.slice(before).every(url=>!url.includes('?')));
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
-      assert.equal(await frame.getAttribute('srcdoc'),null);
+      assert.match(await frame.getAttribute('srcdoc'),/default-src 'none'/u);
       await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
       await dialog.waitFor({state:'detached'});
     };
@@ -165,7 +164,7 @@ async function main() {
     assert.deepEqual(browserWrites,[]);
     assert(upstream.includes('pa_email_deliveries'));
     assert(requests.slice(requests.findLastIndex(call=>call.method==='POST')+1).every(call=>call.method==='GET'));
-    console.log('PASS delivery and Gmail HTML history, common template, sandbox, amount reveal/reset, case ACL and no external mail resources');
+    console.log('PASS delivery and Gmail HTML history, common template, sandbox, direct display, case ACL and no external mail resources');
   } finally {
     await browser?.close();
     await new Promise(resolve=>server.close(resolve));
