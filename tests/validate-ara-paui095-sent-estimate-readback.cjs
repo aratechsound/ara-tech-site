@@ -127,19 +127,19 @@ async function run() {
           await preview.getByRole('button',{name:'閉じる',exact:true}).click();
         }
         const views = mobile
-          ? [['estimate', '#sent-estimate-grid', 'cases'], ['documents', '#material-grid', 'files']]
+          ? [['estimate', '#sent-estimate-grid', 'cases'], ['documents', '#material-grid', 'cases']]
           : [
               ['overview', '#overview-next-action', 'cases'],
               ['estimate', '#sent-estimate-grid', 'cases'],
               ['formal', '#formal-commercial', 'cases'],
               ['invoice', '#detail-card h2:has-text("請求状態")', 'cases'],
-              ['conversation', '#case-mail-sync', 'inbox'],
+              ['conversation', '#case-mail-sync', 'cases'],
               ['schedule', '.schedule-hero', 'cases'],
               ['history', '#detail-card h2:has-text("案件・工程・メール監査")', 'cases'],
-              ['documents', '#material-grid', 'files']
+              ['documents', '#material-grid', 'cases']
             ];
         for (const [view, marker, group] of views) {
-          await page.locator(view === 'schedule' ? '#open-schedule' : '[data-tab="' + view + '"]').click();
+          await page.locator('[data-tab="' + view + '"]').click();
           await page.locator(marker).waitFor();
           if (view === 'estimate') {
             await page.getByRole('button', { name: '見積書_Gmail.pdf の拡大プレビュー', exact: true }).click();
