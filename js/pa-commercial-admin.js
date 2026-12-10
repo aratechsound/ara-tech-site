@@ -827,6 +827,18 @@ export async function renderDeskBillingActions(root, context) {
           const doc=data.documents.find(item=>item.id===basis.document_id);
           appendLine(root,'支払い確認に使う書類',doc?.original_filename||'原本を確認できません');
         }
+        const legacyBillings=data.billings||[];
+        if(legacyBillings.length){
+          const history=element('details','pa-estimate-history');history.append(element('summary','','既存請求書の期限・予定日'));
+          for(const billing of legacyBillings){
+            const group=element('section','');group.append(element('strong','',`請求 #${billing.billing_number}`));
+            appendLine(group,'合意した支払期限',billing.due_date||'未確定');
+            appendLine(group,'先方支払予定日',billing.customer_planned_payment_on||'連絡なし');
+            if(billing.due_basis?.evidence)appendLine(group,'期限の確認根拠',context.privacy?context.privacy.text(billing.due_basis.evidence):billing.due_basis.evidence);
+            history.append(group);
+          }
+          root.append(history);
+        }
         if(legacyPayments.length||legacyAdjustments.length){
           const history=element('details','pa-estimate-history');history.append(element('summary','','既存の入金原記録と訂正を確認'));
           const formatAmount=context.privacy?.money||money;
@@ -857,6 +869,22 @@ export async function renderDeskBillingActions(root, context) {
           try{return await formDialog(title,fields,confirm,context,review);}finally{URL.revokeObjectURL(url);}
         }
         const actions=element('div','inlinebtns');
+        for(const billing of legacyBillings.filter(item=>item.state==='open')){
+          actions.append(button(`請求 #${billing.billing_number}の期限・予定日を変更`,async()=>{
+            try{
+              const values=await formDialog('支払期限・予定日の変更',[
+                {name:'due',label:'合意した支払期限（未確定の場合は空欄）',type:'date',value:billing.due_date||''},
+                {name:'planned',label:'先方から連絡された支払予定日',type:'date',value:billing.customer_planned_payment_on||''},
+                {name:'reason',label:'変更理由',type:'textarea',required:true,maxLength:2000},
+                {name:'evidence',label:'合意または先方連絡の根拠',type:'textarea',required:true,maxLength:2000}
+              ],'根拠を確認して変更',context);
+              if(!values)return;
+              await api(context,'change_billing_payment_dates',{billing_id:billing.id,expected_revision:Number(data.state.revision),operation_id:crypto.randomUUID(),
+                due_date:values.due||null,customer_planned_payment_on:values.planned||null,reason:values.reason,evidence:values.evidence});
+              await context.refreshCommercial();
+            }catch{status.textContent='期限・予定日を変更できません。最新状態を確認してください。';root.append(status);}
+          },'action quiet'));
+        }
         for(const invoice of payment.invoices||[]){
           const original=data.documents.find(item=>item.id===invoice.document_id);
           if(!original)continue;

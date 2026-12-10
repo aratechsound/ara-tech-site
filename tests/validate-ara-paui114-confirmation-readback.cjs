@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { createFixture } = require('./helpers/ara-case-fixture.cjs');
 const { createService } = require('../api/_pa-commercial.cjs');
 
@@ -10,6 +11,7 @@ async function main() {
     const other = '22222222-2222-4222-8222-222222222222';
     const empty = '33333333-3333-4333-8333-333333333333';
     try {
+        await db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
         for (const [caseId, name] of [[target,'target'],[other,'other'],[empty,'empty']]) {
             await db.query(`insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status,event_date)
                 values($1,$2,'Fixture','customer@example.invalid','PA_EVENT','new_inquiry','2026-11-01')`,[caseId,'PA-TEST-'+name]);
@@ -21,11 +23,10 @@ async function main() {
                     encode(sha256(convert_to('{}','UTF8')),'hex'),decode(repeat('ab',20),'hex'),
                     encode(sha256(decode(repeat('ab',20),'hex')),'hex')
                 from generate_series(1,$3) as i returning id,version`,[caseId,actor,count]);
-            for (const offer of rows) {
-                const state=offer.version===1&&caseId===target?'active':'revoked';
-                await db.query('insert into pa_contract_tokens(offer_id,token_hash,state) values($1,$2,$3)',
-                    [offer.id,createHash('sha256').update(offer.id).digest('hex'),state]);
-            }
+            await db.query(`insert into pa_contract_tokens(offer_id,token_hash,state)
+                select id,encode(sha256(convert_to(id::text,'UTF8')),'hex'),
+                  case when version=1 and inquiry_id=$2 then 'active' else 'revoked' end
+                from pa_contract_offers where inquiry_id=$1`,[caseId,target]);
             return rows;
         }
         const otherIds = new Set((await addOffers(other,215)).map(offer=>offer.id));
