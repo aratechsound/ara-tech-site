@@ -81,88 +81,24 @@ const root=path.resolve(__dirname,'..');
  });
  await page.goto(origin+'/pa-admin.html');await page.locator('[data-case="'+C+'"]').click();
  const openMore=page.locator('#open-more');
- await openMore.focus();
- await page.keyboard.press('Enter');
+ await openMore.focus();await page.keyboard.press('Enter');
  await page.getByRole('dialog',{name:'その他の管理機能',exact:true}).waitFor();
- const backgroundFocused=await page.locator('#features-trigger').evaluate(el=>{el.focus();return document.activeElement===el;});
- assert.equal(backgroundFocused,false,'The open guide excludes the background from focus');
- await page.keyboard.press('Tab');
- assert.equal(await page.locator('#more-features').evaluate(el=>el===document.activeElement),true);
+ const backgroundFocused=await page.locator('[data-top="management"]').evaluate(el=>{el.focus();return document.activeElement===el;});
+ assert.equal(backgroundFocused,false,'The dialog excludes the background from focus');
  await page.keyboard.press('Escape');
  await page.getByRole('dialog',{name:'その他の管理機能',exact:true}).waitFor({state:'hidden'});
- assert.equal(await openMore.evaluate(el=>el===document.activeElement),true,'Escape returns focus to the guide trigger');
- await page.keyboard.press('Enter');
- await page.locator('#more-features').click();
- const summary=page.locator('#feature-summary');
- await summary.getByText('機能一覧を取得中…',{exact:true}).waitFor({timeout:3000});
+ assert.equal(await openMore.evaluate(el=>el===document.activeElement),true,'Escape returns focus to the trigger');
+ assert.equal(await page.locator('#features-trigger').isHidden(),true,'The development catalog is absent from normal UI');
+ assert.equal(await page.locator('#more-features').count(),0);
  finishFirstCatalogRead();
- await summary.getByText('機能一覧を取得できませんでした。',{exact:true}).waitFor({timeout:3000});
- await page.getByRole('button',{name:'機能一覧を再取得',exact:true}).click();
- await page.locator('#feature-summary').getByText('表示 103件 / 全 103件').waitFor();
- assert.equal(catalogReads,2,'The guide recovers in place after an explicit retry');
- const feature=page.locator('.feature').filter({hasText:'PAUI-F-006'});
- assert.match(await feature.innerText(),/新UIから利用可能/u);
- assert.match(await page.locator('.feature').filter({hasText:'PAUI-F-011'}).innerText(),/新UIから利用可能/u);
- await feature.getByRole('button',{name:'対応を見る ›'}).click();
- const guide=page.locator('#modal-content');
- await guide.getByText('CASE DESKの操作場所',{exact:true}).waitFor();
- assert.match(await guide.innerText(),/入金を記録/u);
- assert.equal(await guide.locator('[data-legacy]').count(),0);
- await page.locator('#modal-close-top').click();
- await page.getByRole('heading',{name:'請求状態',exact:true}).waitFor();
- for(const id of ['PAUI-C-002','PAUI-C-004','PAUI-C-006']){
-   await page.locator('#features-trigger').click();
-   await page.locator('[data-feature="'+id+'"]').click();
-   await guide.getByText('CASE DESKの操作場所',{exact:true}).waitFor();
-   assert.equal(await guide.locator('[data-legacy]').count(),0);
-   await page.locator('#modal-close-top').click();
-   await page.getByRole('heading',{name:'請求状態',exact:true}).waitFor();
- }
- const availableGuides=await page.evaluate(async()=>{
-   const entries=await fetch('/pa-ui/features.json').then(response=>response.json());
-   return entries.filter(entry=>entry.status==='新UIから利用可能').map(entry=>({id:entry.id,control:entry.current_control||''}));
- });
- assert.equal(availableGuides.length,44);
- assert.deepEqual(availableGuides.filter(entry=>!entry.control).map(entry=>entry.id),[],'Every available item needs a current CASE DESK control');
- const showGuide=async id=>{
-   await page.locator('#features-trigger').click();
-   await page.locator('[data-feature="'+id+'"]').click();
-   await page.getByRole('dialog',{name:new RegExp(id)}).waitFor();
-   return guide;
- };
- const currentControls=[
-   ['PAUI-A-004','受付順'],['PAUI-A-005','開催日順'],['PAUI-A-006','詳細条件'],['PAUI-A-007','案件一覧の最下部'],
-   ['PAUI-A-009','正式確認の履歴'],['PAUI-G-002','資料の登録・版と共有を管理'],['PAUI-H-001','ログアウト']
- ];
- for(const [id,label] of currentControls){
-   await showGuide(id);
-   assert((await guide.innerText()).includes(label));
-   assert.equal(await guide.locator('[data-legacy]').count(),0);
-   if(id==='PAUI-H-001')assert((await guide.innerText()).includes('既存の管理者セッションを復元します'));
-   await page.locator('#modal-close-top').click();
-   await page.getByRole('heading',{name:'請求状態',exact:true}).waitFor();
- }
+ await page.locator('[data-top="management"]').click();
+ await page.getByRole('button',{name:'すべての受信メール'}).waitFor();
+ await page.getByRole('button',{name:'すべての資料'}).waitFor();
+ await page.getByRole('button',{name:'未紐付けメール・削除した案件を既存管理画面で開く'}).waitFor();
+ await page.keyboard.press('Escape');
  assert.equal(await page.locator('#open-portal').getAttribute('href'),'/pa/cases/'+C+'/portal');
- for(const [id,status] of [['PAUI-F-011','新UIから利用可能'],['PAUI-H-002','内部機能']]){
-   await showGuide(id);
-   assert((await guide.innerText()).includes(status));
-   assert.equal(await guide.locator('[data-legacy]').count(),0);
-   await page.locator('#modal-close-top').click();
-   await page.getByRole('heading',{name:'請求状態',exact:true}).waitFor();
- }
- for(const id of ['PAUI-A-010','PAUI-B-003']){
-   await showGuide(id);
-   assert((await guide.innerText()).includes(id==='PAUI-B-003'?'内部メモを編集':'次に必要な対応'));
-   await page.locator('#modal-close-top').click();
-   await page.getByText('次に必要な対応',{exact:true}).waitFor();
-   assert.equal(await page.locator('.workflow span').count(),14);
- }
- await showGuide('PAUI-H-004');
- assert((await guide.innerText()).includes('最近の動き'));
- await page.locator('#modal-close-top').click();
- await page.getByRole('heading',{name:'案件・工程・メール監査',exact:true}).waitFor();
- assert.equal(gmailPosts.length,0,'Guide entries cannot start any mail action');
- console.log('PASS CASE DESK catalog locations cover available features; global and informational guides leave the selected tab in place; delayed load and retry recover in place');
+ assert.equal(gmailPosts.length,0,'Navigation cannot start a mail action');
+ console.log('PASS catalog hidden; management entrances and dialog focus retained');
  await page.getByRole('button',{name:'やり取り',exact:true}).click();
  const card=page.locator('[data-message="purpose"]'),body=card.locator('.mail-excerpt');
  await page.waitForFunction(()=>document.querySelector('[data-message="purpose"] .mail-excerpt').textContent.startsWith('今回は11万円'));
@@ -182,23 +118,15 @@ const root=path.resolve(__dirname,'..');
  assert.equal(await page.locator('.globalnav button.active').evaluate(n=>getComputedStyle(n).borderBottomColor),'rgb(32, 32, 32)');
  await page.locator('[data-theme-choice="dark"]').click();
  if(process.env.PAUI024_SMALL_SCREENSHOT)await page.screenshot({path:process.env.PAUI024_SMALL_SCREENSHOT,fullPage:true});
- const featureTrigger=page.locator('#features-trigger');
- await featureTrigger.focus();
- await page.keyboard.press('Enter');
- await page.getByRole('dialog',{name:'既存103機能｜対応状況',exact:true}).waitFor();
- assert.equal(await openMore.evaluate(el=>{el.focus();return document.activeElement===el;}),false,'The mobile features overlay excludes the background from focus');
- await page.keyboard.press('Tab');
- assert.equal(await page.locator('#feature-search').evaluate(el=>el===document.activeElement),true);
- await page.keyboard.press('Escape');
- await page.getByRole('dialog',{name:'既存103機能｜対応状況',exact:true}).waitFor({state:'hidden'});
- assert.equal(await featureTrigger.evaluate(el=>el===document.activeElement),true);
- await showGuide('PAUI-H-001');
- assert((await guide.innerText()).includes('既存の管理者セッションを復元します'));
+ assert.equal(await page.locator('#features-trigger').isHidden(),true);
+ await page.locator('[data-top="management"]').click();
+ await page.getByRole('dialog',{name:'全案件・管理',exact:true}).waitFor();
+ assert.equal(await openMore.evaluate(el=>{el.focus();return document.activeElement===el;}),false,'The mobile management dialog excludes the background from focus');
  await page.keyboard.press('Escape');
  assert.equal(await page.locator('[data-tab="conversation"]').getAttribute('aria-pressed'),'true');
  scheduleFixture=true;
  await page.goto(origin+'/pa-admin.html?case='+C+'&mail-view=readonly');
- await page.locator('#open-schedule').click();
+ await page.getByRole('button',{name:'日程',exact:true}).click();
  assert.equal(await page.locator('#open-portal').isHidden(),true);
  await page.getByText('日程確定の通知',{exact:true}).waitFor();
  assert.equal(await page.getByText('配送結果未確定 / 再送前に履歴を確認',{exact:true}).count(),1);
@@ -283,6 +211,6 @@ const root=path.resolve(__dirname,'..');
  await posted;
  assert.deepEqual(gmailPosts,[{action:'manual_link',inquiry_id:C,gmail_thread_id:'thread_fixture',conversation_role:'secondary_conversation'}]);
  console.log('PASS CASE DESK normal mode manual link sends exactly one simulated write after approval');
- assert.deepEqual(errors,[]);assert(methods.every(m=>m==='GET'));console.log('PASS Pro palette and 1440x900/760/390: safe mail, schedule, payment provenance, feature catalog, guide keyboard operations, and saved formal-order evidence');
+ assert.deepEqual(errors,[]);assert(methods.every(m=>m==='GET'));console.log('PASS Pro palette and 1440x900/760/390: safe mail, schedule, payment provenance, management entrances, dialog keyboard operations, and saved formal-order evidence');
  }finally{await browser.close();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1;});
