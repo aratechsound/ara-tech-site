@@ -701,9 +701,10 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
 
   async function paymentBasisSnapshot(caseId) {
     caseId=uuid(caseId);await mail.getInquiry(caseId,fetchImpl);
-    const [basis,events,invoices]=await Promise.all([one('paui133_payment_basis',{inquiry_id:'eq.'+caseId,select:'*'}),caseHistory('paui133_payment_basis_events',caseId,'created_at'),caseHistory('paui133_invoice_revisions',caseId,'created_at')]);
+    const [basis,events,invoices,invoiceDates]=await Promise.all([one('paui133_payment_basis',{inquiry_id:'eq.'+caseId,select:'*'}),caseHistory('paui133_payment_basis_events',caseId,'created_at'),caseHistory('paui133_invoice_revisions',caseId,'created_at'),caseHistory('paui134_invoice_date_events',caseId,'created_at')]);
     if(basis && (basis.inquiry_id!==caseId || !events.some(event=>Number(event.revision)===Number(basis.revision))))throw Error('service_unavailable');
-    return {basis,events,invoices};
+    if(invoiceDates.some(event=>!invoices.some(invoice=>invoice.id===event.invoice_id)||!Number.isSafeInteger(Number(event.revision))||Number(event.revision)<1))throw Error('service_unavailable');
+    return {basis,events,invoices,invoiceDates};
   }
 
   async function registerInvoiceBasis(input,actor){
@@ -2026,6 +2027,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     selectPaymentBasis:(input,actor)=>rpc('paui133_select_payment_basis',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_source_kind:text(input.source_kind,20),p_source_id:uuid(input.source_id),p_expected_document:uuid(input.document_id),p_expected_amount:integer(input.amount_minor,1),p_carry_confirmation:input.carry_confirmation===true}),
     confirmPaymentBasis:(input,actor)=>rpc('paui133_confirm_payment',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_method:text(input.method,20),p_payment_date:text(input.payment_date,10,true)||null,p_review_reason:text(input.review_reason,2000,true)||null}),
     cancelPaymentConfirmation:(input,actor)=>rpc('paui133_cancel_payment_confirmation',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_reason:text(input.reason,2000)}),
+    changeInvoiceDates:(input,actor)=>rpc('paui134_change_invoice_dates',{p_actor:actor.id,p_case:uuid(input.case_id),p_invoice:uuid(input.invoice_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_due_date:text(input.due_date,10,true)||null,p_planned_date:text(input.customer_planned_payment_on,10,true)||null,p_reason:text(input.reason,2000),p_evidence:text(input.evidence,2000)}),
     closeBusinessCase:(input,actor)=>rpc('paui133_close_business_case',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_business_outcome:text(input.business_outcome,20),p_no_payment_reason:text(input.no_payment_reason,2000,true)||null}),
     changeBillingPaymentDates: (input, actor) => rpc('paui114_change_billing_payment_dates', {
       p_actor:actor.id, p_case:uuid(input.case_id), p_billing:uuid(input.billing_id),

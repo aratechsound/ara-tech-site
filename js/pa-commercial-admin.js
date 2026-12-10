@@ -828,6 +828,14 @@ export async function renderDeskBillingActions(root, context) {
           appendLine(root,'支払い確認に使う書類',doc?.original_filename||'原本を確認できません');
         }
         const legacyBillings=data.billings||[];
+        for(const invoice of payment.invoices||[]){
+          const latest=(payment.invoiceDates||[]).filter(item=>item.invoice_id===invoice.id).sort((a,b)=>Number(b.revision)-Number(a.revision))[0];
+          const dates=element('section','pa-estimate-history');dates.append(element('strong','',`請求書 第${invoice.revision_number}版`));
+          appendLine(dates,'合意した支払期限',latest?.due_date||'未確定');
+          appendLine(dates,'先方支払予定日',latest?.customer_planned_payment_on||'連絡なし');
+          if(latest?.evidence)appendLine(dates,'確認根拠',context.privacy?context.privacy.text(latest.evidence):latest.evidence);
+          root.append(dates);
+        }
         if(legacyBillings.length){
           const history=element('details','pa-estimate-history');history.append(element('summary','','既存請求書の期限・予定日'));
           for(const billing of legacyBillings){
@@ -888,6 +896,20 @@ export async function renderDeskBillingActions(root, context) {
         for(const invoice of payment.invoices||[]){
           const original=data.documents.find(item=>item.id===invoice.document_id);
           if(!original)continue;
+          const latest=(payment.invoiceDates||[]).filter(item=>item.invoice_id===invoice.id).sort((a,b)=>Number(b.revision)-Number(a.revision))[0];
+          actions.append(button(`請求書 第${invoice.revision_number}版の期限・予定日を変更`,async()=>{
+            try{
+              const values=await formDialog('請求書の支払期限・予定日',[
+                {name:'due',label:'合意した支払期限（未確定の場合は空欄）',type:'date',value:latest?.due_date||''},
+                {name:'planned',label:'先方から連絡された支払予定日',type:'date',value:latest?.customer_planned_payment_on||''},
+                {name:'reason',label:'変更理由',type:'textarea',required:true,maxLength:2000},
+                {name:'evidence',label:'合意または先方連絡の根拠',type:'textarea',required:true,maxLength:2000}
+              ],'根拠を確認して変更',context);
+              if(!values)return;
+              await api(context,'change_invoice_dates',{invoice_id:invoice.id,expected_revision:Number(latest?.revision||0),operation_id:crypto.randomUUID(),due_date:values.due||null,customer_planned_payment_on:values.planned||null,reason:values.reason,evidence:values.evidence});
+              await context.refreshCommercial();
+            }catch{status.textContent='期限・予定日を変更できません。最新状態を確認してください。';root.append(status);}
+          },'action quiet'));
           actions.append(button(`請求書 第${invoice.revision_number}版を送る`,()=>openCommercialComposer({
             purpose:'invoice',context,estimate:{...invoice,original_filename:original.original_filename},
             preview:payload=>api(context,'invoice_draft_preview',{...payload,invoice_id:invoice.id}),
@@ -956,7 +978,7 @@ export async function renderDeskBillingActions(root, context) {
               {name:'resolved',label:'未解決の確認事項がないことを確認しました',type:'checkbox',required:true}];
             const values=await formDialog('案件完了の確認',fields,'確認して案件を完了',context);if(!values)return;
             await api(context,'close_business_case',{expected_revision:Number(basis?.revision||0),operation_id:crypto.randomUUID(),business_outcome:cancelled?'cancelled':'completed',no_payment_reason:values.reason||null});
-            await context.refreshCommercial();
+            await context.refreshCommercial({closed:true});
           }catch{status.textContent='案件を完了できません。支払いと未解決事項を確認してください。';root.append(status);}
         },'action quiet'));
         root.append(actions);

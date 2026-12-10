@@ -27,6 +27,7 @@ const email = 'public-customer@example.invalid';
 const intakeReplyWidth = Number(process.argv.find(arg=>arg.startsWith('--paui098='))?.split('=')[1]||0);
 const intakeHistoryWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114='))?.split('=')[1]||0);
 const scale200=process.argv.includes('--paui114-scale200');
+const separateIntake=process.argv.includes('--paui134-separate-intake');
 const intakeFormWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-form='))?.split('=')[1]||(scale200?720:0));
 const intakeDraftWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-draft='))?.split('=')[1]||0);
 const readonlyToken = 'fixture-admin-workspace-proof';
@@ -60,13 +61,19 @@ async function fillIntake(page) {
   })) await page.locator('#' + id).fill(value);
   await page.locator('#time-undecided').check();
   await page.locator('#attendance').selectOption('21〜50名');
-  await page.locator('#requester-relation').selectOption('主催者本人');
+  await page.locator('#requester-relation').selectOption(separateIntake?'その他':'主催者本人');
   for (const [name, value] of Object.entries({
     venue_type: '屋内', event_status: '検討中', requested_services: 'PA・音響',
-    organizer_type: scale200?'団体・事業者':'個人', requester_authority: 'ある', contact_source: 'organizer',
-    preferred_contact_method: 'メール', payer_source: 'contact'
+    organizer_type: scale200||separateIntake?'団体・事業者':'個人', requester_authority: 'ある', contact_source: separateIntake?'other':'organizer',
+    preferred_contact_method: 'メール', payer_source: separateIntake?'other':'contact'
   })) await page.locator(`[name="${name}"][value="${value}"]`).check();
-  if(scale200)await page.locator('#organizer-representative').fill('検証担当者');
+  if(scale200||separateIntake)await page.locator('#organizer-representative').fill('検証代表者');
+  if(separateIntake)for(const [id,value] of Object.entries({
+    'requester-relation-other':'委託担当','requester-name':'検証依頼者','requester-organization':'検証委託先',
+    'contact-name':'検証連絡担当','contact-email':email,'contact-phone':'0000000001',
+    'invoice-name':'請求名義','payer-name':'検証支払担当','payer-organization':'検証請求先',
+    'payer-email':'payer@example.invalid','payer-phone':'0000000002'
+  }))await page.locator('#'+id).fill(value);
   await page.locator('#confirmation-consent').check();
   await page.getByRole('button', { name: '入力内容を確認する' }).click();
 }
@@ -96,8 +103,9 @@ function sentPdf(mime) {
   return Buffer.from(data.replace(/\s/gu, ''), 'base64');
 }
 
-async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInvoice}){
+async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInvoice,armDelayedReads}){
   const caseId=inquiry.id,pdf=await PDFDocument.create();pdf.addPage().drawText('Synthetic quote JPY 110,000');
+  const destination=process.argv.includes('--paui134-changed-to')?'alternate-customer@example.invalid':email;
   const quote=Buffer.from(await pdf.save()),before=sent.length;
   await page.getByRole('button',{name:'正式受注',exact:true}).click();
   await page.getByRole('button',{name:'正式受注の操作',exact:true}).click();
@@ -109,16 +117,21 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await composer.getByRole('button',{name:'見積原本を登録'}).click();
   await composer.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
   assert.equal(sent.length,before);
-  await composer.getByLabel('To',{exact:true}).fill('public-customer@example.invalid');
+  await composer.getByLabel('To',{exact:true}).fill(destination);
   await composer.getByLabel('件名',{exact:true}).fill('隔離正式受注');
   await composer.getByLabel('本文',{exact:true}).fill('隔離試験の正式受注内容');
   await composer.locator('input[name=files]').setInputFiles({name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('fixture reference')});
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await composer.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+  if(process.argv.includes('--paui134-changed-to')){
+    assert.match(await composer.innerText(),/alternate-customer@example\.invalid/u);
+    assert.match(await composer.innerText(),/隔離正式受注/u);
+    assert.match(await composer.innerText(),/隔離試験の正式受注内容/u);
+  }
   await composer.getByLabel('宛先・件名・本文・添付・見積を確認しました').check();
   await composer.getByRole('button',{name:'確認した内容で送信する'}).click();
-  await composer.getByText(/送信済みです|送信しました/u).waitFor({timeout:30000});
-  assert.equal(sent.length,before+1);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
+  await composer.getByText(/送信済みです|送信しました/u).waitFor({timeout:30000}).catch(async error=>{console.error('formal composer diagnostic:',JSON.stringify({count:await composer.count(),sent:sent.length,visibleText:(await page.locator('body').innerText()).slice(-3500)}));throw error;});
+  assert.equal(sent.length,before+1);assert.equal(sent.at(-1).recipient,destination);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
   const [outbox]=await rows("select secret_envelope from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
   const customerUrl=decryptSecret(outbox.secret_envelope);assert.equal(new URL(customerUrl).origin,origin);
   const customerContext=await browser.newContext({viewport:{width:390,height:844}});
@@ -132,8 +145,37 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     const receipt=customer.waitForEvent('download');await customer.locator('#save-receipt').click();assert.equal(fs.readFileSync(await (await receipt).path()).subarray(0,5).toString('ascii'),'%PDF-');
   }finally{await customerContext.close();}
   const [contract]=await rows('select snapshot from pa_contracts where inquiry_id=$1',[caseId]);assert.equal(contract.snapshot.acceptance.agreed,true);assert.equal(contract.snapshot.estimate.sha256,sha(quote));
+  if(process.argv.includes('--paui134-changed-to')){
+    const [original]=await rows('select email,first_form_data from pa_inquiries where id=$1',[caseId]);
+    assert.equal(original.email,email);assert.equal(original.first_form_data.contact_email,email);
+    assert.equal(contract.snapshot.recipient,destination);
+    const [job]=await rows("select recipient,subject,body_text from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
+    assert.equal(job.recipient,destination);assert.equal(job.subject,'隔離正式受注');assert.match(job.body_text,/隔離試験の正式受注内容/u);
+    const [receiptJob]=await rows("select recipient,state from pa_commercial_outbox where inquiry_id=$1 and job_kind='accept_receipt'",[caseId]);
+    assert(receiptJob,'customer agreement creates a receipt delivery record');
+    assert.equal(receiptJob.recipient,destination);
+    assert.equal(receiptJob.state,'sent');
+    assert(sent.some(message=>message.recipient===destination&&message!==sent[before]),'receipt is delivered to the changed address');
+  }
+  if(process.argv.includes('--legacy-dates')){
+    const [refs]=await rows('select c.id contract_id,s.current_estimate_revision_id estimate_id from pa_contracts c join pa_case_commercial_state s on s.inquiry_id=c.inquiry_id where c.inquiry_id=$1',[caseId]);
+    await rows(`insert into pa_billings(id,inquiry_id,billing_number,contract_id,estimate_revision_id,amount_minor,invoice_policy,invoice_delivery_state,due_date,due_basis,customer_planned_payment_on,agreement_evidence,operation_id,created_by)
+      values($1,$2,1,$3,$4,110000,'no_separate_invoice','not_required','2026-12-20','{"status":"agreed","evidence":"fixture original"}','2026-12-15','{}',$5,$6)`,[randomUUID(),caseId,refs.contract_id,refs.estimate_id,randomUUID(),process.env.PA_MAIL_OWNER_USER_ID]);
+  }
+  const delayed=process.argv.includes('--paui134-read-race')?armDelayedReads(caseId):null;
   if(await composer.isVisible())await composer.getByRole('button',{name:'閉じる'}).click();await page.reload();
+  if(delayed)await Promise.all([delayed.payments.started,delayed.audit.started]);
   await page.getByRole('button',{name:'請求・入金',exact:true}).click();await page.getByRole('button',{name:'請求・入金の操作',exact:true}).click();
+  if(process.argv.includes('--legacy-dates')){
+    await page.getByText('既存請求書の期限・予定日').click();await page.getByText('fixture original').waitFor();
+    await page.getByRole('button',{name:'請求 #1の期限・予定日を変更'}).click();const dates=page.getByRole('dialog',{name:'支払期限・予定日の変更'});
+    await dates.getByLabel('合意した支払期限（未確定の場合は空欄）').fill('2026-12-25');await dates.getByLabel('先方から連絡された支払予定日').fill('2026-12-23');
+    await dates.getByLabel('変更理由（必須）').fill('fixture reason');await dates.getByLabel('合意または先方連絡の根拠（必須）').fill('fixture evidence');
+    const update=page.waitForResponse(response=>response.url().includes('surface=commercial')&&response.request().postDataJSON()?.action==='change_billing_payment_dates');
+    await dates.getByRole('button',{name:'根拠を確認して変更'}).click();const result=await update;assert.equal(result.status(),200,await result.text());
+    const [record]=await rows('select due_date::text,customer_planned_payment_on::text,due_basis from pa_billings where inquiry_id=$1',[caseId]);
+    assert.equal(record.due_date,'2026-12-25');assert.equal(record.customer_planned_payment_on,'2026-12-23');assert.equal(record.due_basis.evidence,'fixture evidence');
+  }
   if(separateInvoice){
     await page.getByRole('button',{name:'請求書を登録・改訂'}).click();let dialog=page.getByRole('dialog',{name:'請求書を登録・改訂'});
     await dialog.getByLabel('請求書PDF原本（必須）').setInputFiles({name:'隔離請求書.pdf',mimeType:'application/pdf',buffer:quote});
@@ -148,6 +190,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await dialog.getByLabel('受領方法（必須）').selectOption(separateInvoice?'bank_transfer':'cash');
   await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
   await page.getByText(/入金確認済み/u).first().waitFor();
+  if(delayed)await rows("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-01',50000,'cash','fixture legacy record',$3,'fixture owner')",[randomUUID(),caseId,process.env.PA_MAIL_OWNER_USER_ID]);
   assert.notEqual((await rows('select status from pa_inquiries where id=$1',[caseId]))[0].status,'closed');
   await page.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
   await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
@@ -167,7 +210,25 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     await dialog.getByRole('button',{name:'確認して案件を完了'}).click();const after=await retry;assert.equal(after.status(),200,await after.text());
   }
   await page.waitForFunction(async id=>{const r=await fetch('/api/pa-mail?surface=commercial&view=case&case_id='+id,{headers:{authorization:'Bearer fixture-admin'}});return r.ok&&(await r.json()).result.case_status==='closed';},caseId);
-  assert.equal((await rows('select count(*)::int n from pa_payment_records where inquiry_id=$1',[caseId]))[0].n,0);
+  if(delayed){
+    const savedPayments=page.locator('.group').filter({has:page.getByRole('heading',{name:'保存済み入金記録',exact:true})});
+    await savedPayments.getByText(/2026-12-01/u).waitFor();
+    await page.locator('[data-tab="overview"]').click();
+    const recent=page.locator('.group').filter({has:page.getByRole('heading',{name:/最近の動き/u})});
+    await recent.getByText('業務記録').first().waitFor().catch(async error=>{console.error('recent audit state:',await recent.innerText());throw error;});
+    assert.deepEqual(delayed.payments.snapshot,[],'held response must predate the synthetic payment');
+    const lateResponses=['payments','audit'].map(name=>page.waitForResponse(response=>new URL(response.url()).searchParams.get('path')===`/data/case/${caseId}/${name}`));
+    const late=[delayed.payments,delayed.audit].map(gate=>gate.completed);
+    delayed.payments.release();delayed.audit.release();await Promise.all(late);
+    assert.deepEqual((await Promise.all(lateResponses)).map(response=>response.status()),[200,503]);
+    await page.waitForLoadState('networkidle');
+    assert.equal(await recent.locator('.read-error').count(),0,'late audit failure must not replace newer audit readback');
+    assert(await recent.getByText('業務記録').count()>0,'newer audit readback stays visible');
+    await page.locator('[data-tab="invoice"]').click();
+    assert.equal(await savedPayments.getByText(/2026-12-01/u).count(),1,'late pre-payment read must not erase the newer record');
+    assert.equal((await rows("select count(*)::int n from pa_inquiry_audit where inquiry_id=$1 and action='paui133_business_closed'",[caseId]))[0].n,1);
+  }
+  assert.equal((await rows('select count(*)::int n from pa_payment_records where inquiry_id=$1',[caseId]))[0].n,delayed?1:0);
   assert.equal((await rows('select count(*)::int n from pa_contracts where inquiry_id=$1',[caseId]))[0].n,1);
   return {formalConsent:true,quoteOriginalMatched:true,paymentBasis:separateInvoice?'invoice':'estimate',paymentAndCompletionSeparate:true,simulatedSends:sent.length};
 }
@@ -705,6 +766,12 @@ async function main() {
   let failOAuth = false;
   let failFollowUpRead = false;
   let failAttachmentRead = false;
+  const delayedReads=new Map();
+  const armDelayedReads=caseId=>Object.fromEntries(['payments','audit'].map(name=>{
+    let start,release,finish;
+    const gate={started:new Promise(r=>{start=r;}),released:new Promise(r=>{release=r;}),completed:new Promise(r=>{finish=r;}),start:()=>start(),release:()=>release(),finish:()=>finish()};
+    delayedReads.set(`/data/case/${caseId}/${name}`,gate);return [name,gate];
+  }));
   global.fetch = (target, options) => {
     const url = new URL(target);
     if (failOAuth && url.hostname === 'oauth2.googleapis.com') {
@@ -790,6 +857,9 @@ async function main() {
     if (surface === 'case' && detail === 'payments') {
       return rows('select * from pa_payment_records where inquiry_id=$1', [id]);
     }
+    if (surface === 'case' && detail === 'audit') {
+      return rows('select occurred_at,action,details from pa_inquiry_audit where inquiry_id=$1 order by occurred_at desc', [id]);
+    }
     if (surface === 'case' && detail === 'tokens') {
       return rows('select id,issued_at,expires_at,revoked_at,answered_at from pa_schedule_tokens where inquiry_id=$1 order by issued_at desc,id desc',[id]);
     }
@@ -839,7 +909,9 @@ async function main() {
         }
         const auth=request.headers.authorization;
         assert(auth==='Bearer fixture-admin'||(intakeReplyWidth||intakeHistoryWidth)&&auth==='Bearer '+readonlyToken);
-        return jsonAdapter(response).json({ ok: true, result: await readProjection(url.searchParams.get('path')) });
+        const gate=delayedReads.get(workspacePath),result=await readProjection(workspacePath);
+        if(gate){delayedReads.delete(workspacePath);gate.snapshot=result;gate.start();await gate.released;gate.finish();if(workspacePath.endsWith('/audit'))return jsonAdapter(response).status(503).json({ok:false,code:'fixture_delayed_read_failed'});}
+        return jsonAdapter(response).json({ ok: true, result });
       }
       const file = path.resolve(root, '.' + decodeURIComponent(url.pathname));
       if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
@@ -856,7 +928,7 @@ async function main() {
   try {
     // The isolated REST adapter represents the server's service role.
     await installCommercialMigrations(db);
-    if(process.argv.includes('--paui133'))for(const name of ['20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql','20261211100000_paui132_signed_changes.sql','20261211114000_paui132_estimate_composer_outbox.sql'])
+    if(process.argv.includes('--paui133'))for(const name of ['20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql','20261211100000_paui132_signed_changes.sql','20261211114000_paui132_estimate_composer_outbox.sql'])
       await db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
     const [acl]=(await db.query(`select
       has_table_privilege('anon','public.paui114_desk_commercial_summary','SELECT') as anon,
@@ -1053,11 +1125,30 @@ async function main() {
       return;
     }
     if(intakeFormWidth){
+      const [beforeEdit]=await rows('select first_form_data from pa_inquiries where id=$1',[inquiry.id]);
       await db.query("update pa_inquiries set event_name='確認後に確定した催事名' where id=$1",[inquiry.id]);
+      const [afterEdit]=await rows('select first_form_data from pa_inquiries where id=$1',[inquiry.id]);
+      assert.deepEqual(afterEdit.first_form_data,beforeEdit.first_form_data,'current case edit must not modify intake original');
+      const expectedFields={
+        form_source:'PAお問い合わせフォーム',form_service:'対象外',requested_services:'PA・音響',
+        event_name:eventName,event_date:'2026-11-01',event_time:'未定',event_status:'検討中',
+        venue_name:'隔離検証会場',venue_address:scale200?longVenueAddress:'隔離検証住所',venue_type:'屋内',expected_attendance:'21〜50名',
+        organizer_type:scale200||separateIntake?'団体・事業者':'個人',organizer_name:scale200?longOrganization:'検証担当者',
+        organizer_representative:scale200||separateIntake?'検証代表者':'対象外',organizer_email:email,organizer_phone:'0000000000',
+        requester_name:scale200?'検証代表者':'検証担当者',requester_organization:scale200?longOrganization:'未記入',requester_relation:'主催者本人',requester_authority:'ある',
+        contact_source:'主催者と同じ',contact_name:scale200?'検証代表者':'検証担当者',contact_email:email,contact_phone:'0000000000',preferred_contact_method:'メール',
+        payer_source:'連絡窓口担当者と同じ',payer_name:'未記入',payer_organization:'未記入',payer_email:'未記入',payer_phone:'未記入',invoice_name:'未記入',
+        event_overview:longInquiry,estimate_notes:'未記入',questions:'未記入',confirmation_consent:'同意あり'
+      };
+      if(separateIntake)Object.assign(expectedFields,{requester_name:'検証依頼者',requester_organization:'検証委託先',requester_relation:'その他（委託担当）',
+        contact_source:'別の担当者',contact_name:'検証連絡担当',contact_phone:'0000000001',payer_source:'その他',payer_name:'検証支払担当',
+        payer_organization:'検証請求先',payer_email:'payer@example.invalid',payer_phone:'0000000002',invoice_name:'請求名義'});
+      assert.equal(Object.keys(expectedFields).length,35);
       const verifyForm=async host=>{
         const original=host.locator('[data-intake-field="event_overview"]');
         await original.waitFor();
         assert.equal(await host.locator('[data-intake-field]').count(),35);
+        for(const [key,value] of Object.entries(expectedFields))assert.equal(await host.locator(`[data-intake-field="${key}"]`).textContent(),value,key);
         assert.equal(await host.locator('[data-intake-field="event_name"]').textContent(),eventName);
         assert.equal(await host.locator('[data-intake-field="event_time"]').textContent(),'未定');
         assert.equal(await original.textContent(),longInquiry);
@@ -1414,7 +1505,7 @@ async function main() {
     await replyForm.locator('[data-reply-close]').click();
     assert.equal(transport.sent.length, 3);
     const flow = await (process.argv.includes('--paui133') ? runCommerce133 : runCommerce)({
-      page, browser, origin, inquiry, rows, sent: transport.sent,
+      page, browser, origin, inquiry, rows, sent: transport.sent, armDelayedReads,
       separateInvoice: !process.argv.includes('--no-separate-invoice'),
       multiplePayments:process.argv.includes('--paui114-payments')
     });

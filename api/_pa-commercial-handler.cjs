@@ -9,7 +9,7 @@ const canReopenPaidCase = actorId => {
 
 const ACTIONS = new Set([
   'issue_direct_confirmation_and_send', 'issue_draft_confirmation', 'issue_draft_confirmation_and_send', 'estimate_draft_preview', 'queue_estimate_draft_and_send',
-  'payment_basis_snapshot','select_payment_basis','confirm_payment_basis','cancel_payment_confirmation','register_invoice_basis','close_business_case','invoice_draft_preview','queue_invoice_draft_and_send',
+  'payment_basis_snapshot','select_payment_basis','confirm_payment_basis','cancel_payment_confirmation','register_invoice_basis','change_invoice_dates','close_business_case','invoice_draft_preview','queue_invoice_draft_and_send',
   'snapshot', 'document', 'confirmation_draft_preview', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
   'confirm_settlement', 'create_billing', 'change_billing_payment_dates', 'record_payment', 'record_prepayment', 'adjust_payment',
   'close_case', 'reopen_case', 'reopen_paid_case', 'dispatch_outbox', 'recovery_candidates', 'recovery_preview', 'recover_estimate',
@@ -64,9 +64,10 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         case 'confirm_payment_basis':
         case 'cancel_payment_confirmation':
         case 'register_invoice_basis':
+        case 'change_invoice_dates':
         case 'close_business_case':
           if(!canReopenPaidCase(actor.id))throw Error('not_authorized');
-          result=await ({select_payment_basis:service.selectPaymentBasis,confirm_payment_basis:service.confirmPaymentBasis,cancel_payment_confirmation:service.cancelPaymentConfirmation,register_invoice_basis:service.registerInvoiceBasis,close_business_case:service.closeBusinessCase}[input.action])(input,actor);break;
+          result=await ({select_payment_basis:service.selectPaymentBasis,confirm_payment_basis:service.confirmPaymentBasis,cancel_payment_confirmation:service.cancelPaymentConfirmation,register_invoice_basis:service.registerInvoiceBasis,change_invoice_dates:service.changeInvoiceDates,close_business_case:service.closeBusinessCase}[input.action])(input,actor);break;
         case 'document': return streamAttachmentResponse(res, await service.document(input.case_id, input.document_id));
         case 'confirmation_draft_preview': result = await service.confirmationDraftPreview(input, actor); break;
         case 'estimate_draft_preview': result = await service.estimateDraftPreview(input, actor); break;

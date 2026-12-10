@@ -10,12 +10,12 @@ async function main(){let f,server,browser,summaryFail=false;
   f=await setup();const estimate=await f.createEstimate();
   await f.db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
   await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
-  for(const name of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210195309_paui133_invoice_mail.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+  for(const name of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
   await f.db.query("insert into pa_case_mail_attention(inquiry_id,attention_state) values($1,'handled')",[f.inquiryId]);
   const est=(await f.db.query('select * from pa_estimate_revisions where id=$1',[estimate.id])).rows[0];
   const document=(await f.db.query('select id,original_filename from pa_commercial_documents where id=$1',[est.document_id])).rows[0];
   const fetchImpl=async(url,options={})=>{const u=new URL(url),table=u.pathname.split('/').at(-1);
-   if(u.pathname.includes('/rpc/paui133_')){
+   if(u.pathname.includes('/rpc/paui133_')||u.pathname.includes('/rpc/paui134_')){
     const args=JSON.parse(options.body),keys=Object.keys(args);try{const r=await f.db.query(`select public.${table}(${keys.map((k,i)=>`${k} => $${i+1}`).join(',')}) result`,keys.map(k=>typeof args[k]==='object'&&args[k]!==null?JSON.stringify(args[k]):args[k]));return new Response(JSON.stringify(r.rows[0].result),{status:200});}
     catch(error){console.error('fixture rpc:',table,error.message);return new Response(JSON.stringify({message:error.message}),{status:400});}
    }
@@ -23,10 +23,10 @@ async function main(){let f,server,browser,summaryFail=false;
     const rows=(await f.db.query('select position,filename,mime_type,content,sha256 from paui132_confirmation_attachments where outbox_id=$1 and inquiry_id=$2 order by position',[u.searchParams.get('outbox_id').slice(3),u.searchParams.get('inquiry_id').slice(3)])).rows;
     return new Response(JSON.stringify(rows.map(x=>({...x,content:'\\x'+Buffer.from(x.content).toString('hex')}))),{status:200});
    }
-   if(['paui133_payment_basis','paui133_payment_basis_events','paui133_invoice_revisions'].includes(table)){
+   if(['paui133_payment_basis','paui133_payment_basis_events','paui133_invoice_revisions','paui134_invoice_date_events'].includes(table)){
     const inquiry=u.searchParams.get('inquiry_id').slice(3),cursor=u.searchParams.get('id');
     const rows=(await f.db.query(`select * from public.${table} where inquiry_id=$1${cursor?` and id${cursor.startsWith('eq.')?'=':'>'}$2`:''} order by ${table==='paui133_payment_basis'?'revision':'id'} limit 100`,[inquiry,...(cursor?[cursor.slice(3)]:[])])).rows;
-    return new Response(JSON.stringify(rows),{status:200});
+    return new Response(JSON.stringify(rows.map(row=>Object.fromEntries(Object.entries(row).map(([k,v])=>[k,v instanceof Date&&['due_date','customer_planned_payment_on'].includes(k)?v.toISOString().slice(0,10):v])))),{status:200});
    }
    return f.fetchImpl(url,options);
   };
@@ -71,7 +71,7 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   // global fetch is blocked, so authorization is also checked through the UI browser request below.
   assert.equal(denied,null);
   browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});const page=await browser.newPage({viewport:{width:390,height:900}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('response',async r=>{if(r.url().includes('/api/pa-mail')&&r.status()>=400)console.error('fixture API:',r.status(),await r.text());});await page.goto(base+'/');
-  const deniedResponses=await page.evaluate(async(caseId)=>Promise.all(['select_payment_basis','confirm_payment_basis','cancel_payment_confirmation'].map(async action=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer other'},body:JSON.stringify({action,case_id:caseId})});return {status:r.status,body:await r.json()};})),f.inquiryId);
+  const deniedResponses=await page.evaluate(async(caseId)=>Promise.all(['select_payment_basis','confirm_payment_basis','cancel_payment_confirmation','change_invoice_dates'].map(async action=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer other'},body:JSON.stringify({action,case_id:caseId})});return {status:r.status,body:await r.json()};})),f.inquiryId);
   for(const response of deniedResponses){assert.equal(response.status,401);assert.equal(response.body.code,'not_authorized');}
   const billing=page.locator('#billing');await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).waitFor({timeout:3000}).catch(async e=>{console.error('fixture UI:',await billing.innerText(),'errors:',errors);throw e;});await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).click();let dialog=page.getByRole('dialog',{name:'支払い基準を確認'});
   await dialog.getByLabel('原本と総額を確認し、この書類を支払い確認に使います（必須）').check();await dialog.getByRole('button',{name:'この書類を基準にする'}).click();
@@ -88,6 +88,13 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await dialog.getByLabel('原本と総額が一致していることを確認しました（必須）').check();
   await dialog.getByLabel('支払い基準').selectOption('yes');await dialog.getByRole('button',{name:'確認して登録'}).click();
   await billing.getByText(/請求書.pdf/u).waitFor();assert.equal((await f.db.query('select source_kind from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].source_kind,'invoice');
+  await billing.getByRole('button',{name:'請求書 第1版の期限・予定日を変更'}).click();dialog=page.getByRole('dialog',{name:'請求書の支払期限・予定日'});
+  await dialog.getByLabel('合意した支払期限（未確定の場合は空欄）').fill('2026-12-20');
+  await dialog.getByLabel('先方から連絡された支払予定日').fill('2026-12-15');
+  await dialog.getByLabel('変更理由（必須）').fill('合成の確認');await dialog.getByLabel('合意または先方連絡の根拠（必須）').fill('合成の顧客連絡');
+  await dialog.getByRole('button',{name:'根拠を確認して変更'}).click();
+  await billing.getByText(/合意した支払期限：2026-12-20/u).waitFor();await billing.getByText(/先方支払予定日：2026-12-15/u).waitFor();
+  assert.deepEqual((await f.db.query('select due_date::text,customer_planned_payment_on::text from paui134_invoice_date_events')).rows[0],{due_date:'2026-12-20',customer_planned_payment_on:'2026-12-15'});
   await billing.getByRole('button',{name:'請求書 第1版を送る'}).click();dialog=page.getByRole('dialog',{name:'請求書メールを作成'});
   await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');await dialog.getByRole('button',{name:'送信内容を確認'}).click();
   await dialog.getByText('送信前の確認').waitFor();await dialog.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();
@@ -102,6 +109,11 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await dialog.getByLabel('原本と総額が一致していることを確認しました（必須）').check();
   await dialog.getByLabel('支払い基準').selectOption('yes');await dialog.getByRole('button',{name:'確認して登録'}).click();
   await billing.getByText(/要確認/u).first().waitFor({timeout:5000}).catch(async e=>{console.error('after invoice revision:',await billing.innerText(),(await f.db.query('select revision,status from paui133_payment_basis')).rows);throw e;});
+  await billing.getByText(/合意した支払期限：2026-12-20/u).waitFor();
+  await billing.getByRole('button',{name:'請求書 第2版の期限・予定日を変更'}).click();dialog=page.getByRole('dialog',{name:'請求書の支払期限・予定日'});
+  assert.equal(await dialog.getByLabel('合意した支払期限（未確定の場合は空欄）').inputValue(),'');
+  assert.equal(await dialog.getByLabel('先方から連絡された支払予定日').inputValue(),'');
+  await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
   assert.deepEqual((await f.db.query('select revision_number,amount_minor from paui133_invoice_revisions order by revision_number')).rows.map(x=>[x.revision_number,Number(x.amount_minor)]),[[1,110000],[2,120000]]);
   assert.equal((await f.db.query('select count(*)::int n from pa_payment_records')).rows[0].n,0);
   await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});

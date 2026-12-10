@@ -55,7 +55,7 @@ function caseTransport(fixture) {
       const subject = header('Subject').replace(/=\?UTF-8\?B\?([^?]+)\?=/giu,
         (_, value) => Buffer.from(value, 'base64').toString('utf8'));
       const recipient = header('To');
-      assert([mailbox, 'public-customer@example.invalid'].includes(recipient), recipient);
+      assert([mailbox, 'public-customer@example.invalid','alternate-customer@example.invalid'].includes(recipient), recipient);
       const message = fixture.raw(id, threadId, mailbox, '隔離環境で送信したメール');
       message.labelIds = ['SENT'];
       message.internalDate = String(Date.now());

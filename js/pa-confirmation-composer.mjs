@@ -44,7 +44,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   const status=dialog.querySelector('[role=status]'),sendButton=dialog.querySelector('[data-send]');
   const previewButton=dialog.querySelector('[data-preview]');
   let files=[...saved.attachments], missing=[...(saved.missingAttachments||[])], persisted=saved.persisted, revision=0, snapshot=null, busy=false, locked=false, operationId=null;
-  let currentEstimate=estimate || null, quoteUrl=null, registeredHere=false;
+  let currentEstimate=estimate || null, quoteUrl=null, registeredHere=false, refreshOnClose=false;
   field.recipient.value=saved.recipient;field.subject.value=saved.subject;field.body.value=saved.body;
   const original=dialog.querySelector('[data-original]'),quoteFrame=original.querySelector('iframe'),registerButton=dialog.querySelector('[data-register]');
   const renderEstimate=()=>{original.hidden=Boolean(currentEstimate);text(dialog.querySelector('[data-estimate]'),currentEstimate?`対象${documentLabel}：第${currentEstimate.revision_number}版 ${currentEstimate.original_filename || ''}`:`対象${documentLabel}が未登録です。原本を登録してください。`);};
@@ -122,14 +122,14 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     try{
       const result=await send({...snapshot.payload,preview_fingerprint:snapshot.model.fingerprint,operation_id:operationId});
       locked=true;
-      if(result.state==='sent'){draft?.clear();drafts.delete(draftKey);message(result.readback_pending?'送信済みです。履歴への反映を確認中です。':'送信しました。');await context.refreshCommercial();}
+      if(result.state==='sent'){draft?.clear();drafts.delete(draftKey);refreshOnClose=true;message(result.readback_pending?'送信済みです。履歴への反映を確認中です。':'送信しました。');}
       else message('送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。');
     }catch(error){locked=true;message(error.message==='stale_confirmation_preview'?'内容が変更されています。画面を閉じ、最新状態を確認してください。':'送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。');}
     finally{busy=false;}
   };
   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   const abort=()=>{if(dialog.open)dialog.close();};context.signal?.addEventListener('abort',abort,{once:true});
-  dialog.addEventListener('close',()=>{context.signal?.removeEventListener('abort',abort);if(quoteUrl)URL.revokeObjectURL(quoteUrl);if(!locked)store();dialog.remove();if(registeredHere&&!locked)context.refreshCommercial();},{once:true});
+  dialog.addEventListener('close',()=>{context.signal?.removeEventListener('abort',abort);if(quoteUrl)URL.revokeObjectURL(quoteUrl);if(!locked)store();dialog.remove();if((refreshOnClose||registeredHere&&!locked)&&!context.signal?.aborted)context.refreshCommercial();},{once:true});
   renderFiles();if(missing.length)store();dialog.showModal();return dialog;
 }
 

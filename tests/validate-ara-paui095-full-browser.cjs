@@ -8,9 +8,13 @@ const env = process.platform === 'linux' ? { ...process.env, LC_ALL: 'C.UTF-8' }
 // PAUI-133 replaces the legacy settlement/close flow with explicit payment
 // basis confirmation and a separate business-close operation. The historical
 // scenario remains in the source for targeted compatibility investigation.
-for (const args of [['--paui133'], ['--paui133','--no-separate-invoice']]) {
+for (const args of [['--paui133'], ['--paui133','--no-separate-invoice'], ['--paui133','--legacy-dates'], ['--paui133','--paui134-read-race'], ['--paui133','--paui134-changed-to'], ['--paui133','--paui114-form=390','--paui134-separate-intake']]) {
   execFileSync(process.execPath, [scenario, ...args], { env, stdio: 'inherit', timeout: 120000 });
 }
-for (const test of ['paui133-legacy-close-guard.cjs','paui133-payment-basis.cjs'])
+for (const test of ['paui133-legacy-close-guard.cjs','paui133-payment-basis.cjs','paui134-invoice-dates.cjs'])
   execFileSync(process.execPath,[path.join(__dirname,test)],{env,stdio:'inherit',timeout:120000});
+for(const flag of ['PAUI132_ATTACHMENT_EDIT','PAUI132_REAL_PDF_IMAGE'])
+  execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmation-e2e.cjs')],{
+    env:{...env,PAUI132_DESK:'1',[flag]:'1'},stdio:'inherit',timeout:120000
+  });
 console.log('PAUI-133 isolated browser intake-to-close PASS for invoice and estimate bases');

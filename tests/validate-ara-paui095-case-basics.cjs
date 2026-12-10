@@ -19,6 +19,8 @@ async function main(){
     ($1,'架空担当者','customer@example.invalid','架空案件','new_inquiry','PA_EVENT'),
     ($2,'別案件担当者','other@example.invalid','別の架空案件','new_inquiry','PA_EVENT'),
     ($3,'保留案件担当者','hold@example.invalid','保留の架空案件','on_hold','PA_EVENT')`,[first,other,held]);
+  const intakeOriginal={event_name:'受付時の架空案件',venue_name:'受付時の架空会場',event_overview:'受付時の原文\n\n二段落目',questions:''};
+  await db.query("update pa_inquiries set submission_source='public_form',submission_key='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',first_form_data=$2::jsonb where id=$1",[first,JSON.stringify(intakeOriginal)]);
   const rows=async(sql,args)=>(await db.query(sql,args)).rows;
   const find=async id=>(await rows('select * from pa_inquiries where id=$1',[id]))[0];
   const baseline=await find(first),otherBefore=await find(other);
@@ -82,7 +84,7 @@ async function main(){
   try{
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const origin='http://127.0.0.1:'+server.address().port;
-    browser=await chromium.launch();
+    browser=await chromium.launch({headless:true,...(process.env.PA_CHROME_EXECUTABLE?{executablePath:process.env.PA_CHROME_EXECUTABLE}:{})});
     const context=await browser.newContext({viewport:{width:390,height:844}});
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await context.route(origin+'/pa-ui/js/integration.mjs',route=>route.fulfill({contentType:'text/javascript',body:`
@@ -126,10 +128,15 @@ async function main(){
     assert.equal(after.revision,baseline.revision+1);
     assert.equal(after.email,baseline.email);
     assert.equal(after.status,baseline.status);
+    assert.deepEqual(after.first_form_data,intakeOriginal,'editing current fields must not alter the stored intake original');
     assert.deepEqual(await find(other),otherBefore);
     assert.equal((await rows("select actor_user_id from pa_inquiry_audit where inquiry_id=$1 and action='case_updated'",[first]))[0].actor_user_id,actor);
     await page.reload();
     await page.getByText(/確認済みの架空会場/).first().waitFor();
+    assert.equal(await page.locator('[data-original-inquiry] [data-intake-field="venue_name"]').textContent(),'受付時の架空会場');
+    assert.equal(await page.locator('[data-original-inquiry] [data-intake-field="event_overview"]').textContent(),intakeOriginal.event_overview);
+    assert.equal(await page.locator('[data-original-inquiry] [data-intake-field="questions"]').textContent(),'未記入');
+    assert.equal(await page.locator('[data-original-inquiry] [data-intake-field="contact_email"]').textContent(),'未取得');
 
     await edit.click();
     await db.query("update pa_inquiries set venue='別操作の会場' where id=$1",[first]);

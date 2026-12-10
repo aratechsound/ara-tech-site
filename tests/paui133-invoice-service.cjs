@@ -1,11 +1,11 @@
 'use strict';const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');const {setup}=require('./validate-pam-025-direct-confirmation.cjs');const {createService}=require('../api/_pa-commercial.cjs');
 async function main(){global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN');};const f=await setup();try{
- for(const file of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',file),'utf8'));
+ for(const file of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',file),'utf8'));
  const invoice=crypto.randomUUID(),doc=crypto.randomUUID(),hash=crypto.createHash('sha256').update(f.quote).digest('hex');
  await f.db.query('select public.paui133_register_invoice($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',[f.actor.id,f.inquiryId,0,crypto.randomUUID(),invoice,doc,'請求.pdf',f.quote.toString('base64'),hash,10000,true,false]);
  await f.db.query("update pa_inquiries set status='cancelled' where id=$1",[f.inquiryId]);
  const fetchImpl=async(url,options={})=>{const u=new URL(url),name=u.pathname.split('/').at(-1);
-  if(['paui133_payment_basis','paui133_payment_basis_events','paui133_invoice_revisions','paui132_confirmation_attachments'].includes(name)){
+  if(['paui133_payment_basis','paui133_payment_basis_events','paui133_invoice_revisions','paui134_invoice_date_events','paui132_confirmation_attachments'].includes(name)){
    const params=u.searchParams,caseId=params.get('inquiry_id').slice(3),values=[caseId],where=['inquiry_id=$1'];
    for(const key of ['id','outbox_id'])if(params.has(key)){const value=params.get(key);values.push(value.slice(3));where.push(`${key}${value.startsWith('gt.')?'>':'='}$${values.length}`);}
    const rows=(await f.db.query(`select * from ${name} where ${where.join(' and ')} order by ${name==='paui132_confirmation_attachments'?'position':name==='paui133_payment_basis'?'revision':'id'} limit 100`,values)).rows;
