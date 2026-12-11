@@ -174,6 +174,22 @@ async function acceptedChangeOrder() {
       p_actor: actorId, p_case: inquiryId, p_billing: billing.id, p_expected_revision: 4, p_operation: closeOperation,
       p_payment_date: null, p_new_payment_minor: 0, p_method: null, p_memo: 'full prepayment and fulfillment verified'
     })).already_committed, true);
+    const oldPayments=(await db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[inquiryId])).rows;
+    const oldCorrections=(await db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[inquiryId])).rows;
+    const oldBilling=(await db.query('select * from pa_billings where id=$1',[billing.id])).rows[0];
+    const oldContract=(await db.query('select * from pa_contracts where id=$1',[offer])).rows[0];
+    await db.exec("alter table pa_inquiries add column case_type text default 'PA_EVENT'");
+    await db.exec(read('20261210191538_paui133_payment_basis.sql'));
+    assert.deepEqual((await db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[inquiryId])).rows,oldPayments);
+    assert.deepEqual((await db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[inquiryId])).rows,oldCorrections);
+    assert.deepEqual((await db.query('select * from pa_billings where id=$1',[billing.id])).rows[0],oldBilling);
+    assert.deepEqual((await db.query('select * from pa_contracts where id=$1',[offer])).rows[0],oldContract);
+    const selected=(await db.query('select public.paui133_select_payment_basis($1,$2,0,$3,$4,$5,$6,$7,false) result',
+      [actorId,inquiryId,crypto.randomUUID(),'invoice',billing.id,invoiceDocument,125000])).rows[0].result;
+    assert.equal(selected.status,'review','migrated historical payment requires explicit review');
+    await assert.rejects(db.query('select public.paui133_confirm_payment($1,$2,1,$3,$4,null,null)',
+      [actorId,inquiryId,crypto.randomUUID(),'bank_transfer']),/payment_confirmation_review_required/);
+    console.log('PAUI-133 historical corrected prepayment, billing and contract survive migration: PASS');
     await db.exec('set role anon');
     try {
       await assert.rejects(db.query("select public.pa_v5_record_prepayment($1,$2,$3,$4,$5,$6,$7)", [
