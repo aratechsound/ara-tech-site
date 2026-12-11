@@ -41,4 +41,24 @@ assert.equal(separate.invoice_name,'請求書名義、テスト');
 const historical = inquiryFormSections({event_name:'旧申込',questions:''}).flatMap(section=>section.fields);
 assert.equal(historical.find(field=>field.key==='contact_email').value,'未取得');
 assert.equal(historical.find(field=>field.key==='questions').value,'未記入');
+for(const organization of ['個人','団体・事業者'])for(const relation of ['主催者本人','その他'])
+  for(const contact of ['organizer','requester','other'])for(const payer of ['organizer','requester','contact','other']){
+    const group=organization==='団体・事業者',self=relation==='主催者本人';
+    const input={...baseline,submission_key:randomUUID(),organizer_type:organization,organizer_name:'合成主催者',
+      organizer_representative:group?'合成代表者':'',requester_relation:relation,requester_relation_other:self?'':'合成代理',
+      requester_name:self?'':'合成依頼者',requester_organization:self?'':'合成依頼先',contact_source:contact,
+      contact_name:'合成連絡担当',contact_email:'contact@example.invalid',contact_phone:'0000000001',payer_source:payer,
+      payer_name:payer==='other'?'合成支払担当':'',payer_organization:payer==='other'?'合成請求先':'',
+      payer_email:payer==='other'?'payer@example.invalid':'',payer_phone:'',invoice_name:payer==='other'?'合成請求名義':''};
+    const values=displayed(inquiryApi.normalizeInquiry(input).first_form_data);
+    const organizerContact=group?'合成代表者':'合成主催者',requesterContact=self?organizerContact:'合成依頼者';
+    assert.equal(values.organizer_representative,group?'合成代表者':'対象外');
+    assert.equal(values.requester_name,requesterContact);
+    assert.equal(values.contact_name,contact==='organizer'?organizerContact:contact==='requester'?requesterContact:'合成連絡担当');
+    assert.equal(values.contact_source,{organizer:'主催者と同じ',requester:'依頼者と同じ',other:'別の担当者'}[contact]);
+    assert.equal(values.payer_source,{organizer:'主催者と同じ',requester:'依頼者と同じ',contact:'連絡窓口担当者と同じ',other:'その他'}[payer]);
+    assert.equal(values.payer_name,payer==='other'?'合成支払担当':'未記入');
+    assert.equal(values.invoice_name,payer==='other'?'合成請求名義':'未記入');
+  }
+console.log('PAUI-114 isolated normalization matrix: 48 organizer/requester/contact/payer combinations PASS.');
 console.log('PAUI-114 intake overview: normalized 35-key contract, individual/organization, proxy, separate contact/billing, and original text PASS.');
