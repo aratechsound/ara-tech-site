@@ -45,11 +45,12 @@ async function main(){
    {name:'表計算.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.xlsx'))},
    {name:'文書.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.docx'))}
   ];
-  const service=createService({fetchImpl,sendTransport:async(job,files)=>{
+  const service=createService({fetchImpl,sendTransport:async(job,files,trace)=>{
    deliveries++;assert.equal(job.recipient,'changed@example.invalid');assert.equal(files.length,extras.length+1);
    assert.deepEqual(Buffer.from(files[0].data,'base64url'),f.quote);
    assert.deepEqual(files.slice(1).map(file=>Buffer.from(file.data,'base64url').toString()),extras.map(file=>file.buffer.toString()));
    assert.deepEqual(files.slice(1).map(file=>file.filename),extras.map(file=>file.name));
+   if(process.env.PAUI133_ESTIMATE_UNKNOWN){trace.provider_http_status=503;trace.provider_response_received=true;throw Error('synthetic provider outcome unknown');}
    return {gmail_message_id:'fake_browser_1',gmail_thread_id:'fake_thread_1'};
   }});
   const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),related_materials:[]}):target[property]});
@@ -116,6 +117,18 @@ async function main(){
   if(estimateMode)await dialog.getByText('送信前の確認').waitFor();else await dialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
   assert.equal(deliveries,0);await dialog.getByRole('checkbox').check();
   await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+  if(process.env.PAUI133_ESTIMATE_UNKNOWN){
+   await dialog.getByText('送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。').waitFor({timeout:30000});
+   assert.equal(deliveries,1);
+   assert.equal((await f.db.query("select state from pa_commercial_outbox where job_kind='estimate'")).rows[0].state,'unknown');
+   await page.reload();
+   await page.getByText('送信結果を照合してから、正式受注確認を準備してください。',{exact:true}).waitFor();
+   assert.equal(await page.getByRole('button',{name:buttonName,exact:true}).count(),0,'Reopening cannot expose a resend action');
+   assert.equal(deliveries,1,'Unknown delivery must not reach the provider again after reload');
+   assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where job_kind='estimate'")).rows[0].n,1);
+   assert.deepEqual(errors,[]);assert.equal(f.state.sendCount,0);
+   console.log('PAUI-133 estimate UNKNOWN reload and no resend: PASS');return;
+  }
   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
   assert.equal(deliveries,1);assert.equal(actions.filter(x=>x===(estimateMode?'queue_estimate_draft_and_send':'issue_draft_confirmation_and_send')).length,1);
   const stored=(await f.db.query('select recipient,state from pa_commercial_outbox where job_kind=$1',[estimateMode?'estimate':'confirmation'])).rows;
