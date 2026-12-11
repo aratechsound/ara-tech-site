@@ -2,8 +2,9 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path');
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const {setup}=require('../validate-pam-025-direct-confirmation.cjs');
-const {createService}=require('../../api/_pa-commercial.cjs');
+const {createService,decryptSecret}=require('../../api/_pa-commercial.cjs');
 const {createHandler}=require('../../api/_pa-commercial-handler.cjs');
+const {createHandler:createContractHandler}=require('../../api/pa-contract.js');
 const root=path.resolve(__dirname,'../..');
 const source=fs.readFileSync(path.join(__dirname,'pa-est-006-preview.cjs'),'utf8');
 const harness=Function('return ('+source.match(/const harness = ([\s\S]*?);\r?\nasync function counts/u)[1]+')')();
@@ -63,10 +64,12 @@ async function main(){
   }});
   const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),related_materials:[]}):target[property]});
   const handler=createHandler({service:safeService,admin:async()=>f.actor,rate:async()=>({allowed:true})});
+  const contractHandler=createContractHandler({service:f.contract,admin:async()=>{throw Error('not_authorized');},rate:async()=>({allowed:true})});
   server=http.createServer(async(req,res)=>{try{
    const url=new URL(req.url,'http://localhost');
    if(url.pathname==='/harness.html'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(f.inquiryId):harness(f.inquiryId));}
    if(url.pathname==='/api/pa-mail'){const body=await readBody(req);actions.push(body.action);return handler({...req,body},adapt(res));}
+   if(url.pathname==='/api/pa-contract'){const body=await readBody(req);return contractHandler({...req,body},adapt(res));}
    const file=path.resolve(root,decodeURIComponent(url.pathname.slice(1)));assert(file.startsWith(root+path.sep));
    if(!fs.existsSync(file)){res.writeHead(404);return res.end();}
    const type={'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html'}[path.extname(file)]||'application/octet-stream';
@@ -184,9 +187,48 @@ async function main(){
    await dialog.getByRole('checkbox').check();await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
    await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
    assert.equal(deliveries,2);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where job_kind='estimate' and state='sent'",[])).rows[0].n,2);
+   if(process.env.PAUI132_REVISED_FORMAL){
+    await dialog.getByRole('button',{name:'閉じる'}).click();await dialog.waitFor({state:'detached'});await page.reload();
+    await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+    const formal=page.getByRole('dialog',{name:'正式受注メールを作成'});
+    await formal.getByLabel('To',{exact:true}).fill('changed@example.invalid');
+    await formal.getByLabel('件名',{exact:true}).fill('改訂見積の正式確認');await formal.getByLabel('本文',{exact:true}).fill('改訂原本をご確認ください');
+    await formal.locator('input[name=files]').setInputFiles(extras);
+    await formal.getByRole('button',{name:'送信内容を確認'}).click();await formal.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+    await formal.getByRole('checkbox').check();await formal.getByRole('button',{name:'確認した内容で送信する'}).click();
+    await formal.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
+    assert.equal(deliveries,3);
+    const offer=(await f.db.query("select o.id,o.snapshot_sha256,o.quote_pdf,x.secret_envelope from pa_contract_offers o join pa_commercial_outbox x on x.aggregate_id=o.id where x.job_kind='confirmation'",[])).rows[0];
+    assert.deepEqual(Buffer.from(offer.quote_pdf),revised);
+    const token=decryptSecret(offer.secret_envelope).split('#')[1];
+    const customer=await browser.newPage({viewport:{width:390,height:900}});customer.on('pageerror',error=>errors.push(error.message));
+    await customer.goto(base+'/pa-contract.html#'+token);await customer.locator('#page').waitFor({state:'visible'});
+    assert.equal(await customer.locator('#submit').isDisabled(),true);
+    await customer.locator('#confirmer').fill('');await customer.locator('#agree').check();assert.equal(await customer.locator('#submit').isDisabled(),true);
+    await customer.locator('#confirmer').fill('合成確認者');await customer.locator('#submit').click();
+    await customer.locator('#final-dialog').waitFor({state:'visible'});
+    assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[offer.id])).rows[0].n,0);
+    await customer.keyboard.press('Escape');await customer.locator('#final-dialog').waitFor({state:'hidden'});
+    assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[offer.id])).rows[0].n,0);
+    await customer.locator('#submit').click();await customer.locator('#final-dialog').waitFor({state:'visible'});
+    await customer.locator('#dialog-accept').click();await customer.locator('#accepted').waitFor({state:'visible'});
+    const quoteDownloadPromise=customer.waitForEvent('download');await customer.locator('#save-accepted-quote').click();
+    const downloadedQuote=await quoteDownloadPromise;assert.deepEqual(fs.readFileSync(await downloadedQuote.path()),revised);
+    const receiptDownloadPromise=customer.waitForEvent('download');await customer.locator('#save-receipt').click();
+    const downloadedReceipt=await receiptDownloadPromise;const downloadedReceiptBytes=fs.readFileSync(await downloadedReceipt.path());await customer.close();
+    assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[offer.id])).rows[0].n,1);
+    assert.equal((await f.db.query("select recipient from pa_commercial_outbox where aggregate_id=$1 and job_kind='accept_receipt'",[offer.id])).rows[0].recipient,'changed@example.invalid');
+    const {PDFDocument,PDFArray,decodePDFRawStream}=require('pdf-lib');
+    const receipt=await f.contract.ensureReceipt(f.inquiryId,offer.id), receiptPdf=await PDFDocument.load(receipt.bytes), quotePdf=await PDFDocument.load(revised);
+    assert.deepEqual(downloadedReceiptBytes,receipt.bytes);
+    assert.equal(receiptPdf.getPageCount(),2+quotePdf.getPageCount());
+    const contents=(doc,p)=>{const content=p.node.Contents(),refs=content instanceof PDFArray?content.asArray():[content];return refs.map(ref=>Buffer.from(decodePDFRawStream(doc.context.lookup(ref)).decode()).toString('hex'));};
+    for(let i=0;i<quotePdf.getPageCount();i++)assert.deepEqual(contents(receiptPdf,receiptPdf.getPage(i+2)),contents(quotePdf,quotePdf.getPage(i)));
+    console.log('PAUI-132 revised quote browser to formal acceptance and receipt: PASS');
+   }
    console.log('PAUI-133 estimate revision and both delivery originals: PASS');
   }
-  assert.deepEqual(errors,[]);assert.equal(f.state.sendCount,0);
+  assert.deepEqual(errors,[]);assert.equal(f.state.sendCount,process.env.PAUI132_REVISED_FORMAL?1:0);
   console.log('PAUI-132 browser to isolated delivery: PASS');
  }finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));await f?.db.close();}
 }
