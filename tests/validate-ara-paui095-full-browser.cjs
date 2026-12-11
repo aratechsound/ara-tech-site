@@ -34,4 +34,7 @@ execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmati
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmation-e2e.cjs')],{
   env:{...env,PAUI132_DESK:'1',PAUI133_ESTIMATE:'1',PAUI133_ESTIMATE_REVISION:'1'},stdio:'inherit',timeout:120000
 });
+execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmation-e2e.cjs')],{
+  env:{...env,PAUI132_DESK:'1',PAUI132_MANUAL_CASE:'1',PAUI132_NEW_ESTIMATE:'1'},stdio:'inherit',timeout:120000
+});
 console.log('PAUI-133 isolated browser intake-to-close PASS for invoice and estimate bases');

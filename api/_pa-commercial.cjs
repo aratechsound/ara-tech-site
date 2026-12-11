@@ -1250,7 +1250,11 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       return { id: priorEstimate.id, revision_number: priorEstimate.revision_number, outbox_id: priorJob.id, already_committed: true };
     }
     let preview;
-    if (input.source_kind === 'sent_recovery') {
+    if (preparationMode === DIRECT_CONFIRM_WITH_ESTIMATE) {
+      // Registering an original is not a mail operation. A manual case may
+      // have no address or conversation until the confirmation is composed.
+      preview = { recipient: null, subject: '', body };
+    } else if (input.source_kind === 'sent_recovery') {
       const source = await one('pa_gmail_message_index', {
         inquiry_id: 'eq.' + uuid(input.case_id),
         gmail_message_id: 'eq.' + text(input.gmail_message_id, 200),
@@ -1273,7 +1277,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       p_conditions: object(input.conditions || {}), p_source_kind: text(input.source_kind, 30),
       p_source_sent_at: input.source_sent_at || null, p_recipient: preview.recipient,
       p_subject: preview.subject, p_body: preview.body,
-      p_reply_binding: input.source_kind === 'sent_recovery' ? {} : { ...replyBinding(preview), ...(preparationMode === DIRECT_CONFIRM_WITH_ESTIMATE ? { confirmation_mode: preparationMode } : {}) }
+      p_reply_binding: preparationMode === DIRECT_CONFIRM_WITH_ESTIMATE ? { confirmation_mode: preparationMode }
+        : input.source_kind === 'sent_recovery' ? {} : replyBinding(preview)
     });
   }
 

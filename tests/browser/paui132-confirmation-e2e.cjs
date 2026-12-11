@@ -21,6 +21,11 @@ async function main(){
   const estimateMode=Boolean(process.env.PAUI133_ESTIMATE);
   for(const name of [...(estimateMode?['20261204040858_paui114_preserve_active_confirmation.sql']:[]),'20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql',...(estimateMode?['20261211114000_paui132_estimate_composer_outbox.sql']:[])])
     await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+  if(process.env.PAUI132_MANUAL_CASE){
+   await f.db.exec("alter table pa_inquiries add column submission_source text; alter table pa_inquiries add column case_type text");
+   await f.db.query("update pa_inquiries set email=null,submission_source='manual',case_type='PA_EVENT' where id=$1",[f.inquiryId]);
+   await f.db.query('delete from pa_gmail_thread_links where inquiry_id=$1',[f.inquiryId]);
+  }
   if(!process.env.PAUI132_NEW_ESTIMATE)await f.createEstimate();
   const fetchImpl=async(url,options={})=>{
    const u=new URL(url);
@@ -134,6 +139,11 @@ async function main(){
   assert.equal(deliveries,1);assert.equal(actions.filter(x=>x===(estimateMode?'queue_estimate_draft_and_send':'issue_draft_confirmation_and_send')).length,1);
   const stored=(await f.db.query('select recipient,state from pa_commercial_outbox where job_kind=$1',[estimateMode?'estimate':'confirmation'])).rows;
   assert.equal(stored.length,1);assert.equal(stored[0].recipient,'changed@example.invalid');assert.equal(stored[0].state,'sent');
+  if(process.env.PAUI132_MANUAL_CASE){
+   const manual=(await f.db.query('select email,submission_source,case_type from pa_inquiries where id=$1',[f.inquiryId])).rows[0];
+   assert.deepEqual(manual,{email:null,submission_source:'manual',case_type:'PA_EVENT'});
+   assert.equal((await f.db.query('select count(*)::int n from pa_gmail_thread_links where inquiry_id=$1',[f.inquiryId])).rows[0].n,0);
+  }
   const saved=(await f.db.query('select filename,content from paui132_confirmation_attachments where inquiry_id=$1 order by position',[f.inquiryId])).rows;
   assert.deepEqual(saved.map(item=>item.filename),extras.map(file=>file.name));
   assert.deepEqual(saved.map(item=>Buffer.from(item.content).toString()),extras.map(file=>file.buffer.toString()));
