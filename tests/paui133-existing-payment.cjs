@@ -9,7 +9,12 @@ async function main(){
   await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
   const previous=crypto.randomUUID();
   await f.db.query("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-01',50000,'cash','fixture partial receipt',$3,'fixture owner')",[previous,f.inquiryId,f.actor.id]);
+  const second=crypto.randomUUID(), correction=crypto.randomUUID();
+  await f.db.query("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-02',20000,'bank_transfer','fixture second receipt',$3,'fixture owner')",[second,f.inquiryId,f.actor.id]);
+  await f.db.query("insert into pa_payment_adjustments(id,inquiry_id,billing_id,payment_id,delta_minor,reason,operation_id,adjusted_by) values($1,$2,null,$3,-5000,'fixture correction',$4,$5)",[correction,f.inquiryId,previous,crypto.randomUUID(),f.actor.id]);
   const before=(await f.db.query('select * from pa_payment_records where id=$1',[previous])).rows[0];
+  const beforeSecond=(await f.db.query('select * from pa_payment_records where id=$1',[second])).rows[0];
+  const beforeCorrection=(await f.db.query('select * from pa_payment_adjustments where id=$1',[correction])).rows[0];
   assert.equal((await f.db.query('select count(*)::int n from paui133_legacy_payment_cases where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
   const quote=(await f.db.query('select document_id,amount_minor from pa_estimate_revisions where id=$1',[estimate.id])).rows[0];
   const select='select public.paui133_select_payment_basis($1,$2,$3,$4,$5,$6,$7,$8,$9) result';
@@ -18,8 +23,11 @@ async function main(){
   const confirm='select public.paui133_confirm_payment($1,$2,$3,$4,$5,$6,$7)';
   await assert.rejects(f.db.query(confirm,[f.actor.id,f.inquiryId,1,crypto.randomUUID(),'cash',null,null]),/payment_confirmation_review_required/u);
   assert.deepEqual((await f.db.query('select * from pa_payment_records where id=$1',[previous])).rows[0],before);
-  assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
-  console.log('PAUI-133 existing partial payment remains review: PASS');
+  assert.deepEqual((await f.db.query('select * from pa_payment_records where id=$1',[second])).rows[0],beforeSecond);
+  assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where id=$1',[correction])).rows[0],beforeCorrection);
+  assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
+  await assert.rejects(f.db.query('update pa_payment_adjustments set delta_minor=-10000 where id=$1',[correction]),/immutable|append.only/i);
+  console.log('PAUI-133 existing multiple payments and correction remain unchanged and review: PASS');
  }finally{await f.db.close();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
