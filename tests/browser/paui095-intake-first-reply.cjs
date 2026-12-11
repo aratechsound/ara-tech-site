@@ -224,6 +224,10 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     await page.waitForLoadState('networkidle');
     assert.equal(await recent.locator('.read-error').count(),0,'late audit failure must not replace newer audit readback');
     assert(await recent.getByText('業務記録').count()>0,'newer audit readback stays visible');
+    await page.locator('[data-tab="history"]').click();
+    const closureAudit=page.locator('article.record').filter({hasText:'paui133_business_closed'});
+    await closureAudit.locator('summary').click();
+    await closureAudit.getByText('paui133_business_closed',{exact:true}).waitFor();
     await page.locator('[data-tab="invoice"]').click();
     assert.equal(await savedPayments.getByText(/2026-12-01/u).count(),1,'late pre-payment read must not erase the newer record');
     assert.equal((await rows("select count(*)::int n from pa_inquiry_audit where inquiry_id=$1 and action='paui133_business_closed'",[caseId]))[0].n,1);
