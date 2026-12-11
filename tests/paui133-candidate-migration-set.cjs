@@ -15,6 +15,10 @@ async function main(){
   assert.ok(objects.basis);assert.ok(objects.attachments);assert.ok(objects.legacy);assert.ok(objects.dates);assert.equal(objects.excluded,null);
   const perms=(await f.db.query("select has_table_privilege('anon','public.paui133_legacy_payment_cases','select') anon,has_table_privilege('service_role','public.paui133_legacy_payment_cases','select') svc")).rows[0];
   assert.equal(perms.anon,false);assert.equal(perms.svc,true);
+  for(const role of ['anon','authenticated','service_role']){
+   const result=(await f.db.query("select has_function_privilege($1,'public.pa_contract_issue(uuid,uuid,uuid,text,jsonb,text)','EXECUTE') allowed",[role])).rows[0];
+   assert.equal(result.allowed,false,`legacy formal issue must not be executable by ${role}`);
+  }
   console.log('PAUI-133 candidate migration set isolated apply: PASS');
  }finally{await f.db.close();}
 }
