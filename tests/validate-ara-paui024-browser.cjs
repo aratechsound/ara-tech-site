@@ -16,7 +16,7 @@ const root=path.resolve(__dirname,'..');
    const active=formalFixture?.offers?.find(offer=>offer.id!==accepted);
    return {inquiry_id:C,accepted_contract_id:accepted,accepted_estimate_version:accepted?1:null,
      current_estimate_version:null,active_offer_id:active?.id||null,active_offer_expires_at:active?.expires_at,
-     confirmation_readback:'complete',confirmation_delivery_state:null,billing_id:null};
+     confirmation_readback:formalFixture?.readback||'complete',confirmation_delivery_state:null,billing_id:null};
  };
  const closedAt='2026-11-13T05:00:00.321456+00:00';
  const attestation={action:'owner_payment_completion_confirmed',details:{confirmation_source:'owner_attestation'},occurred_at:closedAt};
@@ -162,7 +162,12 @@ const root=path.resolve(__dirname,'..');
  for(const [fixture,label] of [
    [{offers:[firstOffer,secondOffer],progress:{formal_contract_id:firstOffer.id}},'顧客同意済み / 見積 第1版'],
    [{offers:[],progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり'],
+   [{offers:[],readback:'incomplete',progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり / 正式受注確認の状態を照合中'],
+   [{offers:[],readback:'unavailable',progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり / 確認状態を取得できません'],
+   [{error:true,progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり / 正式受注の状態未取得'],
    [{offers:[firstOffer]},'送信結果確認中'],
+   [{offers:[],readback:'incomplete'},'正式受注確認の状態を照合中'],
+   [{offers:[],readback:'unavailable'},'確認状態を取得できません'],
    [{offers:[]},'未発行'],
    [{error:true},'未取得']
  ]){
