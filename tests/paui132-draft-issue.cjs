@@ -46,6 +46,16 @@ async function main() {
     for (const change of [{recipient:'other@example.invalid'},{subject:'変更後'},{body:'変更後'}, {attachments:[]}])
       await assert.rejects(service.issueDraftConfirmation({...issue,...change},f.actor),/stale_confirmation_preview/u);
     assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
+    if(process.env.PAUI132_CLOSED_PREFLIGHT){
+      for(const status of ['closed','cancelled','declined','schedule_unavailable']){
+        await f.db.query('update pa_inquiries set status=$2 where id=$1',[f.inquiryId,status]);
+        await assert.rejects(service.issueDraftConfirmationAndSend(issue,f.actor),/case_unavailable|stale_confirmation_preview/u);
+      }
+      assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
+      assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
+      assert.equal(deliveryCount,0);assert.equal(f.state.sendCount,0);
+      console.log('PAUI-132 terminal case after preview rejects issue and send: PASS');return;
+    }
     if (process.env.PAUI132_SINGLE_CONFIRM) {
       const sent=await service.issueDraftConfirmationAndSend(issue,f.actor);
       assert.equal(sent.state,'sent');
