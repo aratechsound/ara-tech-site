@@ -252,12 +252,12 @@ function billingBalanceLabel(summary){
   return balance>0?'残額あり':balance<0?'過払あり':'残額なし';
 }
 function formalOrderReadback(c,summary){
-  if(summary?.accepted_contract_id)return '顧客同意済み / 見積 '+estimateVersion(summary.accepted_estimate_version);
+  const readbackSuffix=()=>!summary||!summary.confirmation_readback?' / 正式受注の状態未取得':
+    summary.confirmation_readback!=='complete'?' / '+confirmationDisplayState({readback:summary.confirmation_readback}).label:'';
+  if(summary?.accepted_contract_id)return '顧客同意済み / 見積 '+estimateVersion(summary.accepted_estimate_version)+readbackSuffix();
   if(!summary?.active_offer_id&&c?.progress?.estimate_approved_on&&c.progress.booking_confirmed_on){
     const legacy='旧工程に見積承認・予約確定あり';
-    if(!summary||!summary.confirmation_readback)return legacy+' / 正式受注の状態未取得';
-    if(summary.confirmation_readback!=='complete')return legacy+' / '+confirmationDisplayState({readback:summary.confirmation_readback}).label;
-    return legacy;
+    return legacy+readbackSuffix();
   }
   if(!summary)return '未取得';
   return confirmationDisplayState({

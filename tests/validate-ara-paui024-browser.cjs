@@ -161,6 +161,8 @@ const root=path.resolve(__dirname,'..');
  const orderSummary=page.locator('#inspector .label-pair').filter({has:page.getByText('正式受注',{exact:true})});
  for(const [fixture,label] of [
    [{offers:[firstOffer,secondOffer],progress:{formal_contract_id:firstOffer.id}},'顧客同意済み / 見積 第1版'],
+   [{offers:[firstOffer,secondOffer],readback:'incomplete',progress:{formal_contract_id:firstOffer.id}},'顧客同意済み / 見積 第1版 / 正式受注確認の状態を照合中'],
+   [{offers:[firstOffer,secondOffer],readback:'unavailable',progress:{formal_contract_id:firstOffer.id}},'顧客同意済み / 見積 第1版 / 確認状態を取得できません'],
    [{offers:[],progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり'],
    [{offers:[],readback:'incomplete',progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり / 正式受注確認の状態を照合中'],
    [{offers:[],readback:'unavailable',progress:{estimate_approved_on:'2026-11-12',booking_confirmed_on:'2026-11-13'}},'旧工程に見積承認・予約確定あり / 確認状態を取得できません'],
