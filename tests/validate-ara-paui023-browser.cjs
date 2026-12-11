@@ -91,6 +91,14 @@ const root=path.resolve(__dirname,'..');
     assert.equal(await page.locator('#detail-card').isVisible(),true);
    }
   }
+  await page.setViewportSize({width:720,height:450});
+  for(const name of ['overview','conversation','schedule','estimate','formal','invoice','documents','history']){
+   await page.locator(`.tabs [data-tab="${name}"]`).click();
+   assert.equal(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(node=>node.classList.contains('active')),true,`${name} at 720px viewport`);
+   assert.equal(await page.locator('#detail-card').isVisible(),true);
+   const geometry=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));
+   assert(geometry.scroll<=geometry.client,`${name} causes horizontal document overflow at 720px: ${JSON.stringify(geometry)}`);
+  }
   await page.setViewportSize({width:1440,height:900});
   console.log('PASS PAUI-132 eight tabs: selection at 1440px and 390px');
  }
