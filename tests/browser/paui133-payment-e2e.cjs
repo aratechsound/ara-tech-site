@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),http=require('node:http'),path=require('node:path');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE),{setup}=require('../validate-pam-025-direct-confirmation.cjs');
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright'),{setup}=require('../validate-pam-025-direct-confirmation.cjs');
 const {createService}=require('../../api/_pa-commercial.cjs'),{createHandler}=require('../../api/_pa-commercial-handler.cjs');
 const root=path.resolve(__dirname,'../..');
 const read=req=>new Promise((resolve,reject)=>{const a=[];req.on('data',x=>a.push(x));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(a)));}catch(e){reject(e);}});});
@@ -70,7 +70,7 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   const denied=await fetch(base+'/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer other'},body:JSON.stringify({action:'select_payment_basis',case_id:f.inquiryId})}).catch(()=>null);
   // global fetch is blocked, so authorization is also checked through the UI browser request below.
   assert.equal(denied,null);
-  browser=await chromium.launch({headless:true,executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});const page=await browser.newPage({viewport:{width:390,height:900}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('response',async r=>{if(r.url().includes('/api/pa-mail')&&r.status()>=400)console.error('fixture API:',r.status(),await r.text());});await page.goto(base+'/');
+  browser=await chromium.launch({headless:true,...(process.platform==='win32'?{executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'}:{})});const page=await browser.newPage({viewport:{width:390,height:900}}),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('response',async r=>{if(r.url().includes('/api/pa-mail')&&r.status()>=400)console.error('fixture API:',r.status(),await r.text());});await page.goto(base+'/');
   const deniedResponses=await page.evaluate(async(caseId)=>Promise.all(['select_payment_basis','confirm_payment_basis','cancel_payment_confirmation','change_invoice_dates'].map(async action=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer other'},body:JSON.stringify({action,case_id:caseId})});return {status:r.status,body:await r.json()};})),f.inquiryId);
   for(const response of deniedResponses){assert.equal(response.status,401);assert.equal(response.body.code,'not_authorized');}
   const billing=page.locator('#billing');await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).waitFor({timeout:3000}).catch(async e=>{console.error('fixture UI:',await billing.innerText(),'errors:',errors);throw e;});await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).click();let dialog=page.getByRole('dialog',{name:'支払い基準を確認'});
