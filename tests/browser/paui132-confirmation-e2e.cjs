@@ -9,7 +9,7 @@ const root=path.resolve(__dirname,'../..');
 const source=fs.readFileSync(path.join(__dirname,'pa-est-006-preview.cjs'),'utf8');
 const harness=Function('return ('+source.match(/const harness = ([\s\S]*?);\r?\nasync function counts/u)[1]+')')();
 const deskHarness=(id,owner='fixture-owner')=>`<!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"></head><body><main id="desk"></main><script type="module">
-import{renderDeskConfirmationActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};const controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);window.fixtureRefreshes=0;
+import{renderDeskConfirmationActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};const controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);window.fixtureRefreshes=0;window.fixtureAbort=()=>controller.abort();
 const context={case:current,signal:controller.signal,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openFileSearch:()=>{},confirmationDraft:draftStore.forCase('${owner}',current.id,'confirmation'),estimateDraft:draftStore.forCase('${owner}',current.id,'estimate'),
 readSnapshot:async()=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture-admin'},body:JSON.stringify({action:'snapshot',case_id:current.id})});return (await r.json()).result;},refreshCommercial:async()=>{window.fixtureRefreshes++;controller.abort();}};
 renderDeskConfirmationActions(document.querySelector('#desk'),context);</script></body></html>`;
@@ -74,7 +74,7 @@ async function main(){
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(caseId,owner):harness(caseId));}
    if(url.pathname==='/api/pa-mail'){
     const body=await readBody(req);actions.push(body.action);
-    if(process.env.PAUI132_DELAYED_PREVIEW&&body.action==='confirmation_draft_preview'&&!releasePreview){
+    if((process.env.PAUI132_DELAYED_PREVIEW||process.env.PAUI132_ABORT_PREVIEW)&&body.action==='confirmation_draft_preview'&&!releasePreview){
       await new Promise(resolve=>{releasePreview=resolve;previewStarted();});
     }
     return handler({...req,body},adapt(res));}
@@ -109,6 +109,17 @@ async function main(){
   }
   await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');await dialog.getByLabel('件名',{exact:true}).fill('変更した件名');await dialog.getByLabel('本文',{exact:true}).fill('自由な本文');
   await dialog.locator('input[name=files]').setInputFiles(extras);
+  if(process.env.PAUI132_ABORT_PREVIEW){
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();await previewWaiting;
+   await page.evaluate(()=>window.fixtureAbort());releasePreview();await dialog.waitFor({state:'detached'});
+   await page.reload();await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+   assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
+   assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+   assert.equal(await dialog.locator('[data-missing] li').count(),2);
+   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
+   assert.equal(deliveries,0);assert.equal(f.state.sendCount,0);assert.deepEqual(errors,[]);
+   console.log('PAUI-132 interrupted preview preserves isolated draft: PASS');return;
+  }
   if(process.env.PAUI132_DELAYED_PREVIEW){
    await dialog.getByRole('button',{name:'送信内容を確認'}).click();await previewWaiting;
    await dialog.getByLabel('本文',{exact:true}).fill('応答待ちの間に変更した本文');releasePreview();
