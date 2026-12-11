@@ -74,7 +74,7 @@ wait_url 'http://127.0.0.1:8875/api/pa-inquiry?general_config=1'
 printf 'postgresql=ready\npostgrest4=ready\nhttp_fixture2=ready\nnetwork=none\n' > /workspace/outputs/FIXTURE_READY.txt
 # Exercise the retained mail-classification entry and response races before
 # other validators populate the isolated mailbox fixture.
-node tests/browser/ara-case-001r2.cjs
+LC_ALL=C.UTF-8 node tests/browser/ara-case-001r2.cjs
 bash tests/ci/test-git-checkout.sh > /workspace/outputs/GIT_INITIALIZATION_TESTS.log
 cat /workspace/outputs/GIT_INITIALIZATION_TESTS.log
 node tests/ci/validate-security-checks.cjs
