@@ -28,6 +28,8 @@ const intakeReplyWidth = Number(process.argv.find(arg=>arg.startsWith('--paui098
 const intakeHistoryWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114='))?.split('=')[1]||0);
 const scale200=process.argv.includes('--paui114-scale200');
 const separateIntake=process.argv.includes('--paui134-separate-intake');
+const requesterIntake=process.argv.includes('--paui132-requester-intake');
+const requesterPayer=process.argv.includes('--paui132-requester-payer');
 const intakeFormWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-form='))?.split('=')[1]||(scale200?720:0));
 const intakeDraftWidth = Number(process.argv.find(arg=>arg.startsWith('--paui114-draft='))?.split('=')[1]||0);
 const readonlyToken = 'fixture-admin-workspace-proof';
@@ -61,11 +63,11 @@ async function fillIntake(page) {
   })) await page.locator('#' + id).fill(value);
   await page.locator('#time-undecided').check();
   await page.locator('#attendance').selectOption('21〜50名');
-  await page.locator('#requester-relation').selectOption(separateIntake?'その他':'主催者本人');
+  await page.locator('#requester-relation').selectOption(separateIntake||requesterIntake||requesterPayer?'その他':'主催者本人');
   for (const [name, value] of Object.entries({
     venue_type: '屋内', event_status: '検討中', requested_services: 'PA・音響',
-    organizer_type: scale200||separateIntake?'団体・事業者':'個人', requester_authority: 'ある', contact_source: separateIntake?'other':'organizer',
-    preferred_contact_method: 'メール', payer_source: separateIntake?'other':'contact'
+    organizer_type: scale200||separateIntake?'団体・事業者':'個人', requester_authority: 'ある', contact_source: separateIntake?'other':requesterIntake?'requester':'organizer',
+    preferred_contact_method: 'メール', payer_source: separateIntake?'other':requesterIntake?'organizer':requesterPayer?'requester':'contact'
   })) await page.locator(`[name="${name}"][value="${value}"]`).check();
   if(scale200||separateIntake)await page.locator('#organizer-representative').fill('検証代表者');
   if(separateIntake)for(const [id,value] of Object.entries({
@@ -73,6 +75,13 @@ async function fillIntake(page) {
     'contact-name':'検証連絡担当','contact-email':email,'contact-phone':'0000000001',
     'invoice-name':'請求名義','payer-name':'検証支払担当','payer-organization':'検証請求先',
     'payer-email':'payer@example.invalid','payer-phone':'0000000002'
+  }))await page.locator('#'+id).fill(value);
+  if(requesterIntake)for(const [id,value] of Object.entries({
+    'requester-relation-other':'合成代理','requester-name':'合成依頼者','requester-organization':'合成委託先',
+    'contact-email':email,'contact-phone':'0000000001'
+  }))await page.locator('#'+id).fill(value);
+  if(requesterPayer)for(const [id,value] of Object.entries({
+    'requester-relation-other':'合成代理','requester-name':'合成依頼者','requester-organization':'合成委託先'
   }))await page.locator('#'+id).fill(value);
   await page.locator('#confirmation-consent').check();
   await page.getByRole('button', { name: '入力内容を確認する' }).click();
@@ -1147,6 +1156,9 @@ async function main() {
       if(separateIntake)Object.assign(expectedFields,{requester_name:'検証依頼者',requester_organization:'検証委託先',requester_relation:'その他（委託担当）',
         contact_source:'別の担当者',contact_name:'検証連絡担当',contact_phone:'0000000001',payer_source:'その他',payer_name:'検証支払担当',
         payer_organization:'検証請求先',payer_email:'payer@example.invalid',payer_phone:'0000000002',invoice_name:'請求名義'});
+      if(requesterIntake)Object.assign(expectedFields,{requester_name:'合成依頼者',requester_organization:'合成委託先',requester_relation:'その他（合成代理）',
+        contact_source:'依頼者と同じ',contact_name:'合成依頼者',contact_phone:'0000000001',payer_source:'主催者と同じ'});
+      if(requesterPayer)Object.assign(expectedFields,{requester_name:'合成依頼者',requester_organization:'合成委託先',requester_relation:'その他（合成代理）',payer_source:'依頼者と同じ'});
       assert.equal(Object.keys(expectedFields).length,35);
       const verifyForm=async host=>{
         const original=host.locator('[data-intake-field="event_overview"]');
