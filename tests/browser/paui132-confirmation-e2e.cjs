@@ -166,6 +166,21 @@ async function main(){
    await page.waitForFunction(()=>window.fixtureRefreshes===1);
   }
   if(process.env.PAUI133_ESTIMATE_REVISION){
+   let previousOffer=null;
+   if(process.env.PAUI132_REISSUE_BROWSER){
+    await page.reload();await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+    const firstFormal=page.getByRole('dialog',{name:'正式受注メールを作成'});
+    await firstFormal.getByLabel('To',{exact:true}).fill('changed@example.invalid');
+    await firstFormal.getByLabel('件名',{exact:true}).fill('初版の正式確認');await firstFormal.getByLabel('本文',{exact:true}).fill('初版原本をご確認ください');
+    await firstFormal.locator('input[name=files]').setInputFiles(extras);
+    await firstFormal.getByRole('button',{name:'送信内容を確認'}).click();await firstFormal.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+    await firstFormal.getByRole('checkbox').check();await firstFormal.getByRole('button',{name:'確認した内容で送信する'}).click();
+    await firstFormal.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
+    previousOffer=(await f.db.query("select o.id,o.snapshot_sha256,o.quote_pdf,x.secret_envelope from pa_contract_offers o join pa_commercial_outbox x on x.aggregate_id=o.id where x.job_kind='confirmation'",[])).rows[0];
+    previousOffer.token=decryptSecret(previousOffer.secret_envelope).split('#')[1];assert.deepEqual(Buffer.from(previousOffer.quote_pdf),f.quote);
+    await service.revoke({case_id:f.inquiryId,offer_id:previousOffer.id,operation_id:require('node:crypto').randomUUID(),reason:'合成の見積改訂'},f.actor);
+    await assert.rejects(f.contract.view(previousOffer.token),/invalid_link|revoked/i);
+   }
    const revised=Buffer.concat([f.quote,Buffer.from('\n% synthetic revision 2\n')]);
    await page.reload();await page.getByRole('button',{name:'見積原本を登録（送信しない）',exact:true}).click();
    const registration=page.getByRole('dialog',{name:'見積原本を登録',exact:true});
@@ -186,7 +201,7 @@ async function main(){
    await dialog.getByRole('button',{name:'送信内容を確認'}).click();await dialog.getByText('送信前の確認').waitFor();
    await dialog.getByRole('checkbox').check();await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
    await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
-   assert.equal(deliveries,2);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where job_kind='estimate' and state='sent'",[])).rows[0].n,2);
+   assert.equal(deliveries,process.env.PAUI132_REISSUE_BROWSER?3:2);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where job_kind='estimate' and state='sent'",[])).rows[0].n,2);
    if(process.env.PAUI132_REVISED_FORMAL){
     await dialog.getByRole('button',{name:'閉じる'}).click();await dialog.waitFor({state:'detached'});await page.reload();
     await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
@@ -197,9 +212,12 @@ async function main(){
     await formal.getByRole('button',{name:'送信内容を確認'}).click();await formal.getByText('確認リンクは発行時に自動で入ります。').waitFor();
     await formal.getByRole('checkbox').check();await formal.getByRole('button',{name:'確認した内容で送信する'}).click();
     await formal.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
-    assert.equal(deliveries,3);
-    const offer=(await f.db.query("select o.id,o.snapshot_sha256,o.quote_pdf,x.secret_envelope from pa_contract_offers o join pa_commercial_outbox x on x.aggregate_id=o.id where x.job_kind='confirmation'",[])).rows[0];
+    assert.equal(deliveries,process.env.PAUI132_REISSUE_BROWSER?4:3);
+    const offers=(await f.db.query("select o.id,o.snapshot_sha256,o.quote_pdf,x.secret_envelope from pa_contract_offers o join pa_commercial_outbox x on x.aggregate_id=o.id where x.job_kind='confirmation' order by o.issued_at",[])).rows;
+    const offer=offers.at(-1);
     assert.deepEqual(Buffer.from(offer.quote_pdf),revised);
+    if(previousOffer){assert.equal(offers.length,2);assert.notEqual(offer.id,previousOffer.id);assert.deepEqual(Buffer.from(offers[0].quote_pdf),f.quote);
+      await assert.rejects(f.contract.accept({token:previousOffer.token,offer_id:previousOffer.id,snapshot_sha256:previousOffer.snapshot_sha256,confirmer_name:'合成確認者',agree:true}),/invalid_link|revoked/i);}
     const token=decryptSecret(offer.secret_envelope).split('#')[1];
     const customer=await browser.newPage({viewport:{width:390,height:900}});customer.on('pageerror',error=>errors.push(error.message));
     await customer.goto(base+'/pa-contract.html#'+token);await customer.locator('#page').waitFor({state:'visible'});
