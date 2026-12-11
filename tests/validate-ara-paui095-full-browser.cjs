@@ -19,6 +19,10 @@ for(const unknown of [false,true])
   execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{
     env:{...env,PAUI132_PROVIDER_TEST:'1',...(unknown?{PAUI132_RECEIPT_UNKNOWN:'1'}:{})},stdio:'inherit',timeout:120000
   });
+for(const flag of ['PAUI132_REVOKE_TEST','PAUI132_EXPIRY_TEST'])
+  execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{
+    env:{...env,[flag]:'1'},stdio:'inherit',timeout:120000
+  });
 for(const flag of ['PAUI132_ATTACHMENT_EDIT','PAUI132_REAL_PDF_IMAGE'])
   execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmation-e2e.cjs')],{
     env:{...env,PAUI132_DESK:'1',[flag]:'1'},stdio:'inherit',timeout:120000

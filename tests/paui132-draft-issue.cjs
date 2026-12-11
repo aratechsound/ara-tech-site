@@ -57,6 +57,26 @@ async function main() {
       return;
     }
     const issued=await service.issueDraftConfirmation(issue,f.actor);
+    if(process.env.PAUI132_EXPIRY_TEST){
+      const expiredId=crypto.randomUUID(),token='e'.repeat(64);
+      await service.revoke({case_id:f.inquiryId,offer_id:issued.id,operation_id:crypto.randomUUID(),reason:'隔離期限試験の準備'},f.actor);
+      await f.db.query("insert into pa_contract_offers select $1,inquiry_id,99,now()-interval '8 days',now()-interval '1 second',issued_by,snapshot,snapshot_sha256,quote_pdf,quote_sha256 from pa_contract_offers where id=$2",[expiredId,issued.id]);
+      await f.db.query('insert into pa_contract_tokens(offer_id,token_hash) values($1,$2)',[expiredId,crypto.createHash('sha256').update(token).digest('hex')]);
+      const digest=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[expiredId])).rows[0].snapshot_sha256;
+      await assert.rejects(f.contract.view(token),/expired_link/i);
+      await assert.rejects(f.contract.accept({token,offer_id:expiredId,snapshot_sha256:digest,confirmer_name:'合成確認者',agree:true}),/expired_link/i);
+      assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[expiredId])).rows[0].n,0);
+      assert.equal(f.state.sendCount,0);console.log('PAUI-132 expired confirmation cannot be accepted: PASS');return;
+    }
+    if(process.env.PAUI132_REVOKE_TEST){
+      const token=issued.secret_url_returned_once.split('#')[1];
+      const digest=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0].snapshot_sha256;
+      await service.revoke({case_id:f.inquiryId,offer_id:issued.id,operation_id:crypto.randomUUID(),reason:'隔離試験の条件変更'},f.actor);
+      await assert.rejects(f.contract.view(token),/invalid_link|revoked/i);
+      await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:digest,confirmer_name:'合成確認者',agree:true}),/invalid_link|revoked/i);
+      assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);
+      assert.equal(f.state.sendCount,0);console.log('PAUI-132 revoked new confirmation cannot be accepted: PASS');return;
+    }
     const row=(await f.db.query('select x.recipient,x.subject,x.body_text,o.snapshot,i.email from pa_commercial_outbox x join pa_contract_offers o on o.id=x.aggregate_id join pa_inquiries i on i.id=x.inquiry_id where x.id=$1',[issued.outbox_id])).rows[0];
     assert.equal(row.recipient,input.recipient); assert.equal(row.snapshot.recipient,input.recipient);
     assert.equal(row.email,null); assert.equal(row.subject,input.subject);
