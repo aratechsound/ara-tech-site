@@ -43,7 +43,8 @@ async function main() {
       attachments:[{filename:'資料.txt',mime_type:'text/plain',data:Buffer.from('reference').toString('base64url')}]};
     const preview=await service.confirmationDraftPreview(input,f.actor);
     const op=crypto.randomUUID(), issue={...input,preview_fingerprint:preview.fingerprint,operation_id:op};
-    for (const change of [{recipient:'other@example.invalid'},{subject:'変更後'},{body:'変更後'}, {attachments:[]}])
+    for (const change of [{recipient:'other@example.invalid'},{subject:'変更後'},{body:'変更後'}, {attachments:[]},
+      {attachments:[{filename:'資料.txt',mime_type:'text/plain',data:Buffer.from('Reference').toString('base64url')}]}])
       await assert.rejects(service.issueDraftConfirmation({...issue,...change},f.actor),/stale_confirmation_preview/u);
     assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
     if(process.env.PAUI132_CLOSED_PREFLIGHT){
