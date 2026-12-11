@@ -98,6 +98,15 @@ async function main() {
         assert.equal(accepted.state,'accepted');
         assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);
         assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[replacement.id])).rows[0].n,1);
+        const receiptJob=(await f.db.query("select recipient from pa_commercial_outbox where aggregate_id=$1 and job_kind='accept_receipt'",[replacement.id])).rows[0];
+        assert.equal(receiptJob.recipient,input.recipient);
+        const receipt=await f.contract.ensureReceipt(f.inquiryId,replacement.id);
+        const receiptPdf=await PDFDocument.load(receipt.bytes), revisedPdf=await PDFDocument.load(revised);
+        assert.equal(receiptPdf.getPageCount(),2+revisedPdf.getPageCount());
+        const pageContents=(doc,page)=>{const content=page.node.Contents(), refs=content instanceof PDFArray?content.asArray():[content];
+          return refs.map(ref=>Buffer.from(decodePDFRawStream(doc.context.lookup(ref)).decode()).toString('hex'));};
+        for(let i=0;i<revisedPdf.getPageCount();i++)
+          assert.deepEqual(pageContents(receiptPdf,receiptPdf.getPage(i+2)),pageContents(revisedPdf,revisedPdf.getPage(i)));
         console.log('PAUI-132 revoked confirmation and revised-quote replacement acceptance: PASS');return;
       }
       assert.equal(f.state.sendCount,0);console.log('PAUI-132 revoked new confirmation cannot be accepted: PASS');return;
