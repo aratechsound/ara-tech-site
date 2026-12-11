@@ -16,7 +16,8 @@ renderDeskConfirmationActions(document.querySelector('#desk'),context);</script>
 const readBody=req=>new Promise((resolve,reject)=>{const chunks=[];req.on('data',b=>chunks.push(b));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks)));}catch(e){reject(e);}});});
 const adapt=res=>{res.status=n=>{res.statusCode=n;return res;};res.json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return res;};return res;};
 async function main(){
- let f,server,browser;const errors=[],actions=[];let deliveries=0;
+ let f,server,browser;const errors=[],actions=[];let deliveries=0,releasePreview,previewStarted;
+ const previewWaiting=new Promise(resolve=>{previewStarted=resolve;});
  try{
   f=await setup();
   const estimateMode=Boolean(process.env.PAUI133_ESTIMATE);
@@ -71,7 +72,12 @@ async function main(){
     const caseId=url.searchParams.get('case')||f.inquiryId,owner=url.searchParams.get('owner')||'fixture-owner';
     assert([f.inquiryId,f.otherId].includes(caseId));assert(['fixture-owner','other-fixture-owner'].includes(owner));
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(caseId,owner):harness(caseId));}
-   if(url.pathname==='/api/pa-mail'){const body=await readBody(req);actions.push(body.action);return handler({...req,body},adapt(res));}
+   if(url.pathname==='/api/pa-mail'){
+    const body=await readBody(req);actions.push(body.action);
+    if(process.env.PAUI132_DELAYED_PREVIEW&&body.action==='confirmation_draft_preview'&&!releasePreview){
+      await new Promise(resolve=>{releasePreview=resolve;previewStarted();});
+    }
+    return handler({...req,body},adapt(res));}
    if(url.pathname==='/api/pa-contract'){const body=await readBody(req);return contractHandler({...req,body},adapt(res));}
    const file=path.resolve(root,decodeURIComponent(url.pathname.slice(1)));assert(file.startsWith(root+path.sep));
    if(!fs.existsSync(file)){res.writeHead(404);return res.end();}
@@ -103,6 +109,19 @@ async function main(){
   }
   await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');await dialog.getByLabel('件名',{exact:true}).fill('変更した件名');await dialog.getByLabel('本文',{exact:true}).fill('自由な本文');
   await dialog.locator('input[name=files]').setInputFiles(extras);
+  if(process.env.PAUI132_DELAYED_PREVIEW){
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();await previewWaiting;
+   await dialog.getByLabel('本文',{exact:true}).fill('応答待ちの間に変更した本文');releasePreview();
+   await dialog.getByRole('button',{name:'送信内容を確認'}).waitFor({state:'visible'});
+   await page.waitForFunction(()=>!document.querySelector('[data-preview]').disabled);
+   assert.equal(await dialog.locator('[data-review]').isVisible(),false);
+   assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'応答待ちの間に変更した本文');
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+   assert.match(await dialog.locator('[data-body]').innerText(),/応答待ちの間に変更した本文/u);
+   assert.equal(deliveries,0);assert.equal(f.state.sendCount,0);assert.deepEqual(errors,[]);
+   console.log('PAUI-132 stale preview after draft editing rejected: PASS');return;
+  }
   if(process.env.PAUI132_CASE_SWITCH){
    await dialog.getByText('資料.txt（1 KB）').first().waitFor();
    await page.goto(base+'/harness.html?case='+f.otherId);
