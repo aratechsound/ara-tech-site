@@ -43,6 +43,8 @@ async function main(){
   };
   const kinds=[['pdf','application/pdf'],['csv','text/csv'],['xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],['docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document'],['png','image/png'],['txt','text/plain']];
   let extras=process.env.PAUI132_MANY_ATTACHMENTS?Array.from({length:11},(_,i)=>({name:`資料${i}.${kinds[i%kinds.length][0]}`,mimeType:kinds[i%kinds.length][1],buffer:Buffer.from(`fixture-${i}`)})):[{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('first')},{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('second')}];
+  if(process.env.PAUI132_CAPACITY_TEST)extras=[{name:'大容量.dat',mimeType:'application/octet-stream',buffer:Buffer.alloc(3*1024*1024,65)}];
+  if(process.env.PAUI132_CAPACITY_EXACT)extras=[{name:'容量境界.dat',mimeType:'application/octet-stream',buffer:Buffer.alloc(3*1024*1024-f.quote.length,65)}];
   if(process.env.PAUI132_REAL_PDF_IMAGE)extras=[
    {name:'別資料.pdf',mimeType:'application/pdf',buffer:f.quote},
    {name:'画素.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC','base64')},
@@ -95,6 +97,13 @@ async function main(){
   }
   await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');await dialog.getByLabel('件名',{exact:true}).fill('変更した件名');await dialog.getByLabel('本文',{exact:true}).fill('自由な本文');
   await dialog.locator('input[name=files]').setInputFiles(extras);
+  if(process.env.PAUI132_CAPACITY_TEST){
+   await dialog.getByText(/大容量.dat/).waitFor();
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText('見積原本を含む添付の合計が3 MiBを超えています。添付を減らしてください。',{exact:true}).waitFor({timeout:10000}).catch(async e=>{console.error('capacity status:',await dialog.locator('[role=status]').textContent());throw e;});
+   assert.equal(deliveries,0);assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
+   console.log('PAUI-132 quote and attachment total limit: PASS');return;
+  }
   if(process.env.PAUI132_ATTACHMENT_EDIT){
    assert.equal(extras.length,2);await dialog.getByRole('button',{name:'資料.txtを削除'}).nth(1).waitFor();await dialog.getByRole('button',{name:'資料.txtを削除'}).first().click();
    assert.equal(await dialog.getByRole('button',{name:'資料.txtを削除'}).count(),1);
