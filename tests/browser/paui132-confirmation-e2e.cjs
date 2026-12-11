@@ -45,9 +45,10 @@ async function main(){
    {name:'表計算.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.xlsx'))},
    {name:'文書.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.docx'))}
   ];
+  let expectedQuote=f.quote;
   const service=createService({fetchImpl,sendTransport:async(job,files,trace)=>{
    deliveries++;assert.equal(job.recipient,'changed@example.invalid');assert.equal(files.length,extras.length+1);
-   assert.deepEqual(Buffer.from(files[0].data,'base64url'),f.quote);
+   assert.deepEqual(Buffer.from(files[0].data,'base64url'),expectedQuote);
    assert.deepEqual(files.slice(1).map(file=>Buffer.from(file.data,'base64url').toString()),extras.map(file=>file.buffer.toString()));
    assert.deepEqual(files.slice(1).map(file=>file.filename),extras.map(file=>file.name));
    if(process.env.PAUI133_ESTIMATE_UNKNOWN){trace.provider_http_status=503;trace.provider_response_received=true;throw Error('synthetic provider outcome unknown');}
@@ -141,6 +142,30 @@ async function main(){
    assert.equal(await dialog.isVisible(),true);
    await dialog.getByRole('button',{name:'閉じる'}).click();await dialog.waitFor({state:'detached'});
    await page.waitForFunction(()=>window.fixtureRefreshes===1);
+  }
+  if(process.env.PAUI133_ESTIMATE_REVISION){
+   const revised=Buffer.concat([f.quote,Buffer.from('\n% synthetic revision 2\n')]);
+   await page.reload();await page.getByRole('button',{name:'見積原本を登録（送信しない）',exact:true}).click();
+   const registration=page.getByRole('dialog',{name:'見積原本を登録',exact:true});
+   await registration.getByLabel('税込金額（円）').fill('110000');
+   await registration.getByLabel('見積書PDF').setInputFiles({name:'改訂見積.pdf',mimeType:'application/pdf',buffer:revised});
+   await registration.getByRole('button',{name:'原本を登録（メールは送信しない）'}).click();
+   const review=page.getByRole('dialog',{name:'見積原本と金額の照合'});
+   await review.getByLabel('PDF原本と税込金額が一致することを確認しました').check();
+   await review.getByRole('button',{name:'照合して登録する'}).click();
+   await page.waitForFunction(()=>window.fixtureRefreshes===1);
+   const versions=(await f.db.query('select e.revision_number,d.content from pa_estimate_revisions e join pa_commercial_documents d on d.id=e.document_id where e.inquiry_id=$1 order by e.revision_number',[f.inquiryId])).rows;
+   assert.deepEqual(versions.map(x=>x.revision_number),[1,2]);
+   assert.deepEqual(Buffer.from(versions[0].content),f.quote);assert.deepEqual(Buffer.from(versions[1].content),revised);
+   expectedQuote=revised;await page.reload();
+   await page.getByRole('button',{name:'見積書PDFを送る',exact:true}).click();
+   await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');await dialog.getByLabel('件名',{exact:true}).fill('改訂見積');await dialog.getByLabel('本文',{exact:true}).fill('改訂原本です');
+   await dialog.locator('input[name=files]').setInputFiles(extras);
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();await dialog.getByText('送信前の確認').waitFor();
+   await dialog.getByRole('checkbox').check();await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+   assert.equal(deliveries,2);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where job_kind='estimate' and state='sent'",[])).rows[0].n,2);
+   console.log('PAUI-133 estimate revision and both delivery originals: PASS');
   }
   assert.deepEqual(errors,[]);assert.equal(f.state.sendCount,0);
   console.log('PAUI-132 browser to isolated delivery: PASS');
