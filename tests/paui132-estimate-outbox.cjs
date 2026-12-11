@@ -19,6 +19,11 @@ async function main(){
   assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
   const queued=(await f.db.query(sql,args)).rows[0].result;
   assert.equal((await f.db.query(sql,args)).rows[0].result.already_committed,true);
+  const altered=args.slice();altered[5]='different@example.invalid';
+  await assert.rejects(f.db.query(sql,altered),/idempotency_payload_mismatch/u);
+  const persisted=(await f.db.query('select recipient,subject,body_text from pa_commercial_outbox where id=$1',[queued.outbox_id])).rows[0];
+  assert.deepEqual(persisted,{recipient:args[5],subject:args[6],body_text:args[7]});
+  assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,1);
   const duplicate=args.slice();duplicate[4]=crypto.randomUUID();
   await assert.rejects(f.db.query(sql,duplicate),/delivery_outcome_unresolved/u);
   assert.equal((await f.db.query('select count(*)::int n from paui132_confirmation_attachments where outbox_id=$1',[queued.outbox_id])).rows[0].n,1);
