@@ -178,7 +178,12 @@ async function main(){
     await firstFormal.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
     previousOffer=(await f.db.query("select o.id,o.snapshot_sha256,o.quote_pdf,x.secret_envelope from pa_contract_offers o join pa_commercial_outbox x on x.aggregate_id=o.id where x.job_kind='confirmation'",[])).rows[0];
     previousOffer.token=decryptSecret(previousOffer.secret_envelope).split('#')[1];assert.deepEqual(Buffer.from(previousOffer.quote_pdf),f.quote);
-    await service.revoke({case_id:f.inquiryId,offer_id:previousOffer.id,operation_id:require('node:crypto').randomUUID(),reason:'合成の見積改訂'},f.actor);
+    await firstFormal.getByRole('button',{name:'閉じる'}).click();await firstFormal.waitFor({state:'detached'});await page.reload();
+    await page.getByRole('button',{name:'確認を失効して見積を改訂',exact:true}).click();
+    const revokeDialog=page.getByRole('dialog',{name:'正式受注確認の失効と見積改訂'});
+    await revokeDialog.getByLabel('改訂理由').fill('合成の見積改訂');
+    await revokeDialog.getByRole('button',{name:'確認を失効して改訂を開始',exact:true}).click();
+    await page.waitForFunction(()=>window.fixtureRefreshes===1);
     await assert.rejects(f.contract.view(previousOffer.token),/invalid_link|revoked/i);
    }
    const revised=Buffer.concat([f.quote,Buffer.from('\n% synthetic revision 2\n')]);
