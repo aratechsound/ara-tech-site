@@ -90,8 +90,24 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    assert.equal(await billing.getByText('入金原記録：',{exact:true}).count(),2);
    await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
    await dialog.getByLabel('過去の記録を確認した内容（必須）').waitFor();
+   const oldPayments=(await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[f.inquiryId])).rows;
+   const oldAdjustments=(await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[f.inquiryId])).rows;
    assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
    assert.equal((await f.db.query('select delta_minor from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows[0].delta_minor,-5000);
+   await dialog.getByLabel('受領方法（必須）').selectOption('bank_transfer');
+   await dialog.getByLabel('過去の記録を確認した内容（必須）').fill('合成の旧入金と訂正を照合して総額を確認');
+   await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();
+   await dialog.getByRole('button',{name:'確認を記録する'}).click();await billing.getByText(/入金確認済み/u).waitFor();
+   assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'confirmed');
+   assert.deepEqual((await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldPayments);
+   assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldAdjustments);
+   assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+   await billing.getByRole('button',{name:'入金確認を取り消す'}).click();dialog=page.getByRole('dialog',{name:'入金確認の取消'});
+   await dialog.getByLabel('取消理由（必須）').fill('合成の再照合');await dialog.getByRole('button',{name:'理由を記録して取り消す'}).click();
+   await billing.getByText(/未確認/u).waitFor();
+   assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'unconfirmed');
+   assert.deepEqual((await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldPayments);
+   assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldAdjustments);
    assert.equal(deliveries,0);assert.deepEqual(errors,[]);console.log('PAUI-133 legacy records browser and isolated DB: PASS');return;
   }
   await billing.getByRole('button',{name:'入金を確認'}).waitFor({timeout:3000}).catch(async e=>{console.error('after select:',await billing.innerText(),(await f.db.query('select revision,status from paui133_payment_basis')).rows);throw e;});await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});await dialog.getByLabel('受領方法（必須）').selectOption('bank_transfer');
