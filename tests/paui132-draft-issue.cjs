@@ -76,9 +76,21 @@ async function main() {
       await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:digest,confirmer_name:'合成確認者',agree:true}),/invalid_link|revoked/i);
       assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);
       if(process.env.PAUI132_REISSUE_TEST){
+        const oldOffer=(await f.db.query('select snapshot,quote_pdf from pa_contract_offers where id=$1',[issued.id])).rows[0];
+        const commercial=(await f.db.query('select revision,current_estimate_revision_id from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0];
+        const revised=Buffer.concat([f.quote,Buffer.from('\n% revised synthetic original\n')]);
+        await service.issueEstimate({case_id:f.inquiryId,expected_revision:commercial.revision,expected_current:commercial.current_estimate_revision_id,
+          operation_id:crypto.randomUUID(),document_id:crypto.randomUUID(),filename:'改訂見積.pdf',content_base64:revised.toString('base64'),
+          sha256:crypto.createHash('sha256').update(revised).digest('hex'),amount_minor:120000,currency:'JPY',tax_basis:'tax_included',
+          conditions:{source:'synthetic revision'},source_kind:'managed_send',source_sent_at:null,body:'改訂原本の登録',cc_addresses:[],confirmation_mode:'DIRECT_CONFIRM_WITH_ESTIMATE'},f.actor);
         const freshPreview=await service.confirmationDraftPreview(input,f.actor);
         const replacement=await service.issueDraftConfirmation({...input,preview_fingerprint:freshPreview.fingerprint,operation_id:crypto.randomUUID()},f.actor);
         assert.notEqual(replacement.id,issued.id);
+        const replacementOffer=(await f.db.query('select snapshot,quote_pdf from pa_contract_offers where id=$1',[replacement.id])).rows[0];
+        assert.deepEqual(Buffer.from(oldOffer.quote_pdf),f.quote);
+        assert.deepEqual(Buffer.from(replacementOffer.quote_pdf),revised);
+        assert.equal(Number(replacementOffer.snapshot.estimate.amount_minor),120000);
+        assert.deepEqual((await f.db.query('select snapshot,quote_pdf from pa_contract_offers where id=$1',[issued.id])).rows[0],oldOffer);
         const replacementToken=replacement.secret_url_returned_once.split('#')[1];
         const replacementDigest=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[replacement.id])).rows[0].snapshot_sha256;
         await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:digest,confirmer_name:'合成確認者',agree:true}),/invalid_link|revoked/i);
@@ -86,7 +98,7 @@ async function main() {
         assert.equal(accepted.state,'accepted');
         assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);
         assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[replacement.id])).rows[0].n,1);
-        console.log('PAUI-132 revoked confirmation and replacement acceptance: PASS');return;
+        console.log('PAUI-132 revoked confirmation and revised-quote replacement acceptance: PASS');return;
       }
       assert.equal(f.state.sendCount,0);console.log('PAUI-132 revoked new confirmation cannot be accepted: PASS');return;
     }
