@@ -42,7 +42,7 @@ const root=path.resolve(__dirname,'..');
  authReads.push({path:p,authorization});
  if(p==='/data/cases')value=authorization==='Bearer fixture-second'
   ?{cases:[{id:E,event_name:'別アカウントの合成案件',status:'new',case_type:'OTHER'}],progress:[]}
-  :{cases:[{id:C,event_name:'第8回広島都市学園大学みやこ祭',status:'new',case_type:'PA_EVENT',event_date:'2026-10-20'},{id:D,event_name:'短名',status:'on_hold',case_type:'OTHER',event_date:'2027-01-01'},{id:'closed',event_name:'完了fixture',status:'closed'}],progress:[{inquiry_id:C,current_step:2},{inquiry_id:D,current_step:3}]};
+  :{cases:[{id:C,event_name:'第8回広島都市学園大学みやこ祭',status:'new',case_type:'PA_EVENT',event_date:'2026-10-20',received_at:'2026-12-02T00:00:00Z'},{id:D,event_name:'短名',status:'on_hold',case_type:'OTHER',event_date:'2027-01-01',received_at:'2026-12-01T00:00:00Z'},{id:'closed',event_name:'完了fixture',status:'closed',received_at:'2026-12-03T00:00:00Z'}],progress:[{inquiry_id:C,current_step:2},{inquiry_id:D,current_step:3}]};
  else if(p==='/data/global-mail')value={case_count:2,complete:false,entries:[{case_id:C,case_name:'第8回広島都市学園大学みやこ祭',subject:'横断メール',from:'fixture@example.invalid'}],failures:[{case_id:D,case_name:'短名',source:'mail'}]};
  else if(p==='/data/global-materials')value={case_count:2,complete:true,entries:[{case_id:D,case_name:'短名',name:'横断資料.pdf'}],failures:[]};
  else if(p.startsWith('/data/commercial/'))value={estimates:[],offers:[],documents:[],billings:[]};
@@ -136,6 +136,11 @@ const root=path.resolve(__dirname,'..');
  console.log('PASS mail: saved/auto preview, lazy limit 2, per-card toggle, long body, quotation close, zero toggle requests, tab/case race, retry, empty and ACL distinction');
  const title=await page.locator('#title').innerText();await page.locator('#toggle-filters').click();assert.equal(await page.locator('#toggle-filters').getAttribute('aria-expanded'),'true');
  await page.locator('#order').selectOption('received');await page.locator('#filter').selectOption('all');assert.equal(await page.locator('.case').count(),3);
+ const visibleOrder=()=>page.locator('.case').evaluateAll(nodes=>nodes.map(node=>node.dataset.case));
+ assert.deepEqual(await visibleOrder(),['closed',C,D],'received order uses most recent reception first');
+ await page.locator('#order').selectOption('event');
+ assert.deepEqual(await visibleOrder(),[C,D,'closed'],'event order places unknown dates last');
+ await page.locator('#order').selectOption('received');
  for(const [id,value] of [['type-filter','OTHER'],['status-filter','on_hold'],['year-filter','2027'],['step-filter','3']]){await page.locator('#'+id).selectOption(value);assert.equal(await page.locator('.case').count(),1);await page.locator('#'+id).selectOption('');}
  await page.locator('#filter').selectOption('completed');assert.equal(await page.locator('.case').count(),1);await page.locator('#filter').selectOption('action');assert.equal(await page.locator('.case').count(),1);
  await page.getByRole('button',{name:'詳細条件を閉じる ▲',exact:true}).click();assert.equal(await page.locator('#filter').inputValue(),'action');assert((await page.locator('#filter-summary').innerText()).includes('要対応'));assert.equal(await page.locator('#title').innerText(),title);
