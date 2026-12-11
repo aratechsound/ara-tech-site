@@ -96,6 +96,9 @@ async function main() {
       assert.match(raw,/cmVmZXJlbmNl/u);
       const token=issued.secret_url_returned_once.split('#')[1];
       const offer=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0];
+      await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'',agree:true}));
+      await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:false}));
+      assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);
       if (process.env.PAUI132_RECEIPT_UNKNOWN) f.state.transport='uncertain';
       const accepted=await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:true});
       assert.equal(accepted.state,'accepted');
