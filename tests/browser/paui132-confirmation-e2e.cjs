@@ -235,6 +235,10 @@ async function main(){
     const receiptDownloadPromise=customer.waitForEvent('download');await customer.locator('#save-receipt').click();
     const downloadedReceipt=await receiptDownloadPromise;const downloadedReceiptBytes=fs.readFileSync(await downloadedReceipt.path());await customer.close();
     assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[offer.id])).rows[0].n,1);
+    const acceptedBefore=(await f.db.query('select * from pa_contracts where id=$1',[offer.id])).rows[0];
+    await assert.rejects(service.confirmationDraftPreview({case_id:f.inquiryId,recipient:'changed@example.invalid',subject:'変更',body:'変更',attachments:[]},f.actor),/contract_already_accepted/u);
+    await assert.rejects(service.revoke({case_id:f.inquiryId,offer_id:offer.id,operation_id:require('node:crypto').randomUUID(),reason:'合成の変更要求'},f.actor),/accepted_contract_immutable/u);
+    assert.deepEqual((await f.db.query('select * from pa_contracts where id=$1',[offer.id])).rows[0],acceptedBefore);
     assert.equal((await f.db.query("select recipient from pa_commercial_outbox where aggregate_id=$1 and job_kind='accept_receipt'",[offer.id])).rows[0].recipient,'changed@example.invalid');
     const {PDFDocument,PDFArray,decodePDFRawStream}=require('pdf-lib');
     const receipt=await f.contract.ensureReceipt(f.inquiryId,offer.id), receiptPdf=await PDFDocument.load(receipt.bytes), quotePdf=await PDFDocument.load(revised);
