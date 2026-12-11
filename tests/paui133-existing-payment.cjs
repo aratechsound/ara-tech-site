@@ -27,6 +27,17 @@ async function main(){
   assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where id=$1',[correction])).rows[0],beforeCorrection);
   assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
   await assert.rejects(f.db.query('update pa_payment_adjustments set delta_minor=-10000 where id=$1',[correction]),/immutable|append.only/i);
+  const op=crypto.randomUUID(),review='合成の旧入金二件と訂正を確認';
+  const confirmed=(await f.db.query(confirm,[f.actor.id,f.inquiryId,1,op,'bank_transfer',null,review])).rows[0].paui133_confirm_payment;
+  assert.equal(confirmed.status,'confirmed');assert.equal(confirmed.revision,2);
+  assert.equal((await f.db.query(confirm,[f.actor.id,f.inquiryId,1,op,'bank_transfer',null,review])).rows[0].paui133_confirm_payment.already_committed,true);
+  await assert.rejects(f.db.query(confirm,[f.actor.id,f.inquiryId,1,op,'cash',null,review]),/idempotency_payload_mismatch/u);
+  const events=(await f.db.query('select event_kind,reason from paui133_payment_basis_events where inquiry_id=$1 order by revision',[f.inquiryId])).rows;
+  assert.equal(events.at(-1).event_kind,'confirmed');assert.equal(events.at(-1).reason,review);
+  assert.deepEqual((await f.db.query('select * from pa_payment_records where id=$1',[previous])).rows[0],before);
+  assert.deepEqual((await f.db.query('select * from pa_payment_records where id=$1',[second])).rows[0],beforeSecond);
+  assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where id=$1',[correction])).rows[0],beforeCorrection);
+  assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
   console.log('PAUI-133 existing multiple payments and correction remain unchanged and review: PASS');
  }finally{await f.db.close();}
 }
