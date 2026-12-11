@@ -115,6 +115,14 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   await billing.getByText(/合意した支払期限：2026-12-20/u).waitFor();await billing.getByText(/先方支払予定日：2026-12-15/u).waitFor();
   assert.deepEqual((await f.db.query('select due_date::text,customer_planned_payment_on::text from paui134_invoice_date_events')).rows[0],{due_date:'2026-12-20',customer_planned_payment_on:'2026-12-15'});
   await billing.getByRole('button',{name:'請求書 第1版を送る'}).click();dialog=page.getByRole('dialog',{name:'請求書メールを作成'});
+  if(process.env.PAUI133_INVOICE_CAPACITY){
+   await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');
+   await dialog.locator('input[name=files]').setInputFiles({name:'大容量.dat',mimeType:'application/octet-stream',buffer:Buffer.alloc(3*1024*1024,65)});
+   await dialog.getByText(/大容量.dat/).waitFor();await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText('請求書原本を含む添付の合計が3 MiBを超えています。添付を減らしてください。',{exact:true}).waitFor();
+   assert.equal(deliveries,0);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where job_kind='invoice'")).rows[0].n,0);
+   console.log('PAUI-133 invoice attachment total limit: PASS');return;
+  }
   await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');await dialog.getByRole('button',{name:'送信内容を確認'}).click();
   await dialog.getByText('送信前の確認').waitFor();await dialog.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();
   await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
