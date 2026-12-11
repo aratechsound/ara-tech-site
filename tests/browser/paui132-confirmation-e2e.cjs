@@ -8,9 +8,9 @@ const {createHandler:createContractHandler}=require('../../api/pa-contract.js');
 const root=path.resolve(__dirname,'../..');
 const source=fs.readFileSync(path.join(__dirname,'pa-est-006-preview.cjs'),'utf8');
 const harness=Function('return ('+source.match(/const harness = ([\s\S]*?);\r?\nasync function counts/u)[1]+')')();
-const deskHarness=id=>`<!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"></head><body><main id="desk"></main><script type="module">
+const deskHarness=(id,owner='fixture-owner')=>`<!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"></head><body><main id="desk"></main><script type="module">
 import{renderDeskConfirmationActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};const controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);window.fixtureRefreshes=0;
-const context={case:current,signal:controller.signal,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openFileSearch:()=>{},confirmationDraft:draftStore.forCase('fixture-owner',current.id,'confirmation'),estimateDraft:draftStore.forCase('fixture-owner',current.id,'estimate'),
+const context={case:current,signal:controller.signal,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openFileSearch:()=>{},confirmationDraft:draftStore.forCase('${owner}',current.id,'confirmation'),estimateDraft:draftStore.forCase('${owner}',current.id,'estimate'),
 readSnapshot:async()=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture-admin'},body:JSON.stringify({action:'snapshot',case_id:current.id})});return (await r.json()).result;},refreshCommercial:async()=>{window.fixtureRefreshes++;controller.abort();}};
 renderDeskConfirmationActions(document.querySelector('#desk'),context);</script></body></html>`;
 const readBody=req=>new Promise((resolve,reject)=>{const chunks=[];req.on('data',b=>chunks.push(b));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks)));}catch(e){reject(e);}});});
@@ -68,8 +68,9 @@ async function main(){
   server=http.createServer(async(req,res)=>{try{
    const url=new URL(req.url,'http://localhost');
    if(url.pathname==='/harness.html'){
-    const caseId=url.searchParams.get('case')||f.inquiryId;assert([f.inquiryId,f.otherId].includes(caseId));
-    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(caseId):harness(caseId));}
+    const caseId=url.searchParams.get('case')||f.inquiryId,owner=url.searchParams.get('owner')||'fixture-owner';
+    assert([f.inquiryId,f.otherId].includes(caseId));assert(['fixture-owner','other-fixture-owner'].includes(owner));
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(caseId,owner):harness(caseId));}
    if(url.pathname==='/api/pa-mail'){const body=await readBody(req);actions.push(body.action);return handler({...req,body},adapt(res));}
    if(url.pathname==='/api/pa-contract'){const body=await readBody(req);return contractHandler({...req,body},adapt(res));}
    const file=path.resolve(root,decodeURIComponent(url.pathname.slice(1)));assert(file.startsWith(root+path.sep));
@@ -110,6 +111,10 @@ async function main(){
    assert.notEqual(await other.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
    assert.notEqual(await other.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
    await other.getByLabel('To',{exact:true}).fill('other-case@example.invalid');await other.getByLabel('本文',{exact:true}).fill('別案件の合成本文');
+   await page.goto(base+'/harness.html?owner=other-fixture-owner');
+   await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+   assert.notEqual(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
+   assert.notEqual(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
    await page.goto(base+'/harness.html?case='+f.inquiryId);
    await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
    assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
