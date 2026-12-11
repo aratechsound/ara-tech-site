@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setup } = require('./validate-pam-025-direct-confirmation.cjs');
 const { createService } = require('../api/_pa-commercial.cjs');
-const { PDFDocument } = require('pdf-lib');
+const { PDFDocument, PDFArray, decodePDFRawStream } = require('pdf-lib');
 
 async function main() {
   global.fetch = async () => { throw Error('LIVE_NETWORK_FORBIDDEN'); };
@@ -110,6 +110,10 @@ async function main() {
       assert.equal(receiptRecord.cover_pages,2);
       assert.equal(receiptRecord.quote_pages,quotePdf.getPageCount());
       assert.equal(receiptPdf.getPageCount(),2+quotePdf.getPageCount());
+      const contents=(doc,page)=>{const raw=page.node.Contents(), refs=raw instanceof PDFArray?raw.asArray():[raw];
+        return refs.map(ref=>Buffer.from(decodePDFRawStream(doc.context.lookup(ref)).decode()).toString('hex'));};
+      for(let i=0;i<quotePdf.getPageCount();i++)
+        assert.deepEqual(contents(receiptPdf,receiptPdf.getPage(i+2)),contents(quotePdf,quotePdf.getPage(i)),'receipt retains quote page content');
       assert.equal(accepted.email_status,process.env.PAUI132_RECEIPT_UNKNOWN?'unknown':'sent');
       assert.equal(f.state.sendCount,2);
       const repeatedAcceptance=await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:true});
