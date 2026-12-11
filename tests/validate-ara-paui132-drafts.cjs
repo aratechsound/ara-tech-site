@@ -1,0 +1,10 @@
+'use strict';
+const path=require('node:path');
+const {execFileSync}=require('node:child_process');
+const scenario=path.join(__dirname,'browser','paui132-confirmation-e2e.cjs');
+for(const estimate of [false,true])
+  execFileSync(process.execPath,[scenario],{
+    env:{...process.env,PAUI132_DESK:'1',PAUI132_RELOAD:'1',...(estimate?{PAUI133_ESTIMATE:'1'}:{})},
+    stdio:'inherit',timeout:120000
+  });
+console.log('PAUI-132 formal and estimate draft reload PASS');
