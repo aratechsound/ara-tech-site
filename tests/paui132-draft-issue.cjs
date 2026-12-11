@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { setup } = require('./validate-pam-025-direct-confirmation.cjs');
 const { createService } = require('../api/_pa-commercial.cjs');
+const { PDFDocument } = require('pdf-lib');
 
 async function main() {
   global.fetch = async () => { throw Error('LIVE_NETWORK_FORBIDDEN'); };
@@ -103,6 +104,12 @@ async function main() {
       assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,1);
       assert.equal(accepted.email_status,receiptJob.state);
       assert.equal(accepted.receipt_status,'ready');
+      const receipt=await f.contract.ensureReceipt(f.inquiryId,issued.id);
+      const receiptPdf=await PDFDocument.load(receipt.bytes), quotePdf=await PDFDocument.load(f.quote);
+      const receiptRecord=(await f.db.query('select cover_pages,quote_pages from pa_contract_receipts where contract_id=$1',[issued.id])).rows[0];
+      assert.equal(receiptRecord.cover_pages,2);
+      assert.equal(receiptRecord.quote_pages,quotePdf.getPageCount());
+      assert.equal(receiptPdf.getPageCount(),2+quotePdf.getPageCount());
       assert.equal(accepted.email_status,process.env.PAUI132_RECEIPT_UNKNOWN?'unknown':'sent');
       assert.equal(f.state.sendCount,2);
       const repeatedAcceptance=await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:true});
