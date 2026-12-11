@@ -11,6 +11,12 @@ async function main(){let f,server,browser,summaryFail=false;
   await f.db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
   await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
   for(const name of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+  if(process.env.PAUI133_LEGACY_HISTORY){
+   const first=crypto.randomUUID(),second=crypto.randomUUID();
+   for(const [id,date,amount,memo] of [[first,'2026-12-01',50000,'旧入金一'],[second,'2026-12-02',20000,'旧入金二']])
+    await f.db.query('insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,$3,$4,\'cash\',$5,$6,\'fixture owner\')',[id,f.inquiryId,date,amount,memo,f.actor.id]);
+   await f.db.query("insert into pa_payment_adjustments(id,inquiry_id,billing_id,payment_id,delta_minor,reason,operation_id,adjusted_by) values($1,$2,null,$3,-5000,'旧訂正の根拠',$4,$5)",[crypto.randomUUID(),f.inquiryId,first,crypto.randomUUID(),f.actor.id]);
+  }
   await f.db.query("insert into pa_case_mail_attention(inquiry_id,attention_state) values($1,'handled')",[f.inquiryId]);
   const est=(await f.db.query('select * from pa_estimate_revisions where id=$1',[estimate.id])).rows[0];
   const document=(await f.db.query('select id,original_filename from pa_commercial_documents where id=$1',[est.document_id])).rows[0];
@@ -41,7 +47,9 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    if(u.pathname==='/fixture/snapshot'){
     const docs=(await f.db.query('select id,original_filename from pa_commercial_documents where inquiry_id=$1',[f.inquiryId])).rows;
     const status=(await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status;
-    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({case_status:status,can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id},estimates:[est],documents:docs,billings:[]}));
+    const payments=(await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by payment_date',[f.inquiryId])).rows;
+    const adjustments=(await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows;
+    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({case_status:status,can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id},estimates:[est],documents:docs,billings:[],payments,adjustments}));
    }
    if(u.pathname==='/fixture/case-status')return res.end((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status);
    if(u.pathname==='/fixture/fail-summary'){summaryFail=true;return res.end('ok');}
@@ -75,6 +83,17 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   for(const response of deniedResponses){assert.equal(response.status,401);assert.equal(response.body.code,'not_authorized');}
   const billing=page.locator('#billing');await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).waitFor({timeout:3000}).catch(async e=>{console.error('fixture UI:',await billing.innerText(),'errors:',errors);throw e;});await billing.getByRole('button',{name:'見積 第1版を支払い基準にする'}).click();let dialog=page.getByRole('dialog',{name:'支払い基準を確認'});
   await dialog.getByLabel('原本と総額を確認し、この書類を支払い確認に使います（必須）').check();await dialog.getByRole('button',{name:'この書類を基準にする'}).click();
+  if(process.env.PAUI133_LEGACY_HISTORY){
+   await billing.getByText(/要確認/u).first().waitFor();
+   await billing.getByText('既存の入金原記録と訂正を確認').click();
+   await billing.getByText('旧入金一').waitFor();await billing.getByText('旧入金二').waitFor();await billing.getByText('旧訂正の根拠').waitFor();
+   assert.equal(await billing.getByText('入金原記録：',{exact:true}).count(),2);
+   await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
+   await dialog.getByLabel('過去の記録を確認した内容（必須）').waitFor();
+   assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
+   assert.equal((await f.db.query('select delta_minor from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows[0].delta_minor,-5000);
+   assert.equal(deliveries,0);assert.deepEqual(errors,[]);console.log('PAUI-133 legacy records browser and isolated DB: PASS');return;
+  }
   await billing.getByRole('button',{name:'入金を確認'}).waitFor({timeout:3000}).catch(async e=>{console.error('after select:',await billing.innerText(),(await f.db.query('select revision,status from paui133_payment_basis')).rows);throw e;});await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});await dialog.getByLabel('受領方法（必須）').selectOption('bank_transfer');
   await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();await billing.getByText(/入金確認済み/u).waitFor();
   const basis=(await f.db.query('select * from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];assert.equal(basis.status,'confirmed');assert.equal(basis.document_id,document.id);
