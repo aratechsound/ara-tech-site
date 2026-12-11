@@ -56,6 +56,14 @@ async function main() {
       assert.equal(deliveryCount,0);assert.equal(f.state.sendCount,0);
       console.log('PAUI-132 terminal case after preview rejects issue and send: PASS');return;
     }
+    if(process.env.PAUI132_ADMIN_REVOKE_PREFLIGHT){
+      await f.db.query('delete from work_admins where user_id=$1',[f.actor.id]);
+      await assert.rejects(service.issueDraftConfirmationAndSend(issue,f.actor),/not_authorized/u);
+      assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
+      assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
+      assert.equal(deliveryCount,0);assert.equal(f.state.sendCount,0);
+      console.log('PAUI-132 revoked admin after preview rejects issue and send: PASS');return;
+    }
     if (process.env.PAUI132_SINGLE_CONFIRM) {
       const sent=await service.issueDraftConfirmationAndSend(issue,f.actor);
       assert.equal(sent.state,'sent');
