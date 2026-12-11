@@ -7,4 +7,7 @@ for(const estimate of [false,true])
     env:{...process.env,PAUI132_DESK:'1',PAUI132_RELOAD:'1',...(estimate?{PAUI133_ESTIMATE:'1'}:{})},
     stdio:'inherit',timeout:120000
   });
+execFileSync(process.execPath,[scenario],{
+  env:{...process.env,PAUI132_DESK:'1',PAUI132_CASE_SWITCH:'1'},stdio:'inherit',timeout:120000
+});
 console.log('PAUI-132 formal and estimate draft reload PASS');

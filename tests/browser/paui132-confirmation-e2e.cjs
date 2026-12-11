@@ -67,7 +67,9 @@ async function main(){
   const contractHandler=createContractHandler({service:f.contract,admin:async()=>{throw Error('not_authorized');},rate:async()=>({allowed:true})});
   server=http.createServer(async(req,res)=>{try{
    const url=new URL(req.url,'http://localhost');
-   if(url.pathname==='/harness.html'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(f.inquiryId):harness(f.inquiryId));}
+   if(url.pathname==='/harness.html'){
+    const caseId=url.searchParams.get('case')||f.inquiryId;assert([f.inquiryId,f.otherId].includes(caseId));
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(process.env.PAUI132_DESK?deskHarness(caseId):harness(caseId));}
    if(url.pathname==='/api/pa-mail'){const body=await readBody(req);actions.push(body.action);return handler({...req,body},adapt(res));}
    if(url.pathname==='/api/pa-contract'){const body=await readBody(req);return contractHandler({...req,body},adapt(res));}
    const file=path.resolve(root,decodeURIComponent(url.pathname.slice(1)));assert(file.startsWith(root+path.sep));
@@ -100,6 +102,23 @@ async function main(){
   }
   await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');await dialog.getByLabel('件名',{exact:true}).fill('変更した件名');await dialog.getByLabel('本文',{exact:true}).fill('自由な本文');
   await dialog.locator('input[name=files]').setInputFiles(extras);
+  if(process.env.PAUI132_CASE_SWITCH){
+   await dialog.getByText('資料.txt（1 KB）').first().waitFor();
+   await page.goto(base+'/harness.html?case='+f.otherId);
+   await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+   const other=page.getByRole('dialog',{name:'正式受注メールを作成'});
+   assert.notEqual(await other.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
+   assert.notEqual(await other.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+   await other.getByLabel('To',{exact:true}).fill('other-case@example.invalid');await other.getByLabel('本文',{exact:true}).fill('別案件の合成本文');
+   await page.goto(base+'/harness.html?case='+f.inquiryId);
+   await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+   assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
+   assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+   assert.equal(await dialog.locator('[data-missing] li').count(),2);
+   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
+   assert.equal(deliveries,0);assert.equal(f.state.sendCount,0);assert.deepEqual(errors,[]);
+   console.log('PAUI-132 isolated draft case switch and attachment reselection: PASS');return;
+  }
   if(process.env.PAUI132_CAPACITY_TEST){
    await dialog.getByText(/大容量.dat/).waitFor();
    await dialog.getByRole('button',{name:'送信内容を確認'}).click();
