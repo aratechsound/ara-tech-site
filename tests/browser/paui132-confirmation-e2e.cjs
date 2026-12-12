@@ -16,7 +16,7 @@ renderDeskConfirmationActions(document.querySelector('#desk'),context);</script>
 const readBody=req=>new Promise((resolve,reject)=>{const chunks=[];req.on('data',b=>chunks.push(b));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks)));}catch(e){reject(e);}});});
 const adapt=res=>{res.status=n=>{res.statusCode=n;return res;};res.json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return res;};return res;};
 async function main(){
- let f,server,browser;const errors=[],actions=[];let deliveries=0,releasePreview,previewStarted;
+ let f,server,browser;const errors=[],actions=[];let deliveries=0,releasePreview,previewStarted,adminDenied=false;
  const previewWaiting=new Promise(resolve=>{previewStarted=resolve;});
  try{
   f=await setup();
@@ -64,7 +64,7 @@ async function main(){
    return {gmail_message_id:'fake_browser_1',gmail_thread_id:'fake_thread_1'};
   }});
   const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),related_materials:[]}):target[property]});
-  const handler=createHandler({service:safeService,admin:async()=>f.actor,rate:async()=>({allowed:true})});
+  const handler=createHandler({service:safeService,admin:async()=>{if(adminDenied)throw Error('not_authorized');return f.actor;},rate:async()=>({allowed:true})});
   const contractHandler=createContractHandler({service:f.contract,admin:async()=>{throw Error('not_authorized');},rate:async()=>({allowed:true})});
   server=http.createServer(async(req,res)=>{try{
    const url=new URL(req.url,'http://localhost');
@@ -109,6 +109,21 @@ async function main(){
   }
   await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');await dialog.getByLabel('件名',{exact:true}).fill('変更した件名');await dialog.getByLabel('本文',{exact:true}).fill('自由な本文');
   await dialog.locator('input[name=files]').setInputFiles(extras);
+  if(process.env.PAUI132_AUTH_DENIED_PREVIEW){
+   await dialog.getByText('資料.txt（1 KB）').first().waitFor();adminDenied=true;
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByRole('status').getByText(/確認できません/u).waitFor();
+   assert.equal(await dialog.locator('[data-review]').isVisible(),false);
+   assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+   assert.equal(deliveries,0);assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
+   adminDenied=false;await page.reload();await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+   assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
+   assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+   assert.equal(await dialog.locator('[data-missing] li').count(),2);
+   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
+   assert.equal(deliveries,0);assert.deepEqual(errors,[]);
+   console.log('PAUI-132 denied preview preserves draft without send: PASS');return;
+  }
   if(process.env.PAUI132_ABORT_PREVIEW){
    await dialog.getByRole('button',{name:'送信内容を確認'}).click();await previewWaiting;
    await page.evaluate(()=>window.fixtureAbort());releasePreview();await dialog.waitFor({state:'detached'});
