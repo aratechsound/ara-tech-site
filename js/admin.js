@@ -5,11 +5,9 @@ import {
     isAllowedEventType,
     normalizeServiceTypes
 } from './work-taxonomy.mjs';
-import { resolveImageConfirmation } from './image-confirmation.mjs';
-import { imageSourceUrl, validateFlyerFile } from './work-image-upload.mjs';
+import { fetchFlyerByUrl, imageSourceUrl, normalizeFlyer } from './work-image-upload.mjs';
 import { createReviewedPublishPanel } from './work-publish-panel.mjs';
 import { readWorksAdministrator, restoreWorksAdministrator } from './work-reviewed-publish.mjs';
-import { publishStoredFlyer } from './work-existing-flyer.mjs';
 
 const { getJstDateString, isUpcomingWork } = window.AraTechWorkLifecycle;
 
@@ -29,10 +27,6 @@ const flyerPreview = $('#flyer-preview');
 const cancelEdit = $('#cancel-edit');
 const formTitle = $('#form-title');
 const saveButton = $('#save-post');
-const savePublishedFlyerButton = $('#save-published-flyer');
-const publishedFlyerEvidence = $('#published-flyer-evidence');
-const imageOwnerRefInput = $('#post-image-owner-ref');
-const imageExpectedShaInput = $('#post-image-expected-sha');
 const templateSelect = $('#post-template');
 const titleHistory = $('#title-history');
 const operationArtistsHistory = $('#operation-artists-history');
@@ -53,23 +47,13 @@ const areaInput = $('#post-area');
 const venueAddressInput = $('#post-venue-address');
 const organizerNameInput = $('#post-organizer-name');
 const officialAnnouncementUrlInput = $('#post-official-announcement-url');
-const announcementConfirmedOnInput = $('#post-announcement-confirmed-on');
 const flyerAltInput = $('#post-flyer-alt');
 const openTimeInput = $('#post-open-time');
 const startTimeInput = $('#post-start-time');
 const closeTimeInput = $('#post-close-time');
-const timeEvidenceConfirmedInput = $('#post-time-evidence-confirmed');
 const seoTitleInput = $('#post-seo-title');
 const metaDescriptionInput = $('#post-meta-description');
 const reviewImageUrlInput = $('#post-review-image-url');
-const imageSourceUrlInput = $('#post-image-source-url');
-const reviewImageMethodInput = $('#post-review-image-method');
-const reviewImagePreview = $('#review-image-preview');
-const imageUsageStatusInput = $('#post-image-usage-status');
-const usePublicImageInput = $('#post-use-public-image');
-const omitPublicImageInput = $('#post-omit-public-image');
-const standardPublicImageChoice = $('#standard-public-image-choice');
-const pendingImageOmitChoice = $('#pending-image-omit-choice');
 const publicationModeField = $('#publication-mode-field');
 const candidateContext = $('#candidate-context');
 const candidateHash = $('#candidate-hash');
@@ -92,25 +76,21 @@ let slugWasEdited = false;
 let candidateFormDirty = false;
 let pendingImageGeneration = 0;
 let publicationPanel;
+let selectedFlyer = null;
+let localPreviewUrl = '';
+const releaseLocalPreview = () => {
+    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+    localPreviewUrl = '';
+};
 const pendingImageUrls = new Set();
 
 const PENDING_STATUS = 'publication_pending_approval';
 const INTERNAL_ANALYTICS_STORAGE_KEY = 'ara_tech_internal_analytics';
 const isPendingCandidate = (post) => post?.publication_review_status === PENDING_STATUS && !post.is_published;
-const canAddPublishedFlyer = (post) => post?.is_published === true
-    && post.publication_review_status == null
-    && post.use_image_on_public_page === false && Object.hasOwn(post, 'image_owner_instruction_ref');
-const isCreatingPendingCandidate = () => !editingPost && publicationMode.value === 'pending';
+const isCreatingPendingCandidate = () => !editingPost?.is_published && publicationMode.value === 'pending';
 const toTimeInput = (value) => String(value || '').match(/^\d{2}:\d{2}/u)?.[0] || '';
 const toCloseTimeInput = (value) => String(value || '').match(/^(?:[01]\d|2\d):[0-5]\d/u)?.[0] || '';
-const hasTimeValue = () => Boolean(openTimeInput.value || startTimeInput.value || closeTimeInput.value);
-
-const assertTimeEvidence = () => {
-    if (hasTimeValue() && !timeEvidenceConfirmedInput.checked) {
-        throw new Error('OPEN / START / CLOSEを保存するには、公式イベント告知・フライヤーの時刻根拠を確認してください。開始〜終了の時間帯はOPEN/CLOSEへ登録し、STARTへは登録しません。');
-    }
-    if (closeTimeInput.value && !/^(?:[01]\d|2\d):[0-5]\d$/u.test(closeTimeInput.value)) throw new Error('CLOSEは00:00〜29:59のHH:MM形式で入力してください。');
-};
+const normalizeIdentity = (value) => String(value || '').normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
 
 const getSelectedServiceTypes = () => normalizeServiceTypes(
     serviceTypeInputs.filter((input) => input.checked).map((input) => input.value)
@@ -187,13 +167,10 @@ const formatDate = (date) => {
     return `${Number(year)}年${Number(month)}月${Number(day)}日(${weekdays[value.getUTCDay()]})`;
 };
 const formatDateTime = (dateTime) => dateTime ? new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(dateTime)) : '';
-const toLocalDateTimeInput = (dateTime) => {
-    if (!dateTime) return '';
-    const date = new Date(dateTime);
-    const pad = (number) => String(number).padStart(2, '0');
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-};
-const toIsoDateTime = (localDateTime) => localDateTime ? new Date(localDateTime).toISOString() : null;
+const toLocalDateTimeInput = (dateTime) => dateTime
+    ? new Date(Date.parse(dateTime) + 9 * 60 * 60 * 1000).toISOString().slice(0, 16)
+    : '';
+const toIsoDateTime = (localDateTime) => localDateTime ? new Date(localDateTime + '+09:00').toISOString() : null;
 
 const normalizeSlug = (value) => value
     .normalize('NFKD')
@@ -293,21 +270,9 @@ const updatePublicationControls = () => {
     const pendingForm = candidate || creatingCandidate;
     publicationModeField.classList.toggle('hidden', candidate);
     publicationMode.disabled = candidate;
-    lifecycleStatusInput.disabled = pendingForm;
-    standardPublicImageChoice.classList.toggle('hidden', pendingForm);
-    pendingImageOmitChoice.classList.toggle('hidden', !pendingForm);
-    omitPublicImageInput.disabled = !pendingForm;
+    publicationMode.querySelector('[value="pending"]').disabled = editingPost?.is_published === true;
     candidateContext.classList.toggle('hidden', !candidate);
     candidateActions.classList.toggle('hidden', !candidate);
-    const publishedFlyer = canAddPublishedFlyer(editingPost);
-    savePublishedFlyerButton.classList.toggle('hidden', !publishedFlyer);
-    savePublishedFlyerButton.textContent = publishedFlyer && editingPost.flyer_path
-        ? '保存済み画像を掲載' : '画像だけ追加';
-    const supportsOwnerRef = Object.hasOwn(editingPost || posts[0] || {}, 'image_owner_instruction_ref');
-    publishedFlyerEvidence.classList.toggle('hidden', !(publishedFlyer || (pendingForm && supportsOwnerRef)));
-    if (pendingForm) {
-        lifecycleStatusInput.value = 'upcoming';
-    }
     if (candidate) {
         publicationMode.value = 'draft';
         candidateHash.textContent = `候補ハッシュ：${editingPost.candidate_hash || '再読み込みが必要です'}`;
@@ -330,19 +295,18 @@ const resetPostForm = () => {
     editingPost = null;
     candidateFormDirty = false;
     postForm.reset();
+    releaseLocalPreview();
+    selectedFlyer = null;
     eventTypeInput.value = '';
     loadClassification();
     publicationMode.value = 'draft';
     publicationMode.disabled = false;
     lifecycleStatusInput.disabled = false;
-    omitPublicImageInput.checked = false;
     templateSelect.value = '';
     updatePublicationControls();
     prepareNewSlug();
     flyerPreview.removeAttribute('src');
     flyerPreview.classList.add('hidden');
-    reviewImagePreview.removeAttribute('src');
-    reviewImagePreview.classList.add('hidden');
     formTitle.textContent = '新しい掲載ページを追加';
     cancelEdit.classList.add('hidden');
     clearMessage(postStatus);
@@ -355,19 +319,9 @@ const setPreview = (source) => {
     flyerPreview.classList.remove('hidden');
 };
 
-const setReviewImagePreview = (source) => {
-    if (!source) {
-        reviewImagePreview.removeAttribute('src');
-        reviewImagePreview.classList.add('hidden');
-        return;
-    }
-    reviewImagePreview.src = source;
-    reviewImagePreview.classList.remove('hidden');
-};
-
 const uploadFlyer = async (file) => {
     if (!file) return null;
-    const safeExtension = await validateFlyerFile(file);
+    const safeExtension = file.name.split('.').at(-1);
     const filename = `${Date.now()}-${crypto.randomUUID()}.${safeExtension}`;
     const path = `flyers/${filename}`;
     const { error } = await supabase.storage.from(WORKS_BUCKET).upload(path, file, { cacheControl: '31536000', contentType: file.type, upsert: false });
@@ -380,89 +334,42 @@ const fileSha256 = async (file) => {
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 };
 
-const updatePublishedFlyer = async (post, imageFields, newPath = null) => {
-    const { data, error } = await supabase.from('work_posts').update(imageFields)
-        .eq('id', post.id).eq('is_published', true).eq('use_image_on_public_page', false)
-        .is('publication_review_status', null).eq('updated_at', post.updated_at)
-        .select('id,slug,is_published,updated_at,flyer_path,public_image_sha256,public_image_source_url,image_usage_status,use_image_on_public_page,image_owner_instruction_ref,image_publication_confirmed_by')
-        .maybeSingle();
-    if (error) throw error;
-    if (!data) {
-        // A successful response with zero matched rows confirms this upload was never attached.
-        if (newPath) await supabase.storage.from(WORKS_BUCKET).remove([newPath]);
-        throw new Error('掲載状態が変わりました。最新の投稿を読み直してください。');
-    }
-    return data;
-};
-
-const addPublishedFlyer = async (post, file, { sourceUrl, alt, instructionRef, expectedSha, rights }) => {
-    if (!canAddPublishedFlyer(post) || !post.updated_at) throw new Error('公開済みで掲載画像のない投稿を開いてください。');
-    if (!['unknown', 'confirmed'].includes(rights)) throw new Error('明示的な画像利用制限があります。');
-    if (post.flyer_path) {
-        return publishStoredFlyer({ client: supabase, bucket: WORKS_BUCKET, post, file,
-            sourceUrl, instructionRef, expectedSha, rights });
-    }
-    if (!instructionRef || !sourceUrl || !/^[a-f0-9]{64}$/.test(expectedSha)) {
-        throw new Error('採用指示の参照・画像出典・SHA-256を入力してください。');
-    }
-    const actor = await readWorksAdministrator(supabase);
-    if (actor.status !== 'ready') throw new Error('WORKS管理者権限を確認できません。');
+const storeFlyer = async (file) => {
     const sha256 = await fileSha256(file);
-    if (sha256 !== expectedSha) throw new Error('ファイルがOwner採用画像のSHA-256と一致しません。');
-    await validateFlyerFile(file);
-
-    let stored = post;
-    if (!post.flyer_path) {
-        const path = await uploadFlyer(file);
-        stored = await updatePublishedFlyer(post, {
-            flyer_path: path,
-            flyer_alt: alt,
-            public_image_source_url: sourceUrl,
-            public_image_sha256: sha256,
-            image_owner_instruction_ref: instructionRef
-        }, path);
+    const path = await uploadFlyer(file);
+    const stored = await supabase.storage.from(WORKS_BUCKET).download(path);
+    if (stored.error || !stored.data || await fileSha256(stored.data) !== sha256) {
+        throw new Error('Storageの保存画像が選択した画像と一致しません。');
     }
-    if (stored.public_image_source_url !== sourceUrl || stored.public_image_sha256 !== sha256
-        || stored.image_owner_instruction_ref !== instructionRef) {
-        throw new Error('保存済み画像または採用指示が一致しません。');
-    }
-
-    const { data: savedBytes, error } = await supabase.storage.from(WORKS_BUCKET).download(stored.flyer_path);
-    if (error) throw error;
-    if (!savedBytes || await fileSha256(savedBytes) !== sha256) {
-        throw new Error('Storageの保存画像が選択画像と一致しません。');
-    }
-    const visible = await updatePublishedFlyer(stored, {
-        image_usage_status: rights,
-        use_image_on_public_page: true
-    });
-    if (visible.is_published !== true || visible.use_image_on_public_page !== true || visible.image_usage_status !== rights
-        || visible.flyer_path !== stored.flyer_path || visible.public_image_sha256 !== sha256
-        || visible.public_image_source_url !== sourceUrl || visible.image_owner_instruction_ref !== instructionRef
-        || visible.image_publication_confirmed_by !== actor.user.id) {
-        throw new Error('画像の掲載設定を確認できませんでした。最新の投稿を確認してください。');
-    }
-    return visible;
+    return { path, sha256 };
 };
 
-const fetchReviewImageFile = async (post) => {
+const requestReviewImage = async (body) => {
     const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.access_token) throw new Error('ログイン状態を確認できません。再ログインしてください。');
+    if (!session?.access_token) throw new Error('ログイン状態を確認できません。');
     const response = await fetch('/api/work-review-image', {
         method: 'POST',
         headers: {
-            authorization: `Bearer ${session.access_token}`,
+            authorization: 'Bearer ' + session.access_token,
             'content-type': 'application/json'
         },
-        body: JSON.stringify({ id: post.id, candidate_hash: post.candidate_hash })
+        body: JSON.stringify(body)
     });
-    if (response.status === 409) throw new Error('候補または画像が更新されています。最新の公開待ち一覧を再確認してください。');
-    if (!response.ok) throw new Error('一覧のフライヤーを安全に取得できませんでした。公開処理を停止しました。');
-    const contentType = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const extension = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' })[contentType];
-    if (!extension) throw new Error('確認用フライヤーの形式を確認できません。画像は掲載していません。');
-    const blob = await response.blob();
-    const file = new File([blob], `review-flyer.${extension}`, { type: contentType });
+    if (response.status === 409) throw new Error('候補または画像が更新されています。一覧を読み直してください。');
+    if (!response.ok) throw new Error('画像を取得できませんでした。画像ファイルを選択して保存できます。');
+    return response;
+};
+
+const fetchFlyer = async (url) => {
+    try { return await fetchFlyerByUrl(url); }
+    catch {
+        return fetchFlyerByUrl(url, () => requestReviewImage({ image_url: url }));
+    }
+};
+
+const fetchReviewImageFile = async (post) => {
+    const response = await requestReviewImage({ id: post.id, candidate_hash: post.candidate_hash });
+    const file = await response.blob();
     const sha256 = await fileSha256(file);
     const expectedHash = response.headers.get('x-ara-image-sha256');
     if (!expectedHash || expectedHash !== sha256) throw new Error('確認用フライヤーの整合性を確認できません。画像は掲載していません。');
@@ -506,7 +413,6 @@ const copyFromPost = (id) => {
     openTimeInput.value = toTimeInput(source.open_time);
     startTimeInput.value = toTimeInput(source.start_time);
     closeTimeInput.value = toCloseTimeInput(source.close_time);
-    timeEvidenceConfirmedInput.checked = false;
     lifecycleStatusInput.value = source.lifecycle_status === 'upcoming' ? 'upcoming' : 'completed';
     loadClassification(source);
     $('#post-venue').value = source.venue || '';
@@ -515,24 +421,17 @@ const copyFromPost = (id) => {
     venueAddressInput.value = source.venue_address || '';
     organizerNameInput.value = source.organizer_name || '';
     officialAnnouncementUrlInput.value = source.official_announcement_url || '';
-    announcementConfirmedOnInput.value = source.announcement_confirmed_on || '';
     $('#post-description').value = source.description || '';
-    flyerAltInput.value = source.flyer_alt || '';
+    flyerAltInput.value = '';
     seoTitleInput.value = '';
     metaDescriptionInput.value = '';
     reviewImageUrlInput.value = '';
-    imageSourceUrlInput.value = '';
-    reviewImageMethodInput.value = '';
-    imageOwnerRefInput.value = '';
-    imageExpectedShaInput.value = '';
-    imageUsageStatusInput.value = 'unknown';
-    usePublicImageInput.checked = false;
-    omitPublicImageInput.checked = false;
-    setReviewImagePreview('');
     prepareNewSlug();
     publicationMode.value = 'draft';
     publishAtInput.value = '';
     flyerInput.value = '';
+    releaseLocalPreview();
+    selectedFlyer = null;
     setPreview('');
     formTitle.textContent = '過去の投稿を元に新しい掲載ページを追加';
     cancelEdit.classList.remove('hidden');
@@ -541,12 +440,6 @@ const copyFromPost = (id) => {
     templateSelect.value = '';
     postForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
 };
-
-const imageUsageLabel = (value) => ({
-    confirmed: { label: '画像利用確認済み', className: 'confirmed' },
-    not_permitted: { label: '公開画像に使用しない', className: 'not-permitted' },
-    unknown: { label: '画像利用未確認', className: 'unknown' }
-}[value] || { label: '画像利用未確認', className: 'unknown' });
 
 const releasePendingDisplayedImages = () => {
     pendingImageUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -624,9 +517,9 @@ const renderPendingPosts = () => {
         status.textContent = '公開待ち';
         title.append(status);
         const usageBadge = document.createElement('span');
-        const imageOmitted = post.image_usage_status === 'not_permitted' && !post.image_owner_instruction_ref;
-        usageBadge.className = `status status--${imageOmitted ? 'not-permitted' : 'confirmed'}`;
-        usageBadge.textContent = imageOmitted ? '画像なしで公開' : post.use_image_on_public_page ? '掲載画像あり' : hasImageCandidate ? '画像候補あり' : '画像なし';
+        const restricted = post.image_usage_status === 'not_permitted';
+        usageBadge.className = `status status--${restricted ? 'not-permitted' : 'confirmed'}`;
+        usageBadge.textContent = restricted ? '画像利用制限あり' : post.use_image_on_public_page ? '掲載画像あり' : hasImageCandidate ? '画像候補あり' : '画像なし';
         title.append(usageBadge);
         const performer = document.createElement('p');
         performer.className = 'pending-meta';
@@ -655,7 +548,7 @@ const renderPendingPosts = () => {
         edit.className = 'button button--secondary'; edit.type = 'button'; edit.textContent = '編集';
         edit.addEventListener('click', () => beginEdit(post.id));
         const publish = document.createElement('button');
-        publish.className = 'button'; publish.type = 'button'; publish.textContent = '公開手順を開く';
+        publish.className = 'button'; publish.type = 'button'; publish.textContent = 'この公演を正式公開';
         publish.addEventListener('click', () => publishPendingCandidate(post.id));
         actions.append(preview, edit, publish);
         row.append(imageContainer, body, actions);
@@ -758,15 +651,14 @@ const beginEdit = (id) => {
     editingPost = posts.find((post) => post.id === id);
     if (!editingPost) return;
     flyerInput.value = '';
-    imageOwnerRefInput.value = editingPost.image_owner_instruction_ref || '';
-    imageExpectedShaInput.value = editingPost.image_owner_instruction_ref ? editingPost.public_image_sha256 || '' : '';
+    releaseLocalPreview();
+    selectedFlyer = null;
     candidateFormDirty = false;
     $('#post-title').value = editingPost.title;
     $('#post-date').value = editingPost.event_date || '';
     openTimeInput.value = toTimeInput(editingPost.open_time);
     startTimeInput.value = toTimeInput(editingPost.start_time);
     closeTimeInput.value = toCloseTimeInput(editingPost.close_time);
-    timeEvidenceConfirmedInput.checked = false;
     lifecycleStatusInput.value = editingPost.lifecycle_status === 'upcoming' ? 'upcoming' : 'completed';
     loadClassification(editingPost);
     $('#post-venue').value = editingPost.venue || '';
@@ -775,23 +667,16 @@ const beginEdit = (id) => {
     venueAddressInput.value = editingPost.venue_address || '';
     organizerNameInput.value = editingPost.organizer_name || '';
     officialAnnouncementUrlInput.value = editingPost.official_announcement_url || '';
-    announcementConfirmedOnInput.value = editingPost.announcement_confirmed_on || '';
     $('#post-description').value = editingPost.description || '';
     flyerAltInput.value = editingPost.flyer_alt || '';
     seoTitleInput.value = editingPost.seo_title || '';
     metaDescriptionInput.value = editingPost.meta_description || '';
     reviewImageUrlInput.value = editingPost.review_image_url || '';
-    imageSourceUrlInput.value = editingPost.public_image_source_url || editingPost.review_image_url || '';
-    reviewImageMethodInput.value = editingPost.review_image_acquisition_method || '';
-    imageUsageStatusInput.value = editingPost.image_usage_status || 'unknown';
-    usePublicImageInput.checked = editingPost.use_image_on_public_page !== false;
-    omitPublicImageInput.checked = isPendingCandidate(editingPost) && editingPost.image_usage_status === 'not_permitted';
     prepareExistingSlug(editingPost.slug);
     publicationMode.value = !editingPost.is_published ? 'draft' : (editingPost.publish_at && new Date(editingPost.publish_at).getTime() > Date.now() ? 'scheduled' : 'now');
     publishAtInput.value = toLocalDateTimeInput(editingPost.publish_at);
     templateSelect.value = '';
     setPreview(fileUrl(editingPost.flyer_path));
-    setReviewImagePreview(editingPost.review_image_url || '');
     formTitle.textContent = isPendingCandidate(editingPost)
         ? '公開待ち候補を編集'
         : editingPost.lifecycle_status === 'upcoming' ? '開催予定を編集' : '実績を編集';
@@ -847,94 +732,33 @@ const previewPendingCandidate = async (id) => {
     }
 };
 
-const prepareCandidateImageForPublication = async (post, useImage, displayed) => {
-    if (!useImage) {
-        if (post.image_owner_instruction_ref) throw new Error('Owner採用画像が指定されています。画像なしへの変更は停止しました。');
-        if (post.use_image_on_public_page === false && post.image_usage_status === 'not_permitted') return post;
-        const { data, error } = await supabase.from('work_posts').update({
-            image_usage_status: 'not_permitted',
-            use_image_on_public_page: false
-        }).eq('id', post.id).eq('candidate_hash', post.candidate_hash)
-            .eq('publication_review_status', PENDING_STATUS).eq('is_published', false)
-            .select('*').maybeSingle();
-        if (error) throw error;
-        if (!data) throw new Error('候補が更新されています。最新内容を再確認してください。');
-        return data;
-    }
-    if (!displayed || displayed.candidateHash !== post.candidate_hash) {
-        throw new Error('一覧で確認したフライヤーの状態が古くなっています。最新の一覧を再確認してください。');
-    }
-    const rights = post.image_usage_status || 'unknown';
-    if (rights === 'not_permitted') throw new Error('画像に利用禁止・制限が記録されています。');
-    if (post.image_owner_instruction_ref && (!post.public_image_source_url || post.public_image_sha256 !== displayed.sha256)) {
-        throw new Error('Owner採用画像のSHA-256と一致しません。');
-    }
-    if (rights !== 'confirmed' && !post.image_owner_instruction_ref) {
-        throw new Error('Ownerの採用指示または第三者許諾の確認記録が必要です。');
-    }
-    if (displayed.origin === 'storage') {
-        if (!post.flyer_path || post.public_image_sha256 !== displayed.sha256) {
-            throw new Error('一覧のフライヤーとStorage画像が一致しません。公開を停止しました。');
-        }
-        if (post.use_image_on_public_page && post.image_publication_confirmed_at && post.image_publication_confirmed_by) return post;
-        // Uploads invalidate image approval. The final publish action confirms
-        // the exact displayed Storage bytes without uploading another copy.
-        const { data, error } = await supabase.from('work_posts').update({
-            image_usage_status: rights,
-            use_image_on_public_page: true
-        })
-            .eq('id', post.id)
-            .eq('candidate_hash', post.candidate_hash)
-            .eq('publication_review_status', PENDING_STATUS)
-            .eq('is_published', false)
-            .select('*')
-            .maybeSingle();
-        if (error) throw error;
-        if (!data) throw new Error('候補が更新されています。最新内容を再確認してください。');
-        return data;
-    }
-    if (post.use_image_on_public_page && post.flyer_path) {
-        throw new Error('一覧のフライヤーとStorage画像が一致しません。公開を停止しました。');
-    }
+const prepareCandidateImageForPublication = async (post) => {
+    if (post.image_usage_status === 'not_permitted') throw new Error('画像に利用制限が記録されています。');
+    if (post.use_image_on_public_page && post.flyer_path && post.public_image_sha256
+        && post.image_publication_confirmed_at && post.image_publication_confirmed_by) return post;
 
-    setMessage(postStatus, '一覧で確認したフライヤーをARA-TECH側Storageへ保存しています。');
-    const uploadedPath = await uploadFlyer(displayed.file);
+    const displayed = await fetchReviewImageFile(post);
+    if (post.public_image_sha256 && post.public_image_sha256 !== displayed.sha256) {
+        throw new Error('保存済み候補の画像と一致しません。');
+    }
+    const file = await normalizeFlyer(displayed.file);
+    const replacing = displayed.origin !== 'storage';
+    const { path, sha256 } = replacing
+        ? await storeFlyer(file)
+        : { path: post.flyer_path, sha256: displayed.sha256 };
     const { data, error } = await supabase.from('work_posts').update({
-        flyer_path: uploadedPath,
-        flyer_alt: post.flyer_alt || `${post.title}のフライヤー`,
-        use_image_on_public_page: false,
+        flyer_path: path,
+        flyer_alt: post.flyer_alt || post.title + 'のフライヤー',
         review_image_url: null,
-        public_image_source_url: displayed.origin === 'review' && !post.image_owner_instruction_ref
-            ? post.review_image_url : post.public_image_source_url,
-        public_image_sha256: displayed.sha256
-    })
-        .eq('id', post.id)
-        .eq('candidate_hash', post.candidate_hash)
-        .eq('publication_review_status', PENDING_STATUS)
-        .eq('is_published', false)
-        .select('*')
-        .maybeSingle();
-    if (error) throw error;
-    if (!data) {
-        await supabase.storage.from(WORKS_BUCKET).remove([uploadedPath]);
-        throw new Error('候補が更新されています。最新内容を再確認してください。');
-    }
-    // The database resets visibility on identity changes. Confirm the newly staged image
-    // against its new hash before making it eligible for formal publication.
-    const storedImage = await supabase.storage.from(WORKS_BUCKET).download(data.flyer_path);
-    if (storedImage.error || !storedImage.data || await fileSha256(storedImage.data) !== displayed.sha256) {
-        throw new Error('Storageの保存画像が選択画像と一致しません。');
-    }
-    const confirmation = await supabase.from('work_posts').update({
-        image_usage_status: rights,
+        public_image_source_url: post.public_image_source_url || post.review_image_url || null,
+        public_image_sha256: sha256,
         use_image_on_public_page: true
-    }).eq('id', data.id).eq('candidate_hash', data.candidate_hash)
+    }).eq('id', post.id).eq('candidate_hash', post.candidate_hash)
         .eq('publication_review_status', PENDING_STATUS).eq('is_published', false)
         .select('*').maybeSingle();
-    if (confirmation.error || !confirmation.data) {
-        throw new Error('画像を仮保存しました。一覧を読み直して同じ画像の手順を再開してください。');
-    }
-    return confirmation.data;
+    if (error) throw error;
+    if (!data) throw new Error('候補が更新されました。最新の一覧を読み直してください。');
+    return data;
 };
 
 const checkPublicationCandidate = (post) => editingPost?.id === post.id && candidateFormDirty
@@ -942,7 +766,7 @@ const checkPublicationCandidate = (post) => editingPost?.id === post.id && candi
 
 const publishPendingCandidate = (id) => {
     const post = posts.find((item) => item.id === id);
-    if (isPendingCandidate(post)) publicationPanel.open(post);
+    if (isPendingCandidate(post)) return publicationPanel.publish(post);
 };
 
 const rejectPendingCandidate = async (id) => {
@@ -1002,11 +826,6 @@ if (!isSupabaseConfigured) {
             await loadPosts();
         },
         prepareImage: prepareCandidateImageForPublication,
-        readReviewImage: async (post) => {
-            const image = await fetchReviewImageFile(post);
-            await validateFlyerFile(image.file);
-            return { ...image, candidateHash: post.candidate_hash };
-        },
         canProceed: checkPublicationCandidate, workUrl
     });
     prepareNewSlug();
@@ -1024,53 +843,23 @@ if (!isSupabaseConfigured) {
         await showDashboard(data.user);
     });
 
-    flyerInput.addEventListener('change', () => {
-        const file = flyerInput.files?.[0];
-        if (file && (isPendingCandidate(editingPost) || isCreatingPendingCandidate())) omitPublicImageInput.checked = false;
-        setPreview(file ? URL.createObjectURL(file) : editingPost ? fileUrl(editingPost.flyer_path) : '');
-    });
-    savePublishedFlyerButton.addEventListener('click', async () => {
-        const post = editingPost;
-        const file = flyerInput.files?.[0];
-        if (saveButton.disabled || savePublishedFlyerButton.disabled) return;
-        if (!canAddPublishedFlyer(post)) return;
-        if (!file && !post.flyer_path) {
-            setMessage(postStatus, 'Ownerが採用した画像ファイルを選択してください。', 'error');
-            return;
+    const dropZone = $('#flyer-drop-zone');
+    const selectFlyer = (file) => {
+        selectedFlyer = file || null;
+        releaseLocalPreview();
+        if (file) {
+            localPreviewUrl = URL.createObjectURL(file);
+            if (isPendingCandidate(editingPost)) candidateFormDirty = true;
         }
-        saveButton.disabled = true;
-        savePublishedFlyerButton.disabled = true;
-        try {
-            const source = imageSourceUrl(imageSourceUrlInput.value.trim());
-            if (!source) throw new Error('画像の出典URLを入力してください。');
-            const alt = flyerAltInput.value.trim() || `${post.title}のフライヤー`;
-            const saved = await addPublishedFlyer(post, file, {
-                sourceUrl: source,
-                alt,
-                instructionRef: imageOwnerRefInput.value.trim(),
-                expectedSha: imageExpectedShaInput.value.trim().toLowerCase(),
-                rights: imageUsageStatusInput.value
-            });
-            await loadPosts();
-            if (editingPost === post) resetPostForm();
-            setMessage(postStatus, `画像を保存しました。公開URL：${workUrl(saved.slug)}`);
-        } catch (error) {
-            await loadPosts();
-            if (editingPost === post) beginEdit(post.id);
-            setMessage(postStatus, error.message || '画像を保存できませんでした。', 'error');
-        } finally {
-            saveButton.disabled = false;
-            savePublishedFlyerButton.disabled = false;
-        }
-    });
-    reviewImageUrlInput.addEventListener('input', () => setReviewImagePreview(reviewImageUrlInput.value.trim()));
-    imageUsageStatusInput.addEventListener('change', () => {
-        if (!isPendingCandidate(editingPost) && imageUsageStatusInput.value === 'not_permitted') usePublicImageInput.checked = false;
-    });
-    omitPublicImageInput.addEventListener('change', () => {
-        if (isPendingCandidate(editingPost) || isCreatingPendingCandidate()) {
-            usePublicImageInput.checked = false;
-        }
+        setPreview(localPreviewUrl || fileUrl(editingPost?.flyer_path));
+    };
+    flyerInput.addEventListener('change', () => selectFlyer(flyerInput.files?.[0]));
+    dropZone.addEventListener('dragover', (event) => event.preventDefault());
+    dropZone.addEventListener('drop', (event) => {
+        event.preventDefault();
+        if (saveButton.disabled || event.dataTransfer.files.length !== 1) return;
+        flyerInput.value = '';
+        selectFlyer(event.dataTransfer.files[0]);
     });
 
     templateSelect.addEventListener('change', () => copyFromPost(templateSelect.value));
@@ -1115,89 +904,89 @@ if (!isSupabaseConfigured) {
 
     postForm.addEventListener('submit', async (event) => {
         event.preventDefault();
-        if (saveButton.disabled || savePublishedFlyerButton.disabled) return;
+        if (saveButton.disabled) return;
         clearMessage(postStatus);
-        const selectedFile = flyerInput.files?.[0];
         const title = $('#post-title').value.trim();
         const eventType = eventTypeInput.value;
         const pendingCandidate = isPendingCandidate(editingPost) || isCreatingPendingCandidate();
-        const pendingImageOmitted = pendingCandidate && omitPublicImageInput.checked;
         if (!title) { setMessage(postStatus, 'イベント名を入力してください。', 'error'); return; }
         if (!isAllowedEventType(eventType)) { setMessage(postStatus, 'イベント種別を選択してください。', 'error'); return; }
         const serviceTypes = getSelectedServiceTypes();
         if (!serviceTypes.length) { setMessage(postStatus, '担当業務を1件以上選択してください。', 'error'); return; }
         const lifecycleStatus = lifecycleStatusInput.value === 'upcoming' ? 'upcoming' : 'completed';
-        const isPublishing = !pendingCandidate && publicationMode.value !== 'draft';
+        const isPublishing = !pendingCandidate && ['now', 'scheduled'].includes(publicationMode.value);
         const reviewImageUrl = reviewImageUrlInput.value.trim();
-        if (reviewImageUrl) {
-            try {
-                if (new URL(reviewImageUrl).protocol !== 'https:') throw new Error();
-            } catch {
-                setMessage(postStatus, '管理画面の確認用画像URLはHTTPSのURLを入力してください。', 'error');
-                return;
-            }
-        }
-        const keepOwnerSelectedImage = Boolean(editingPost?.image_owner_instruction_ref && !selectedFile
-            && imageSourceUrlInput.value.trim() === (editingPost.public_image_source_url || ''));
-        if (!pendingCandidate && usePublicImageInput.checked && imageUsageStatusInput.value !== 'confirmed'
-            && !(keepOwnerSelectedImage && imageUsageStatusInput.value === 'unknown')) {
-            setMessage(postStatus, '公開ページで画像を使用する場合は、第三者の転載許諾または既存のOwner採用画像の記録を確認してください。', 'error');
-            return;
-        }
-        const ownerRef = pendingCandidate ? imageOwnerRefInput.value.trim() : '';
-        const expectedSha = imageExpectedShaInput.value.trim().toLowerCase();
-        if (ownerRef && (!Object.hasOwn(editingPost || posts[0] || {}, 'image_owner_instruction_ref')
-            || pendingImageOmitted || !/^[a-f0-9]{64}$/.test(expectedSha) || !imageSourceUrlInput.value.trim()
-            || (!selectedFile && !reviewImageUrl && !editingPost?.flyer_path))) {
-            setMessage(postStatus, '採用画像の出典・SHA-256とファイルまたは確認用URLを入力してください。採用済みの画像は省略できません。', 'error');
-            return;
-        }
-        if (pendingCandidate && selectedFile && (imageUsageStatusInput.value === 'not_permitted'
-            || (!ownerRef && imageUsageStatusInput.value !== 'confirmed'))) {
-            setMessage(postStatus, '画像の採用指示、第三者許諾、利用制限を確認してください。', 'error');
-            return;
-        }
-        if (pendingImageOmitted && selectedFile) {
-            setMessage(postStatus, '画像を差し替える場合は「画像を掲載しない」を解除してください。', 'error');
+        const previous = editingPost;
+        if ((isPublishing || pendingCandidate) && !$('#post-date').value) {
+            setMessage(postStatus, '開催日を入力してください。', 'error');
             return;
         }
         if (lifecycleStatus === 'upcoming' && (isPublishing || pendingCandidate)) {
             const officialUrl = officialAnnouncementUrlInput.value.trim();
             let officialUrlIsValid = false;
             try { officialUrlIsValid = new URL(officialUrl).protocol === 'https:'; } catch { officialUrlIsValid = false; }
-            if (!performerNameInput.value.trim() || !$('#post-date').value || !$('#post-venue').value.trim() || !areaInput.value.trim() || !serviceTypes.length || !announcementConfirmedOnInput.value || !officialUrlIsValid) {
-                setMessage(postStatus, '開催予定を公開するには、アーティスト名またはイベント名・開催日・会場・地域・担当内容・HTTPSの公式告知URL・告知解禁確認日が必要です。', 'error');
+            if (!$('#post-date').value || !$('#post-venue').value.trim() || !areaInput.value.trim() || !serviceTypes.length || !officialUrlIsValid) {
+                setMessage(postStatus, '開催予定を公開するには、アーティスト名またはイベント名・開催日・会場・地域・担当内容・HTTPSの公式告知URLが必要です。', 'error');
                 return;
             }
             const todayText = getJstDateString();
-            if (announcementConfirmedOnInput.value > todayText) {
-                setMessage(postStatus, '告知解禁確認日に未来の日付は指定できません。', 'error');
-                return;
-            }
             if ($('#post-date').value < todayText) {
                 setMessage(postStatus, '開催予定の開催日に過去の日付は指定できません。終了済みとして登録してください。', 'error');
                 return;
             }
         }
-        if (publicationMode.value === 'scheduled' && !publishAtInput.value) {
+        if (!pendingCandidate && publicationMode.value === 'scheduled' && !publishAtInput.value) {
             setMessage(postStatus, '予約投稿では、公開日時を入力してください。', 'error');
             return;
         }
-        if (publicationMode.value === 'scheduled' && new Date(publishAtInput.value).getTime() <= Date.now()) {
+        if (!pendingCandidate && publicationMode.value === 'scheduled' && Date.parse(toIsoDateTime(publishAtInput.value)) <= Date.now()) {
             setMessage(postStatus, '予約投稿の公開日時は、現在より未来の日時を指定してください。', 'error');
             return;
         }
         saveButton.disabled = true;
-        let uploadedFlyerPath = null;
         try {
-            let file = selectedFile;
-            let publicImageSha256 = editingPost?.public_image_sha256 || null;
-            if (file) {
-                publicImageSha256 = await fileSha256(file);
-                if (ownerRef && publicImageSha256 !== expectedSha) throw new Error('ファイルがOwner採用画像と一致しません。');
-            } else if (ownerRef && editingPost?.flyer_path && !reviewImageUrl && editingPost.public_image_sha256 !== expectedSha) {
-                throw new Error('保存済み画像がOwner採用画像と一致しません。');
+            let replacement;
+            let imageProblem;
+            const importUrl = reviewImageUrl && (!previous?.flyer_path || reviewImageUrl !== previous.review_image_url);
+            const officialUrl = officialAnnouncementUrlInput.value.trim();
+            let sourceUrl = previous?.public_image_source_url || null;
+            if (!previous && $('#post-date').value && posts.some((post) => post.event_date === $('#post-date').value
+                && normalizeIdentity(post.title) === normalizeIdentity(title)
+                && normalizeIdentity(post.venue) === normalizeIdentity($('#post-venue').value))) {
+                throw new Error('同じ公演名・開催日・会場の投稿が登録されています。既存の投稿を開いてください。');
             }
+            if (selectedFlyer || importUrl) {
+                try {
+                    const source = imageSourceUrl(reviewImageUrl || officialUrl);
+                    const raw = selectedFlyer || await fetchFlyer(source);
+                    const file = await normalizeFlyer(raw);
+                    if (previous?.image_usage_status === 'not_permitted') {
+                        throw new Error('この投稿には画像利用制限が記録されています。');
+                    }
+                    replacement = await storeFlyer(file);
+                    sourceUrl = source;
+                } catch (error) {
+                    imageProblem = error.message || '画像を取得・検証できませんでした。';
+                }
+            }
+            const flyerPath = replacement?.path || previous?.flyer_path || '';
+            const useImage = Boolean(replacement || previous?.use_image_on_public_page);
+            const imageSha = replacement?.sha256 || previous?.public_image_sha256 || null;
+            const rights = replacement || !previous ? 'unknown' : previous.image_usage_status;
+            if (isPublishing && !previous?.is_published) {
+                if (!flyerPath || !imageSha || !useImage || rights === 'not_permitted') {
+                    imageProblem ||= '公開・予約には正常なフライヤー画像が必要です。';
+                } else if (!replacement) {
+                    const saved = await supabase.storage.from(WORKS_BUCKET).download(flyerPath);
+                    try {
+                        if (saved.error || await fileSha256(saved.data) !== imageSha) throw new Error();
+                        await normalizeFlyer(saved.data);
+                    } catch {
+                        imageProblem ||= '保存済みフライヤーを検証できませんでした。';
+                    }
+                }
+            }
+            if (imageProblem && previous?.is_published) throw new Error(imageProblem);
             const normalizedSlug = normalizeSlug(slugInput.value || generatedSlug());
             if (!hasValidSlug(normalizedSlug)) throw new Error('公開URLは半角小文字・数字・ハイフンだけで入力してください。');
             const slug = !editingPost && !slugWasEdited
@@ -1209,50 +998,22 @@ if (!isSupabaseConfigured) {
             slugInput.value = slug;
             updateSlugPreview();
 
-            uploadedFlyerPath = file ? await uploadFlyer(file) : null;
-            // The existing production schema stores "no public flyer" as an empty string
-            // because flyer_path predates optional images and remains NOT NULL.
-            const flyerPath = uploadedFlyerPath || editingPost?.flyer_path || '';
-            const reviewImageChanged = pendingCandidate && reviewImageUrl !== (editingPost?.review_image_url || '');
-            const canReuseStoredCandidate = pendingCandidate && !pendingImageOmitted && !reviewImageChanged
-                && Boolean(editingPost?.flyer_path && editingPost?.public_image_sha256);
-            const pendingUsesStoredImage = pendingCandidate && !pendingImageOmitted && Boolean(file || canReuseStoredCandidate);
-            const isPublished = !pendingCandidate && publicationMode.value !== 'draft';
+            const isPublished = isPublishing && !imageProblem;
             const artistPaSelected = serviceTypes.includes('artist_pa_operation');
             const artistTargetSelected = artistPaSelected || serviceTypes.includes('local_touring_pa_support');
             const operationArtists = artistTargetSelected ? operationArtistsInput.value.trim() || null : null;
-            assertTimeEvidence();
-            const publicImageSourceUrl = imageSourceUrl(
-                (!ownerRef && !file && reviewImageChanged && reviewImageUrl ? reviewImageUrl : imageSourceUrlInput.value.trim())
-                || reviewImageUrl || (!file && editingPost?.public_image_source_url) || ''
-            );
-            const imageConfirmation = pendingCandidate
-                ? {
-                    image_usage_status: pendingImageOmitted ? 'not_permitted' : imageUsageStatusInput.value,
-                    use_image_on_public_page: pendingUsesStoredImage && !ownerRef
-                }
-                : resolveImageConfirmation({
-                    previousPost: editingPost,
-                    nextImage: {
-                        flyer_path: flyerPath,
-                        public_image_source_url: publicImageSourceUrl,
-                        public_image_sha256: publicImageSha256
-                    },
-                    requestedStatus: imageUsageStatusInput.value,
-                    requestedPublicUse: usePublicImageInput.checked
-                });
             const payload = {
                 title, slug, event_date: $('#post-date').value || null, event_type: eventType,
                 lifecycle_status: lifecycleStatus,
                 open_time: openTimeInput.value || null,
                 start_time: startTimeInput.value || null,
                 close_time: closeTimeInput.value || null,
-                performer_name: performerNameInput.value.trim() || null,
+                performer_name: performerNameInput.value.trim() || (lifecycleStatus === 'upcoming' ? title : null),
                 area: areaInput.value.trim() || null,
                 venue_address: venueAddressInput.value.trim() || null,
                 organizer_name: organizerNameInput.value.trim() || null,
                 official_announcement_url: officialAnnouncementUrlInput.value.trim() || null,
-                announcement_confirmed_on: announcementConfirmedOnInput.value || null,
+                announcement_confirmed_on: previous?.announcement_confirmed_on || (isPublished && lifecycleStatus === 'upcoming' ? getJstDateString() : null),
                 service_types: serviceTypes,
                 assignment_items: serviceTypes.length ? ['pa_operation'] : null,
                 participant_groups: participantGroupsInput.value.trim() || null,
@@ -1262,46 +1023,45 @@ if (!isSupabaseConfigured) {
                 venue: $('#post-venue').value.trim() || null,
                 description: $('#post-description').value.trim() || null, flyer_path: flyerPath,
                 flyer_alt: flyerAltInput.value.trim() || (flyerPath || reviewImageUrl ? `${title}のフライヤー` : null),
-                // Local uploads are reviewed through Storage, not a CDN or a
-                // source-page URL. Provenance remains in public_image_source_url.
-                review_image_url: file ? null : reviewImageUrl || null,
-                review_image_acquisition_method: reviewImageMethodInput.value.trim() || null,
-                image_usage_status: imageConfirmation.image_usage_status,
-                use_image_on_public_page: imageConfirmation.use_image_on_public_page,
-                public_image_source_url: publicImageSourceUrl,
-                public_image_sha256: ownerRef ? expectedSha : publicImageSha256,
-                ...(pendingCandidate && Object.hasOwn(editingPost || posts[0] || {}, 'image_owner_instruction_ref')
-                    ? { image_owner_instruction_ref: ownerRef || null } : {}),
+                review_image_url: replacement ? null : (imageProblem && reviewImageUrl.startsWith('https://') ? reviewImageUrl : previous?.review_image_url) || null,
+                review_image_acquisition_method: replacement ? (selectedFlyer ? '管理画面でファイル選択' : '管理画面で画像URL取得') : previous?.review_image_acquisition_method || null,
+                image_usage_status: rights,
+                use_image_on_public_page: useImage,
+                public_image_source_url: sourceUrl,
+                public_image_sha256: imageSha,
+                ...(replacement ? { image_owner_instruction_ref: null } : {}),
                 seo_title: seoTitleInput.value.trim() || null,
                 meta_description: metaDescriptionInput.value.trim() || null,
-                publication_review_status: pendingCandidate ? PENDING_STATUS : editingPost?.publication_review_status || null,
+                publication_review_status: pendingCandidate && !imageProblem ? PENDING_STATUS
+                    : isPendingCandidate(previous) && imageProblem ? PENDING_STATUS : null,
                 is_published: isPublished,
-                publish_at: !pendingCandidate && publicationMode.value === 'scheduled' ? toIsoDateTime(publishAtInput.value) : null
+                publish_at: isPublished && publicationMode.value === 'scheduled' ? toIsoDateTime(publishAtInput.value)
+                    : isPublished && previous?.publish_at && Date.parse(previous.publish_at) <= Date.now() ? previous.publish_at : null
             };
             const result = editingPost
-                ? await supabase.from('work_posts').update(payload).eq('id', editingPost.id).select('id, slug').single()
+                ? await supabase.from('work_posts').update(payload).eq('id', previous.id).eq('updated_at', previous.updated_at).select('id, slug').single()
                 : await supabase.from('work_posts').insert(payload).select('id, slug').single();
             if (result.error) throw result.error;
             // Replacements use a new object path and never delete an existing flyer.
             const publication = getPublicationState(payload);
             const savedUrl = workUrl(result.data.slug);
             await loadPosts();
-            if (pendingCandidate) beginEdit(result.data.id);
+            if (pendingCandidate || imageProblem) beginEdit(result.data.id);
             else resetPostForm();
+            if (imageProblem) {
+                reviewImageUrlInput.value = reviewImageUrl;
+                setMessage(postStatus, '公開せず保存しました。' + imageProblem, 'error');
+                return;
+            }
             setMessage(postStatus, publication.className === 'scheduled'
                 ? `予約投稿を保存しました。公開後のURL：${savedUrl}`
                 : publication.className === 'draft'
                     ? `${pendingCandidate ? '公開待ち候補' : '下書き'}を保存しました。公開後のURL：${savedUrl}`
                     : `保存しました。公開URL：${savedUrl}`);
         } catch (error) {
-            if (uploadedFlyerPath) await supabase.storage.from(WORKS_BUCKET).remove([uploadedFlyerPath]);
             const message = error.code === '23505'
-                ? 'この公開URLはすでに使用されています。別のURLを入力してください。'
-                : error.code === '23514'
-                    ? pendingCandidate && !pendingImageOmitted
-                        ? 'フライヤー候補または画像設定を検証できませんでした。保存を停止しました。'
-                        : 'カテゴリー、提供プラン、担当内容、または機材構成の入力値を確認してください。'
-                    : error.message;
+                ? '同じ公演または公開URLがすでに登録されています。'
+                : error.message;
             setMessage(postStatus, message || '保存できませんでした。', 'error');
         } finally { saveButton.disabled = false; }
     });
