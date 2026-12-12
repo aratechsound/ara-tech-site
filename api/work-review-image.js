@@ -9,7 +9,7 @@ const { applyOriginPolicy } = require('./_request-security.cjs');
 const MAX_BODY_BYTES = 2_048;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
-const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/avif']);
 const DEFAULT_SUPABASE_URL = 'https://kogbnremsouajxxsgxro.supabase.co';
 const WORKS_BUCKET = 'work-flyers';
 
@@ -138,6 +138,10 @@ const matchesImageSignature = (buffer, contentType) => {
     if (contentType === 'image/jpeg') return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
     if (contentType === 'image/png') return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
     if (contentType === 'image/webp') return buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+    if (contentType === 'image/gif') return ['GIF87a', 'GIF89a'].includes(buffer.toString('ascii', 0, 6));
+    if (contentType === 'image/bmp') return buffer.length >= 26 && buffer.toString('ascii', 0, 2) === 'BM';
+    if (contentType === 'image/avif') return buffer.length >= 16 && buffer.toString('ascii', 4, 8) === 'ftyp'
+        && ['avif', 'avis'].includes(buffer.toString('ascii', 8, 12));
     return false;
 };
 
@@ -165,7 +169,7 @@ const downloadImage = async ({ imageUrl, officialUrl, fetchImpl = fetchPublicIma
             method: 'GET',
             redirect: 'manual', signal,
             headers: {
-                accept: 'image/webp,image/png,image/jpeg;q=0.9,*/*;q=0.1',
+                accept: 'image/webp,image/png,image/jpeg,image/gif,image/bmp,image/avif;q=0.9,*/*;q=0.1',
                 'user-agent': 'ARA-TECH-Admin-Image-Import/1.0'
             }
         });

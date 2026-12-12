@@ -6,6 +6,7 @@ const { chromium } = require('playwright');
 
 const root = path.resolve(__dirname, '../..');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQcGgAAAFkAOHHE8n2AAAAAElFTkSuQmCC', 'base64');
+const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 const mock = String.raw`
 export function createClient() {
     const hash = 'a'.repeat(64);
@@ -105,7 +106,7 @@ async function run() {
                     return route.fulfill({ contentType: 'text/javascript', body: mock, headers: { 'access-control-allow-origin': '*' } });
                 }
                 if (url.startsWith('https://flyer.example/')) {
-                    return route.fulfill({ contentType: 'application/octet-stream', body: png, headers: { 'access-control-allow-origin': '*' } });
+                    return route.fulfill({ contentType: 'application/octet-stream', body: url.endsWith('/convert') ? gif : png, headers: { 'access-control-allow-origin': '*' } });
                 }
                 return route.abort();
             });
@@ -135,7 +136,12 @@ async function run() {
             if (viewport.width === 390) {
                 await page.locator('#post-review-image-url').fill('https://flyer.example/download');
             } else {
-                await page.locator('#post-flyer').setInputFiles({ name: 'download', mimeType: 'application/octet-stream', buffer: png });
+                const data = await page.evaluateHandle((bytes) => {
+                    const transfer = new DataTransfer();
+                    transfer.items.add(new File([Uint8Array.from(bytes)], 'download', { type: 'application/octet-stream' }));
+                    return transfer;
+                }, [...png]);
+                await page.locator('#flyer-drop-zone').dispatchEvent('drop', { dataTransfer: data });
             }
             await save(page, 'pending');
             const draft = await write(page);
@@ -160,6 +166,16 @@ async function run() {
             await page.getByRole('heading', { name: /Existing flyer/u }).waitFor();
             await page.close();
         }
+        const conversion = await pageFor();
+        await form(conversion, 'GIF conversion fixture');
+        await conversion.locator('#post-review-image-url').fill('https://flyer.example/convert');
+        await save(conversion, 'now');
+        const converted = await write(conversion);
+        assert.equal(converted.is_published, true, await conversion.locator('#post-status').innerText());
+        assert.match(converted.flyer_path, /\.png$/u);
+        assert.notEqual(converted.public_image_sha256, require('node:crypto').createHash('sha256').update(gif).digest('hex'));
+        await conversion.close();
+
         for (const [mode, invalid] of [['draft', false], ['scheduled', false], ['now', true], ['now', false]]) {
             const page = await pageFor(invalid ? '' : (mode === 'now' ? '?upload-fail' : ''));
             await form(page, 'Save fixture');
@@ -186,7 +202,7 @@ async function run() {
         const noSession = await pageFor('?signed-out');
         await noSession.locator('#login-panel').waitFor();
         assert.equal(await noSession.locator('#dashboard').isVisible(), false);
-        console.log('WORKS desktop/mobile: real admin form, extensionless file/URL, single publish, draft, scheduled, failed image and no-session paths passed.');
+        console.log('WORKS desktop/mobile: drop, extensionless file/URL, GIF conversion, single publish, draft, scheduled, failed image and no-session paths passed.');
     } finally {
         await browser?.close();
         server.close();
