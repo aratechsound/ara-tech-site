@@ -27,6 +27,11 @@ async function main(){
    await f.db.query("insert into pa_case_mail_attention(inquiry_id,attention_state) values($1,'new_customer_reply')",[f.inquiryId]);
    await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,2,op,'completed',null]),/case_attention_unresolved/u);
    await f.db.query("update pa_case_mail_attention set attention_state='handled' where inquiry_id=$1",[f.inquiryId]);
+   const stateBefore=(await f.db.query('select settlement_state,unresolved_changes from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0];
+   await f.db.query("update pa_case_commercial_state set settlement_state='difference_review',unresolved_changes=true where inquiry_id=$1",[f.inquiryId]);
+   await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,2,crypto.randomUUID(),'completed',null]),/unresolved_change_orders/u);
+   assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+   await f.db.query('update pa_case_commercial_state set settlement_state=$2,unresolved_changes=$3 where inquiry_id=$1',[f.inquiryId,stateBefore.settlement_state,stateBefore.unresolved_changes]);
    await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,1,op,'completed',null]),/payment_basis_changed/u);
    const closed=(await f.db.query(close,[f.actor.id,f.inquiryId,2,op,'completed',null])).rows[0].result;
    assert.equal(closed.state,'closed');assert.equal((await f.db.query(close,[f.actor.id,f.inquiryId,2,op,'completed',null])).rows[0].result.already_committed,true);
