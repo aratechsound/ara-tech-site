@@ -15,6 +15,15 @@ async function main(){
   }
   await f.db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
   await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
+  const grants=(await f.db.query(`select
+    has_function_privilege('anon','public.paui133_legacy_evidence_changed()','EXECUTE') as anon_trigger,
+    has_function_privilege('authenticated','public.paui133_legacy_evidence_changed()','EXECUTE') as user_trigger,
+    has_table_privilege('authenticated','public.paui133_payment_basis_events','INSERT') as user_event_insert,
+    has_table_privilege('authenticated','public.paui133_payment_basis','UPDATE') as user_basis_update`)).rows[0];
+  assert.deepEqual(grants,{anon_trigger:false,user_trigger:false,user_event_insert:false,user_basis_update:false});
+  await f.db.exec('set role authenticated');
+  try{await assert.rejects(f.db.query('select public.paui133_legacy_evidence_changed()'),/permission denied/u);}
+  finally{await f.db.exec('reset role');}
   const previous=crypto.randomUUID();
   await f.db.query("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-01',50000,'cash','fixture partial receipt',$3,'fixture owner')",[previous,f.inquiryId,f.actor.id]);
   const second=crypto.randomUUID(), correction=crypto.randomUUID();
