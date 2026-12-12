@@ -47,9 +47,10 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    if(u.pathname==='/fixture/snapshot'){
     const docs=(await f.db.query('select id,original_filename from pa_commercial_documents where inquiry_id=$1',[f.inquiryId])).rows;
     const status=(await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status;
+    const commercial=(await f.db.query('select revision,settlement_state from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0];
     const payments=(await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by payment_date',[f.inquiryId])).rows;
     const adjustments=(await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows;
-    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({case_status:status,can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id},estimates:[est],documents:docs,billings:[],payments,adjustments}));
+    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({case_status:status,can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id,...commercial},estimates:[est],documents:docs,billings:[],payments,adjustments}));
    }
    if(u.pathname==='/fixture/case-status')return res.end((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status);
    if(u.pathname==='/fixture/fail-summary'){summaryFail=true;return res.end('ok');}
@@ -102,6 +103,25 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    assert.deepEqual((await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldPayments);
    assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldAdjustments);
    assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+   if(process.env.PAUI133_MISMATCHED_LEGACY_HOLD){
+    await f.db.query("update pa_case_commercial_state set settlement_state='difference_review',unresolved_changes=false,revision=revision+1 where inquiry_id=$1",[f.inquiryId]);
+    await page.reload();await billing.getByText(/過去の精算に要確認が残っています/u).waitFor();
+    assert.equal(await billing.getByRole('button',{name:'案件完了を確認'}).count(),0);
+    await billing.getByRole('button',{name:'入金確認を取り消す'}).click();dialog=page.getByRole('dialog',{name:'入金確認の取消'});
+    await dialog.getByLabel('取消理由（必須）').fill('過去の精算を再確認');await dialog.getByRole('button',{name:'理由を記録して取り消す'}).click();
+    await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
+    await dialog.getByLabel('受領方法（必須）').selectOption('cash');
+    await dialog.getByLabel('過去の記録を確認した内容（必須）').fill('合成の過去精算と受領を照合');
+    await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
+    await billing.getByRole('button',{name:'案件完了を確認'}).waitFor();
+    assert.equal(await billing.getByText(/過去の精算に要確認が残っています/u).count(),0);
+    await billing.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
+    await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
+    await dialog.getByRole('button',{name:'確認して案件を完了'}).click();
+    await page.waitForFunction(async()=>await fetch('/fixture/case-status').then(r=>r.text())==='closed');
+    assert.equal((await f.db.query('select settlement_state from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0].settlement_state,'difference_review');
+    assert.equal(deliveries,0);assert.deepEqual(errors,[]);console.log('PAUI-133 legacy settlement explicit review in UI: PASS');return;
+   }
    if(process.env.PAUI133_CLOSED_CANCEL){
     const current=(await f.db.query('select revision from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
     await f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,current.revision,crypto.randomUUID(),'completed',null]);

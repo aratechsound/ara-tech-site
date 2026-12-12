@@ -80,7 +80,7 @@ async function createFixture() {
     const messageFilter = table === 'pa_gmail_message_index' && key === 'gmail_message_id';
     const portalFilter = table === 'pa_portal_document_versions' && key === 'card_id';
     const confirmationFilter = table === 'pa_contract_tokens' && key === 'offer_id';
-    const paymentCaseFilter = ['paui133_payment_basis','paui133_legacy_payment_cases'].includes(table) && key==='inquiry_id';
+    const paymentCaseFilter = ['paui133_payment_basis','paui133_payment_basis_list','paui133_legacy_payment_cases'].includes(table) && key==='inquiry_id';
     if ((!messageFilter && !portalFilter && !confirmationFilter && !paymentCaseFilter) || (options.method || 'GET') !== 'GET' || !match) {
      throw Error('Invalid fixture ID filter');
     }

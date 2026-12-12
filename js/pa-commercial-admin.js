@@ -820,9 +820,15 @@ export async function renderDeskBillingActions(root, context) {
         root.replaceChildren();
         const basis=payment.basis,owner=data.can_reopen_paid_case===true;
         const legacyPayments=data.payments||[],legacyAdjustments=data.adjustments||[];
+        const legacySettlement=data.state?.settlement_state==='difference_review';
+        const confirmedEvent=(payment.events||[]).find(event=>event.id===basis?.confirmation_event_id);
+        const legacySettlementReview=legacySettlement&&!(basis?.status==='confirmed'
+          &&confirmedEvent?.evidence?.legacy_settlement_reviewed===true
+          &&Number(confirmedEvent.evidence.legacy_state_revision)===Number(data.state?.revision));
         const labels={unconfirmed:'未確認',confirmed:'入金確認済み',review:'要確認'};
         appendLine(root,'支払い状況',basis?(labels[basis.status]||'取得できません'):
           legacyPayments.length||legacyAdjustments.length?'支払い基準は未設定・既存入金記録を要確認':'支払い基準が未設定です');
+        if(legacySettlementReview)root.append(element('p','hint','過去の精算に要確認が残っています。内容を確認し、根拠を記録してください。既に確認済みの場合は確認を取り消して再確認してください。'));
         if(basis){
           const doc=data.documents.find(item=>item.id===basis.document_id);
           const filename=doc?.original_filename;
@@ -964,7 +970,7 @@ export async function renderDeskBillingActions(root, context) {
             try{
               const fields=[{name:'method',label:'受領方法',type:'select',required:true,options:[['','選択してください'],['cash','現金'],['bank_transfer','振込']]},
                 {name:'payment_date',label:'実際の入金日（不明なら空欄）',type:'date'},
-                ...(basis.status==='review'?[{name:'reason',label:'過去の記録を確認した内容',type:'textarea',required:true,maxLength:2000}]:[]),
+                ...(basis.status==='review'||legacySettlement?[{name:'reason',label:'過去の記録を確認した内容',type:'textarea',required:true,maxLength:2000}]:[]),
                 {name:'received',label:'この総額を実際に受け取ったことを確認しました',type:'checkbox',required:true}];
               const values=await reviewOriginal(item,'入金を確認',fields,'確認を記録する');if(!values)return;
               await api(context,'confirm_payment_basis',{expected_revision:Number(basis.revision),operation_id:crypto.randomUUID(),method:values.method,payment_date:values.payment_date||null,review_reason:values.reason||null});
@@ -977,7 +983,7 @@ export async function renderDeskBillingActions(root, context) {
             await api(context,'cancel_payment_confirmation',{expected_revision:Number(basis.revision),operation_id:crypto.randomUUID(),reason:values.reason});await context.refreshCommercial();
           }catch{status.textContent='確認を取り消せません。最新状態と履歴を確認してください。';root.append(status);}
         },'action quiet'));
-        if(data.case_status!=='closed'&&(!basis||basis.status==='confirmed'))actions.append(button('案件完了を確認',async()=>{
+        if(data.case_status!=='closed'&&(!basis||basis.status==='confirmed'&&!legacySettlementReview))actions.append(button('案件完了を確認',async()=>{
           try{
             const cancelled=data.case_status==='cancelled';
             const fields=[{name:'finished',label:cancelled?'業務が中止されたことを確認しました':'業務が終了したことを確認しました',type:'checkbox',required:true},

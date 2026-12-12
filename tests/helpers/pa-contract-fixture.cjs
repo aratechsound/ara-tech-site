@@ -54,7 +54,7 @@ async function createFixture(){
    const name=u.pathname.split('/').at(-1);assert(/^pa_(?:contract|v5)_[a-z0-9_]+$/.test(name));const input=JSON.parse(options.body),keys=Object.keys(input);keys.forEach(k=>assert(/^p_[a-z0-9_]+$/.test(k)));
    try{const r=await db.query(`select public.${name}(${keys.map((k,i)=>`${k} => $${i+1}`).join(',')}) result`,Object.values(input));return json(r.rows[0].result);}catch(e){return json({message:e.message},400);}
   }
-  const table=u.pathname.split('/').at(-1);assert(/^(pa_[a-z0-9_]+|work_admins|paui114_desk_commercial_summary|paui133_payment_basis|paui133_payment_basis_events|paui133_invoice_revisions|paui133_legacy_payment_cases|paui134_invoice_date_events)$/.test(table));
+  const table=u.pathname.split('/').at(-1);assert(/^(pa_[a-z0-9_]+|work_admins|paui114_desk_commercial_summary|paui133_payment_basis|paui133_payment_basis_list|paui133_payment_basis_events|paui133_invoice_revisions|paui133_legacy_payment_cases|paui134_invoice_date_events)$/.test(table));
   const values=[],where=[];
   const uuidPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
   const read=(options.method||'GET')==='GET';
@@ -70,7 +70,7 @@ async function createFixture(){
     values.push(value.slice(3));where.push(`${key}>$${values.length}`);
    }else if(read&&key==='version'&&['pa_contract_offers','pa_contracts'].includes(table)&&/^lt\.\d+$/u.test(value)){
     values.push(Number(value.slice(3)));where.push(`${key}<$${values.length}`);
-   }else if(read&&((table==='pa_contract_tokens'&&key==='offer_id')||(['paui133_payment_basis','paui133_legacy_payment_cases'].includes(table)&&key==='inquiry_id'))&&value.startsWith('in.(')&&value.endsWith(')')){
+   }else if(read&&((table==='pa_contract_tokens'&&key==='offer_id')||(['paui133_payment_basis','paui133_payment_basis_list','paui133_legacy_payment_cases'].includes(table)&&key==='inquiry_id'))&&value.startsWith('in.(')&&value.endsWith(')')){
     const ids=value.slice(4,-1).split(',');
     assert(ids.length<=(table==='pa_contract_tokens'?50:100)&&ids.every(id=>uuidPattern.test(id))&&new Set(ids).size===ids.length);
     values.push(ids);where.push(`${key}=ANY($${values.length}::uuid[])`);

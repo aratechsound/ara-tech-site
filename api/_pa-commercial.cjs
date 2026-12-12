@@ -583,7 +583,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     for(let offset=0;offset<result.length;offset+=100){
       const batch=result.slice(offset,offset+100),ids=batch.map(item=>item.inquiry_id);
       const [states,legacy]=await Promise.all([
-        rows('paui133_payment_basis',{select:'inquiry_id,status,revision',inquiry_id:`in.(${ids.join(',')})`,limit:'100'}),
+        rows('paui133_payment_basis_list',{select:'inquiry_id,status,revision',inquiry_id:`in.(${ids.join(',')})`,limit:'100'}),
         rows('paui133_legacy_payment_cases',{select:'inquiry_id',inquiry_id:`in.(${ids.join(',')})`,limit:'100'})
       ]);
       if(!Array.isArray(states)||states.some(item=>!ids.includes(item.inquiry_id)||!['unconfirmed','confirmed','review'].includes(item.status))

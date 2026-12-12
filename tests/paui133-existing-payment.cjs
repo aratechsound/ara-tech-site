@@ -18,9 +18,10 @@ async function main(){
   const grants=(await f.db.query(`select
     has_function_privilege('anon','public.paui133_legacy_evidence_changed()','EXECUTE') as anon_trigger,
     has_function_privilege('authenticated','public.paui133_legacy_evidence_changed()','EXECUTE') as user_trigger,
+    has_table_privilege('authenticated','public.paui133_payment_basis_list','SELECT') as user_list,
     has_table_privilege('authenticated','public.paui133_payment_basis_events','INSERT') as user_event_insert,
     has_table_privilege('authenticated','public.paui133_payment_basis','UPDATE') as user_basis_update`)).rows[0];
-  assert.deepEqual(grants,{anon_trigger:false,user_trigger:false,user_event_insert:false,user_basis_update:false});
+  assert.deepEqual(grants,{anon_trigger:false,user_trigger:false,user_list:false,user_event_insert:false,user_basis_update:false});
   await f.db.exec('set role authenticated');
   try{await assert.rejects(f.db.query('select public.paui133_legacy_evidence_changed()'),/permission denied/u);}
   finally{await f.db.exec('reset role');}

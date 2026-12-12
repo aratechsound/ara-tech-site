@@ -5,7 +5,7 @@ process.env.SUPABASE_URL='https://fixture.invalid';process.env.SUPABASE_SERVICE_
 async function main(){let fail=false,legacyFail=false;
  const fetchImpl=async(url)=>{const u=new URL(url);assert.equal(u.host,'fixture.invalid');
   if(u.pathname.endsWith('/paui114_desk_commercial_summary'))return new Response(JSON.stringify(u.searchParams.has('inquiry_id')&&u.searchParams.get('inquiry_id').startsWith('gt.')?[]:[{inquiry_id:id},{inquiry_id:other},{inquiry_id:unset}]),{status:200});
-  if(u.pathname.endsWith('/paui133_payment_basis'))return new Response(JSON.stringify(fail?{message:'failed'}:[{inquiry_id:id,status:'review',revision:2}]),{status:fail?503:200});
+  if(u.pathname.endsWith('/paui133_payment_basis_list'))return new Response(JSON.stringify(fail?{message:'failed'}:[{inquiry_id:id,status:'review',revision:2}]),{status:fail?503:200});
   if(u.pathname.endsWith('/paui133_legacy_payment_cases'))return new Response(JSON.stringify(legacyFail?{message:'failed'}:[{inquiry_id:other}]),{status:legacyFail?503:200});
   throw Error('unexpected network request');
  };

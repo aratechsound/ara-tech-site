@@ -44,9 +44,21 @@ revoke all on public.paui133_payment_basis,public.paui133_payment_basis_events f
 grant select on public.paui133_payment_basis,public.paui133_payment_basis_events to service_role;
 -- Distinguish an unset basis from cases that already contain payment evidence.
 create view public.paui133_legacy_payment_cases with (security_invoker=true) as
- select inquiry_id from public.pa_payment_records union select inquiry_id from public.pa_payment_adjustments;
+ select inquiry_id from public.pa_payment_records union select inquiry_id from public.pa_payment_adjustments
+ union select inquiry_id from public.pa_case_commercial_state where settlement_state='difference_review' or unresolved_changes;
 revoke all on public.paui133_legacy_payment_cases from public,anon,authenticated;
 grant select on public.paui133_legacy_payment_cases to service_role;
+create view public.paui133_payment_basis_list with (security_invoker=true) as
+ select b.inquiry_id,b.revision,
+  case when coalesce(s.unresolved_changes,false) or (s.settlement_state='difference_review' and not coalesce((
+    b.status='confirmed' and coalesce(e.evidence->>'legacy_settlement_reviewed','false')='true'
+    and e.evidence->>'legacy_state_revision'=s.revision::text and nullif(btrim(e.reason),'') is not null
+  ),false)) then 'review' else b.status end as status
+ from public.paui133_payment_basis b
+ left join public.pa_case_commercial_state s on s.inquiry_id=b.inquiry_id
+ left join public.paui133_payment_basis_events e on e.id=b.confirmation_event_id and e.inquiry_id=b.inquiry_id;
+revoke all on public.paui133_payment_basis_list from public,anon,authenticated;
+grant select on public.paui133_payment_basis_list to service_role;
 
 -- Legacy payment RPCs remain available. Any new evidence invalidates an
 -- earlier attestation and its revision; it must never silently close a case.
@@ -73,7 +85,7 @@ create trigger paui133_payment_adjustment_review after insert on public.pa_payme
 create function public.paui133_select_payment_basis(p_actor uuid,p_case uuid,p_expected_revision bigint,p_operation uuid,
  p_source_kind text,p_source_id uuid,p_expected_document uuid,p_expected_amount bigint,p_carry_confirmation boolean)
 returns jsonb language plpgsql security definer set search_path=pg_catalog,public as $$
-declare v_basis public.paui133_payment_basis%rowtype;v_prior public.paui133_payment_basis_events%rowtype;
+declare v_basis public.paui133_payment_basis%rowtype;v_prior public.paui133_payment_basis_events%rowtype;v_legacy public.pa_case_commercial_state%rowtype;
  v_doc uuid;v_amount bigint;v_event uuid:=gen_random_uuid();v_next bigint;v_status text;v_confirmation uuid;
 begin
  perform public.pa_v5_assert_admin(p_actor);
@@ -110,8 +122,9 @@ begin
  if p_carry_confirmation and (v_basis.status is distinct from 'confirmed' or v_basis.amount_minor is distinct from v_amount or v_basis.confirmation_event_id is null)
  then raise exception 'confirmation_carry_not_allowed'; end if;
  v_confirmation:=case when p_carry_confirmation then v_basis.confirmation_event_id else null end;
+ v_legacy:=public.pa_v5_state(p_case);
  v_status:=case when p_carry_confirmation then 'confirmed'
-  when v_basis.status in ('confirmed','review') or exists(select 1 from public.pa_payment_records where inquiry_id=p_case) then 'review'
+  when v_basis.status in ('confirmed','review') or v_legacy.settlement_state='difference_review' or exists(select 1 from public.pa_payment_records where inquiry_id=p_case) then 'review'
   else 'unconfirmed' end;
  v_next:=p_expected_revision+1;
  insert into public.paui133_payment_basis_events(id,inquiry_id,operation_id,revision,event_kind,document_id,source_kind,source_id,amount_minor,evidence,created_by)
@@ -167,7 +180,7 @@ grant execute on function public.paui133_register_invoice(uuid,uuid,bigint,uuid,
 
 create function public.paui133_confirm_payment(p_actor uuid,p_case uuid,p_expected_revision bigint,p_operation uuid,p_method text,p_payment_date date,p_review_reason text)
 returns jsonb language plpgsql security definer set search_path=pg_catalog,public as $$
-declare v_basis public.paui133_payment_basis%rowtype;v_prior public.paui133_payment_basis_events%rowtype;v_event uuid:=gen_random_uuid();
+declare v_basis public.paui133_payment_basis%rowtype;v_prior public.paui133_payment_basis_events%rowtype;v_legacy public.pa_case_commercial_state%rowtype;v_event uuid:=gen_random_uuid();
 begin
  perform public.pa_v5_assert_admin(p_actor);
  if p_operation is null or p_method not in ('cash','bank_transfer') or (p_payment_date is not null and p_payment_date>(clock_timestamp() at time zone 'Asia/Tokyo')::date) then raise exception 'invalid_payment_confirmation'; end if;
@@ -181,11 +194,12 @@ begin
  end if;
  select * into v_basis from public.paui133_payment_basis where inquiry_id=p_case for update;
  if not found or v_basis.revision is distinct from p_expected_revision then raise exception 'payment_basis_changed'; end if;
- if v_basis.status not in ('unconfirmed','review') or (v_basis.status='review' and char_length(btrim(coalesce(p_review_reason,''))) not between 1 and 2000)
+ v_legacy:=public.pa_v5_state(p_case);
+ if v_basis.status not in ('unconfirmed','review') or ((v_basis.status='review' or v_legacy.settlement_state='difference_review') and char_length(btrim(coalesce(p_review_reason,''))) not between 1 and 2000)
   then raise exception 'payment_confirmation_review_required'; end if;
  if char_length(coalesce(p_review_reason,''))>2000 then raise exception 'invalid_payment_confirmation'; end if;
  insert into public.paui133_payment_basis_events(id,inquiry_id,operation_id,revision,event_kind,document_id,source_kind,source_id,amount_minor,method,payment_date,reason,evidence,created_by)
- values(v_event,p_case,p_operation,p_expected_revision+1,'confirmed',v_basis.document_id,v_basis.source_kind,v_basis.source_id,v_basis.amount_minor,p_method,p_payment_date,nullif(btrim(coalesce(p_review_reason,'')),''),jsonb_build_object('previous_revision',p_expected_revision,'previous_status',v_basis.status),p_actor);
+ values(v_event,p_case,p_operation,p_expected_revision+1,'confirmed',v_basis.document_id,v_basis.source_kind,v_basis.source_id,v_basis.amount_minor,p_method,p_payment_date,nullif(btrim(coalesce(p_review_reason,'')),''),jsonb_build_object('previous_revision',p_expected_revision,'previous_status',v_basis.status,'legacy_settlement_reviewed',v_legacy.settlement_state='difference_review','legacy_state_revision',v_legacy.revision),p_actor);
  update public.paui133_payment_basis set revision=revision+1,status='confirmed',confirmation_event_id=v_event,updated_at=now(),updated_by=p_actor where inquiry_id=p_case;
  return jsonb_build_object('revision',p_expected_revision+1,'status','confirmed','already_committed',false);
 end $$;
@@ -254,6 +268,11 @@ begin
  elsif char_length(btrim(coalesce(p_no_payment_reason,''))) not between 1 and 2000
     or exists(select 1 from public.pa_payment_records where inquiry_id=p_case)
  then raise exception 'payment_confirmation_review_required';end if;
+ if v_state.settlement_state='difference_review' and v_basis.inquiry_id is not null and not exists(
+  select 1 from public.paui133_payment_basis_events e where e.id=v_basis.confirmation_event_id and e.inquiry_id=p_case
+   and e.event_kind='confirmed' and e.evidence->>'legacy_settlement_reviewed'='true'
+   and e.evidence->>'legacy_state_revision'=v_state.revision::text and nullif(btrim(e.reason),'') is not null)
+ then raise exception 'unresolved_legacy_settlement';end if;
  update public.pa_case_progress set close_reason=case when p_business_outcome='cancelled' then 'cancelled' else 'other_closed' end,
   closed_from_step=least(current_step,13),closed_at=now(),updated_at=now(),updated_by=p_actor where inquiry_id=p_case;
  perform set_config('ara_tech.paui133_close_case',p_case::text,true);

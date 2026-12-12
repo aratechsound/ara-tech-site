@@ -13,6 +13,9 @@ async function main(){
   await db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
   const records=await service.deskSummaries();assert.equal(records.find(x=>x.inquiry_id===id).payment_status,'unset');
   assert.equal((await db.query('select count(*)::int n from pa_payment_records')).rows[0].n,0);
+  await db.query('select public.pa_v5_state($1)',[id]);
+  await db.query("update pa_case_commercial_state set settlement_state='difference_review',unresolved_changes=false where inquiry_id=$1",[id]);
+  const held=await service.deskSummaries();assert.equal(held.find(x=>x.inquiry_id===id).payment_status,'review');
   console.log('PAUI-133 legacy fixture schema and case filter: PASS');
  }finally{await transport.drain();await db.close();}
 }

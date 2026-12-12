@@ -31,6 +31,34 @@ async function main(){
    await f.db.query("update pa_case_commercial_state set settlement_state='difference_review',unresolved_changes=true where inquiry_id=$1",[f.inquiryId]);
    await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,2,crypto.randomUUID(),'completed',null]),/unresolved_change_orders/u);
    assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+   if(process.env.PAUI133_MISMATCHED_LEGACY_HOLD){
+    await f.db.query('update pa_case_commercial_state set unresolved_changes=false where inquiry_id=$1',[f.inquiryId]);
+    assert.equal((await f.db.query('select status from paui133_payment_basis_list where inquiry_id=$1',[f.inquiryId])).rows[0].status,'review');
+    await f.db.exec('set role service_role');
+    try{assert.equal((await f.db.query('select status from paui133_payment_basis_list where inquiry_id=$1',[f.inquiryId])).rows[0].status,'review');}
+    finally{await f.db.exec('reset role');}
+    await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,2,crypto.randomUUID(),'completed',null]),/unresolved_legacy_settlement/u);
+    await f.db.query('select public.paui133_cancel_payment_confirmation($1,$2,$3,$4,$5)',[f.actor.id,f.inquiryId,2,crypto.randomUUID(),'合成の旧精算再確認']);
+    const recheck='select public.paui133_confirm_payment($1,$2,$3,$4,$5,$6,$7)';
+    await assert.rejects(f.db.query(recheck,[f.actor.id,f.inquiryId,3,crypto.randomUUID(),'cash',null,null]),/payment_confirmation_review_required/u);
+    await f.db.query(recheck,[f.actor.id,f.inquiryId,3,crypto.randomUUID(),'cash',null,'旧精算と受領を照合']);
+    assert.equal((await f.db.query('select status from paui133_payment_basis_list where inquiry_id=$1',[f.inquiryId])).rows[0].status,'confirmed');
+    await f.db.exec('begin');
+    const malformed=crypto.randomUUID();
+    await f.db.query("insert into paui133_payment_basis_events(id,inquiry_id,operation_id,revision,event_kind,document_id,source_kind,source_id,amount_minor,reason,evidence,created_by) select $1,inquiry_id,$2,999,'confirmed',document_id,source_kind,source_id,amount_minor,'synthetic malformed','{\"legacy_settlement_reviewed\":true}'::jsonb,$3 from paui133_payment_basis where inquiry_id=$4",[malformed,crypto.randomUUID(),f.actor.id,f.inquiryId]);
+    await f.db.query('update paui133_payment_basis set confirmation_event_id=$2 where inquiry_id=$1',[f.inquiryId,malformed]);
+    assert.equal((await f.db.query('select status from paui133_payment_basis_list where inquiry_id=$1',[f.inquiryId])).rows[0].status,'review');
+    await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,4,crypto.randomUUID(),'completed',null]),/unresolved_legacy_settlement/u);
+    await f.db.exec('rollback');
+    await f.db.query('update pa_case_commercial_state set revision=revision+1 where inquiry_id=$1',[f.inquiryId]);
+    assert.equal((await f.db.query('select status from paui133_payment_basis_list where inquiry_id=$1',[f.inquiryId])).rows[0].status,'review');
+    await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,4,crypto.randomUUID(),'completed',null]),/unresolved_legacy_settlement/u);
+    await f.db.query('select public.paui133_cancel_payment_confirmation($1,$2,$3,$4,$5)',[f.actor.id,f.inquiryId,4,crypto.randomUUID(),'合成の旧状態変更']);
+    await f.db.query(recheck,[f.actor.id,f.inquiryId,5,crypto.randomUUID(),'cash',null,'変更後の旧精算を再照合']);
+    assert.equal((await f.db.query(close,[f.actor.id,f.inquiryId,6,crypto.randomUUID(),'completed',null])).rows[0].result.state,'closed');
+    assert.equal((await f.db.query('select settlement_state from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0].settlement_state,'difference_review');
+    console.log('PAUI-133 explicit legacy hold review permits completion without rewriting legacy state: PASS');return;
+   }
    await f.db.query('update pa_case_commercial_state set settlement_state=$2,unresolved_changes=$3 where inquiry_id=$1',[f.inquiryId,stateBefore.settlement_state,stateBefore.unresolved_changes]);
    await assert.rejects(f.db.query(close,[f.actor.id,f.inquiryId,1,op,'completed',null]),/payment_basis_changed/u);
    const closed=(await f.db.query(close,[f.actor.id,f.inquiryId,2,op,'completed',null])).rows[0].result;
