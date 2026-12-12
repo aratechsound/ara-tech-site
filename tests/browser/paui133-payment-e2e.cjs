@@ -102,6 +102,21 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    assert.deepEqual((await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldPayments);
    assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldAdjustments);
    assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+   if(process.env.PAUI133_CLOSED_CANCEL){
+    const current=(await f.db.query('select revision from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
+    await f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,current.revision,crypto.randomUUID(),'completed',null]);
+    await page.reload();await billing.getByRole('button',{name:'入金確認を取り消す'}).click();dialog=page.getByRole('dialog',{name:'入金確認の取消'});
+    await dialog.getByLabel('取消理由（必須）').fill('完了後の合成確認取消');await dialog.getByRole('button',{name:'理由を記録して取り消す'}).click();
+    await billing.getByText(/未確認/u).waitFor();
+    const basis=(await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
+    assert.equal(basis.status,'unconfirmed');assert.equal((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+    const {filterCases}=await import('../../pa-ui/js/model.mjs');
+    const model={id:f.inquiryId,status:'closed',case_type:'PA_EVENT',commercialSummary:{payment_status:basis.status}};
+    assert.equal(filterCases([model],{review:'active'}).length,1);assert.equal(filterCases([model],{review:'action'}).length,1);
+    assert.deepEqual((await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldPayments);
+    assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldAdjustments);
+    assert.equal(deliveries,0);assert.deepEqual(errors,[]);console.log('PAUI-133 completed case payment cancellation remains actionable: PASS');return;
+   }
    if(process.env.PAUI133_LATE_LEGACY_REVIEW){
     if(process.env.PAUI133_LATE_AFTER_CLOSE){
      const current=(await f.db.query('select revision from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
