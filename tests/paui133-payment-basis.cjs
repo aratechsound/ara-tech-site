@@ -80,6 +80,12 @@ async function main(){
    assert.equal((await f.db.query(sql,invoiceArgs)).rows[0].result.already_committed,true);
    const current=(await f.db.query('select * from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
    assert.equal(current.document_id,doc);assert.equal(current.source_id,invoice);
+   const eventsBefore=(await f.db.query('select * from paui133_payment_basis_events where inquiry_id=$1 order by revision',[f.inquiryId])).rows;
+   await assert.rejects(f.db.query(choose,[f.actor.id,foreignCase,0,crypto.randomUUID(),'invoice',invoice,doc,original.amount_minor,false]),/document_identity_mismatch/u);
+   assert.equal((await f.db.query('select count(*)::int n from paui133_payment_basis where inquiry_id=$1',[foreignCase])).rows[0].n,0);
+   assert.equal((await f.db.query('select count(*)::int n from paui133_payment_basis_events where inquiry_id=$1',[foreignCase])).rows[0].n,0);
+   assert.deepEqual((await f.db.query('select * from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0],current);
+   assert.deepEqual((await f.db.query('select * from paui133_payment_basis_events where inquiry_id=$1 order by revision',[f.inquiryId])).rows,eventsBefore);
    assert.equal((await f.db.query('select count(*)::int n from pa_payment_records')).rows[0].n,0);
    assert.equal((await f.db.query('select count(*)::int n from pa_contracts')).rows[0].n,0);
    const failed=invoiceArgs.slice();failed[2]=2;failed[3]=crypto.randomUUID();failed[4]=crypto.randomUUID();failed[5]=crypto.randomUUID();
