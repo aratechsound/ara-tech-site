@@ -94,6 +94,8 @@ const root=path.resolve(__dirname,'..');
    assert(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(n=>n.classList.contains('active')));
    const g=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));
    assert(g.scroll<=g.client,`${theme} ${name} overflows at native 200% zoom: ${JSON.stringify(g)}`);
+   if(process.env.PAUI132_ZOOM_SHOTS&&['overview','invoice'].includes(name))
+    await page.screenshot({path:path.join(process.env.PAUI132_ZOOM_SHOTS,`zoom200-${theme}-${name}.png`)});
   }
   console.log('PAUI-132 native Chromium 200% zoom tabs PASS');return;
  }
