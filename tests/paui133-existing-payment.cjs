@@ -27,7 +27,14 @@ async function main(){
   assert.equal((await f.db.query('select count(*)::int n from paui133_legacy_payment_cases where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
   const quote=(await f.db.query('select document_id,amount_minor from pa_estimate_revisions where id=$1',[estimate.id])).rows[0];
   const select='select public.paui133_select_payment_basis($1,$2,$3,$4,$5,$6,$7,$8,$9) result';
-  const chosen=(await f.db.query(select,[f.actor.id,f.inquiryId,0,crypto.randomUUID(),'estimate',estimate.id,quote.document_id,quote.amount_minor,false])).rows[0].result;
+  let chosen;
+  if(process.env.PAUI133_PRIOR_PAYMENT_INVOICE){
+    const invoice=crypto.randomUUID(),document=crypto.randomUUID();
+    const sha=crypto.createHash('sha256').update(f.quote).digest('hex');
+    const registered=await f.db.query('select public.paui133_register_invoice($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) result',
+      [f.actor.id,f.inquiryId,0,crypto.randomUUID(),invoice,document,'synthetic-invoice.pdf',f.quote.toString('base64'),sha,quote.amount_minor,true,false]);
+    chosen=registered.rows[0].result.selected;
+  }else chosen=(await f.db.query(select,[f.actor.id,f.inquiryId,0,crypto.randomUUID(),'estimate',estimate.id,quote.document_id,quote.amount_minor,false])).rows[0].result;
   assert.equal(chosen.status,'review');
   if(process.env.PAUI133_OVERPAY_HISTORY){
     assert(50000+secondAmount-5000>Number(quote.amount_minor));
