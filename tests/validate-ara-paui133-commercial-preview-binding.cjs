@@ -9,3 +9,7 @@ execFileSync(process.execPath,[path.join(__dirname,'paui133-invoice-service.cjs'
 execFileSync(process.execPath,[path.join(__dirname,'paui133-estimate-service.cjs')],{
   env:{...process.env,PAUI133_ESTIMATE_STALE_COMPETITOR:'1'},stdio:'inherit',timeout:120000
 });
+for(const parallel of [false,true])
+  execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{
+    env:{...process.env,PAUI132_COMPETING_FORMAL_PREVIEW:'1',...(parallel?{PAUI132_FORMAL_PARALLEL:'1'}:{})},stdio:'inherit',timeout:120000
+  });

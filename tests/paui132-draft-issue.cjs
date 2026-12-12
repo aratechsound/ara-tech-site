@@ -65,6 +65,25 @@ async function main() {
       assert.equal(deliveryCount,0);assert.equal(f.state.sendCount,0);
       console.log('PAUI-132 revoked admin after preview rejects issue and send: PASS');return;
     }
+    if(process.env.PAUI132_COMPETING_FORMAL_PREVIEW){
+      const competing={...issue,operation_id:crypto.randomUUID()};
+      if(process.env.PAUI132_FORMAL_PARALLEL){
+        const results=await Promise.allSettled([service.issueDraftConfirmationAndSend(issue,f.actor),service.issueDraftConfirmationAndSend(competing,f.actor)]);
+        assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+        assert.equal(results.filter(result=>result.status==='rejected').length,1);
+        assert.match(String(results.find(result=>result.status==='rejected').reason),/confirmation_already_active|stale_confirmation_preview|commercial_state_changed/u);
+        assert.equal(deliveryCount,1);
+        assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+        assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[f.inquiryId])).rows[0].n,1);
+        console.log('PAUI-132 parallel formal previews create one delivery: PASS');return;
+      }
+      const sent=await service.issueDraftConfirmationAndSend(issue,f.actor);assert.equal(sent.state,'sent');
+      await assert.rejects(service.issueDraftConfirmationAndSend(competing,f.actor),/confirmation_already_active|stale_confirmation_preview/u);
+      assert.equal(deliveryCount,1);
+      assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+      assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[f.inquiryId])).rows[0].n,1);
+      console.log('PAUI-132 competing formal preview creates no duplicate: PASS');return;
+    }
     if (process.env.PAUI132_SINGLE_CONFIRM) {
       const sent=await service.issueDraftConfirmationAndSend(issue,f.actor);
       assert.equal(sent.state,'sent');
