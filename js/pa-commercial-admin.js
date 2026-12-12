@@ -992,7 +992,7 @@ export async function renderDeskBillingActions(root, context) {
         if(payment.events.length){const history=element('details','');history.append(element('summary','','支払い確認の履歴'));
           for(const event of payment.events){
             const reason=event.reason?(context.privacy?context.privacy.text(event.reason):event.reason):'';
-            history.append(element('p','',`${dateTime(event.created_at)} ${ {basis_selected:'基準を選択',confirmed:'入金を確認',confirmation_cancelled:'確認を取消'}[event.event_kind]||'記録'}${reason?' / '+reason:''}`));
+            history.append(element('p','',`${dateTime(event.created_at)} ${ {basis_selected:'基準を選択',confirmed:'入金を確認',confirmation_cancelled:'確認を取消',legacy_evidence_changed:'既存入金記録の変更により要確認'}[event.event_kind]||'記録'}${reason?' / '+reason:''}`));
           }root.append(history);}
     } catch {
         if (!context.signal.aborted) status.textContent = "請求・入金の状態を取得できません。状態を再取得してください。";

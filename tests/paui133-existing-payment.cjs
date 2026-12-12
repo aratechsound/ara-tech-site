@@ -1,10 +1,18 @@
 'use strict';
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');
-const {setup}=require('./validate-pam-025-direct-confirmation.cjs');
+const {setup,MODE}=require('./validate-pam-025-direct-confirmation.cjs');
+const {decryptSecret}=require('../api/_pa-commercial.cjs');
 async function main(){
  global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN');};const f=await setup();
  try{
   const estimate=await f.createEstimate();
+  if(process.env.PAUI133_POST_CONFIRM_CORRECTION==='payment'){
+    const preview=await f.service.confirmationPreview({case_id:f.inquiryId,confirmation_mode:MODE},f.actor);
+    const issued=await f.service.issueDirectConfirmationAndSend({case_id:f.inquiryId,confirmation_mode:MODE,preview_fingerprint:preview.fingerprint,operation_id:crypto.randomUUID()},f.actor);
+    const offer=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0];
+    const job=(await f.db.query('select secret_envelope from pa_commercial_outbox where id=$1',[issued.outbox_id])).rows[0];
+    await f.contract.accept({token:decryptSecret(job.secret_envelope).split('#')[1],offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'合成担当者',agree:true});
+  }
   await f.db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
   await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
   const previous=crypto.randomUUID();
@@ -47,6 +55,31 @@ async function main(){
   const op=crypto.randomUUID(),review='合成の旧入金二件と訂正を確認';
   const confirmed=(await f.db.query(confirm,[f.actor.id,f.inquiryId,1,op,'bank_transfer',null,review])).rows[0].paui133_confirm_payment;
   assert.equal(confirmed.status,'confirmed');assert.equal(confirmed.revision,2);
+  if(process.env.PAUI133_POST_CONFIRM_CORRECTION){
+    await f.db.exec('begin');
+    await f.db.query("select public.pa_v5_adjust_payment($1,$2,null,$3,$4,-1000,'fixture rollback')",[f.actor.id,f.inquiryId,previous,crypto.randomUUID()]);
+    assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'review');
+    await f.db.exec('rollback');
+    const rolledBack=(await f.db.query('select status,revision from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
+    assert.equal(rolledBack.status,'confirmed');assert.equal(Number(rolledBack.revision),2);
+    const laterOperation=crypto.randomUUID();
+    if(process.env.PAUI133_POST_CONFIRM_CORRECTION==='payment'){
+      const args=[f.actor.id,f.inquiryId,laterOperation];
+      await f.db.query("select public.pa_v5_record_prepayment($1,$2,$3,'2026-12-02',1000,'cash','fixture later receipt')",args);
+      await f.db.query("select public.pa_v5_record_prepayment($1,$2,$3,'2026-12-02',1000,'cash','fixture later receipt')",args);
+    }else{
+      const args=[f.actor.id,f.inquiryId,previous,laterOperation];
+      await f.db.query("select public.pa_v5_adjust_payment($1,$2,null,$3,$4,-10000,'fixture later correction')",args);
+      await f.db.query("select public.pa_v5_adjust_payment($1,$2,null,$3,$4,-10000,'fixture later correction')",args);
+    }
+    await f.db.query("insert into pa_case_mail_attention(inquiry_id,attention_state) values($1,'handled') on conflict(inquiry_id) do update set attention_state='handled'",[f.inquiryId]);
+    const updated=(await f.db.query('select revision,status,confirmation_event_id from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
+    assert.equal(Number(updated.revision),3);assert.equal(updated.status,'review');assert.equal(updated.confirmation_event_id,null);
+    assert.equal((await f.db.query("select count(*)::int n from paui133_payment_basis_events where inquiry_id=$1 and event_kind='legacy_evidence_changed'",[f.inquiryId])).rows[0].n,1);
+    await assert.rejects(f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,2,crypto.randomUUID(),'completed',null]),/payment_basis_changed/u);
+    await assert.rejects(f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,3,crypto.randomUUID(),'completed',null]),/payment_confirmation_review_required/u);
+    console.log('PAUI-133 later correction blocks closure: PASS');return;
+  }
   assert.equal((await f.db.query(confirm,[f.actor.id,f.inquiryId,1,op,'bank_transfer',null,review])).rows[0].paui133_confirm_payment.already_committed,true);
   await assert.rejects(f.db.query(confirm,[f.actor.id,f.inquiryId,1,op,'cash',null,review]),/idempotency_payload_mismatch/u);
   const events=(await f.db.query('select event_kind,reason from paui133_payment_basis_events where inquiry_id=$1 order by revision',[f.inquiryId])).rows;

@@ -12,7 +12,7 @@ create table public.paui133_payment_basis (
 create table public.paui133_payment_basis_events (
  id uuid primary key, inquiry_id uuid not null references public.pa_inquiries(id) on delete restrict,
  operation_id uuid not null unique, revision bigint not null check(revision>0),
- event_kind text not null check(event_kind in ('basis_selected','confirmed','confirmation_cancelled')),
+ event_kind text not null check(event_kind in ('basis_selected','confirmed','confirmation_cancelled','legacy_evidence_changed')),
  document_id uuid not null, source_kind text not null,source_id uuid not null,amount_minor bigint not null,
  method text check(method in ('cash','bank_transfer')),payment_date date,reason text,
  evidence jsonb not null default '{}'::jsonb check(jsonb_typeof(evidence)='object'),
@@ -47,6 +47,28 @@ create view public.paui133_legacy_payment_cases with (security_invoker=true) as
  select inquiry_id from public.pa_payment_records union select inquiry_id from public.pa_payment_adjustments;
 revoke all on public.paui133_legacy_payment_cases from public,anon,authenticated;
 grant select on public.paui133_legacy_payment_cases to service_role;
+
+-- Legacy payment RPCs remain available. Any new evidence invalidates an
+-- earlier attestation and its revision; it must never silently close a case.
+create function public.paui133_legacy_evidence_changed() returns trigger
+language plpgsql security definer set search_path=pg_catalog,public as $$
+declare v_basis public.paui133_payment_basis%rowtype;v_actor uuid;
+begin
+ perform 1 from public.pa_inquiries where id=new.inquiry_id and deleted_at is null and status<>'closed' for update;
+ if not found then raise exception 'case_unavailable'; end if;
+ select * into v_basis from public.paui133_payment_basis where inquiry_id=new.inquiry_id for update;
+ if not found then return new; end if;
+ if tg_table_name='pa_payment_records' then v_actor:=new.confirmed_by; else v_actor:=new.adjusted_by; end if;
+ v_actor:=coalesce(v_actor,v_basis.updated_by);
+ insert into public.paui133_payment_basis_events(id,inquiry_id,operation_id,revision,event_kind,document_id,source_kind,source_id,amount_minor,evidence,created_by)
+ values(gen_random_uuid(),new.inquiry_id,gen_random_uuid(),v_basis.revision+1,'legacy_evidence_changed',v_basis.document_id,v_basis.source_kind,v_basis.source_id,v_basis.amount_minor,
+  jsonb_build_object('previous_revision',v_basis.revision,'previous_status',v_basis.status,'source_table',tg_table_name,'source_id',new.id),v_actor);
+ update public.paui133_payment_basis set revision=revision+1,status='review',confirmation_event_id=null,updated_at=now(),updated_by=v_actor where inquiry_id=new.inquiry_id;
+ return new;
+end $$;
+revoke all on function public.paui133_legacy_evidence_changed() from public,anon,authenticated;
+create trigger paui133_payment_record_review after insert on public.pa_payment_records for each row execute function public.paui133_legacy_evidence_changed();
+create trigger paui133_payment_adjustment_review after insert on public.pa_payment_adjustments for each row execute function public.paui133_legacy_evidence_changed();
 
 create function public.paui133_select_payment_basis(p_actor uuid,p_case uuid,p_expected_revision bigint,p_operation uuid,
  p_source_kind text,p_source_id uuid,p_expected_document uuid,p_expected_amount bigint,p_carry_confirmation boolean)
