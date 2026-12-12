@@ -9,6 +9,11 @@ async function main(){
   await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
   const original=(await f.db.query('select document_id,amount_minor from pa_estimate_revisions where id=$1',[estimate.id])).rows[0];
   const choose='select public.paui133_select_payment_basis($1,$2,$3,$4,$5,$6,$7,$8,$9) result';
+  const foreignCase=crypto.randomUUID();
+  await f.db.query("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-PAYMENT-FOREIGN','Synthetic other case','other@example.invalid','PA_EVENT','new_inquiry')",[foreignCase]);
+  await assert.rejects(f.db.query(choose,[f.actor.id,foreignCase,0,crypto.randomUUID(),'estimate',estimate.id,original.document_id,original.amount_minor,false]),/document_identity_mismatch/u);
+  assert.equal((await f.db.query('select count(*)::int n from paui133_payment_basis where inquiry_id in ($1,$2)',[f.inquiryId,foreignCase])).rows[0].n,0);
+  assert.equal((await f.db.query('select count(*)::int n from paui133_payment_basis_events where inquiry_id in ($1,$2)',[f.inquiryId,foreignCase])).rows[0].n,0);
   const operation=crypto.randomUUID(),args=[f.actor.id,f.inquiryId,0,operation,'estimate',estimate.id,original.document_id,original.amount_minor,false];
   await assert.rejects(f.db.query(choose,[...args.slice(0,7),original.amount_minor+1,false]),/document_identity_mismatch/u);
   assert.equal((await f.db.query(choose,args)).rows[0].result.status,'unconfirmed');
