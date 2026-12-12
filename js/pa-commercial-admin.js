@@ -825,7 +825,8 @@ export async function renderDeskBillingActions(root, context) {
           legacyPayments.length||legacyAdjustments.length?'支払い基準は未設定・既存入金記録を要確認':'支払い基準が未設定です');
         if(basis){
           const doc=data.documents.find(item=>item.id===basis.document_id);
-          appendLine(root,'支払い確認に使う書類',doc?.original_filename||'原本を確認できません');
+          const filename=doc?.original_filename;
+          appendLine(root,'支払い確認に使う書類',filename?(context.privacy?context.privacy.text(filename):filename):'原本を確認できません');
         }
         const legacyBillings=data.billings||[];
         for(const invoice of payment.invoices||[]){
@@ -989,7 +990,10 @@ export async function renderDeskBillingActions(root, context) {
         },'action quiet'));
         root.append(actions);
         if(payment.events.length){const history=element('details','');history.append(element('summary','','支払い確認の履歴'));
-          for(const event of payment.events)history.append(element('p','',`${dateTime(event.created_at)} ${ {basis_selected:'基準を選択',confirmed:'入金を確認',confirmation_cancelled:'確認を取消'}[event.event_kind]||'記録'}${event.reason?' / '+event.reason:''}`));root.append(history);}
+          for(const event of payment.events){
+            const reason=event.reason?(context.privacy?context.privacy.text(event.reason):event.reason):'';
+            history.append(element('p','',`${dateTime(event.created_at)} ${ {basis_selected:'基準を選択',confirmed:'入金を確認',confirmation_cancelled:'確認を取消'}[event.event_kind]||'記録'}${reason?' / '+reason:''}`));
+          }root.append(history);}
     } catch {
         if (!context.signal.aborted) status.textContent = "請求・入金の状態を取得できません。状態を再取得してください。";
     }
