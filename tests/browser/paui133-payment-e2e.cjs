@@ -212,6 +212,23 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    assert.equal(deliveries,1);assert.equal((await f.db.query("select state from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[f.inquiryId])).rows[0].state,'unknown');
    await page.reload();await billing.getByText('請求書 第1版の配送状態を確認してください。確認できるまで送信できません。').waitFor();
    assert.equal(await billing.getByRole('button',{name:'請求書 第1版を送る'}).count(),0);assert.equal(deliveries,1);
+   const savedSnapshot=await page.evaluate(()=>fetch('/fixture/snapshot').then(r=>r.json())),originalJob=savedSnapshot.outbox[0];
+   let mockSnapshot;
+   await page.route('**/fixture/snapshot',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mockSnapshot)}));
+   const safeFailure={...originalJob,state:'failed',delivery_state:'failed_before_provider',provider_request_started:false,provider_response_received:false,provider_http_status:null,provider_message_id:null,provider_thread_id:null};
+   for(const [label,jobs,shouldShow] of [
+    ['other invoice', [{...originalJob,aggregate_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}],true],
+    ['safe before provider', [safeFailure],true],
+    ['ambiguous failure', [{...safeFailure,provider_request_started:true}],false],
+    ['queued', [{...originalJob,state:'queued',delivery_state:null}],false],
+    ['missing outbox',undefined,false],
+    ['sent', [{...originalJob,state:'sent',delivery_state:'sent'}],true]
+   ]){
+    mockSnapshot={...savedSnapshot,outbox:jobs};await page.reload();
+    await billing.getByText('請求書 第1版',{exact:true}).first().waitFor();
+    assert.equal(await billing.getByRole('button',{name:'請求書 第1版を送る'}).count(),shouldShow?1:0,label);
+   }
+   assert.equal(deliveries,1);
    console.log('PAUI-133 unknown invoice delivery remains blocked after reload: PASS');return;
   }
   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
