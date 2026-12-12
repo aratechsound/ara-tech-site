@@ -39,7 +39,10 @@ function makeRoute(db) {
         return { ok: true, json: async () => ({ allowed: stats.rateCalls <= 20, remaining: Math.max(0, 20 - stats.rateCalls), retry_after_seconds: stats.rateCalls > 20 ? 600 : 0, limit: 20 }) };
     };
     const box = { module: { exports: {} }, Buffer, console: { error() {} }, require(name) {
+        const unexpected = () => { throw Error('unexpected_fixture_call'); };
         if (name === './_pa-mail.cjs') return { verifyAdmin: async (token) => { assert.equal(token, 'fixture-user-jwt'); return { id: actorId }; } };
+        if (name === './_ara-unlinked-mail.cjs') return { listUnlinkedMail:unexpected, syncUnlinkedMail:unexpected, decideUnlinkedMail:unexpected, reviewUnlinkedMail:unexpected };
+        if (name === './_pa-workspace-handler.cjs') return { workspaceRequest:()=>false, dispatchWorkspaceRead:unexpected };
         if (name === './_request-security.cjs') return { ...security, checkRateLimit: (args) => security.checkRateLimit({ ...args, environment, fetchImpl: rateFetch }) };
         if (name === './_pa-gmail.cjs') return { ...gmail, reconcileEstimateSubmission: async (args) => {
             stats.handlerCalls++;
@@ -331,7 +334,7 @@ async function uiTests() {
                 const button = { disabled: false };
                 const sync = {
                     currentCase: structuredClone(stateA.case), currentGmailTimeline: ['A'], currentMailAttention: 'A',
-                    gmailSyncState: {}, $: () => button, applyGmailSyncResult: () => { throw Error('CROSS_CASE_RENDER'); },
+                    gmailSyncState: {}, gmailSyncSerial: 0, $: () => button, applyGmailSyncResult: () => { throw Error('CROSS_CASE_RENDER'); },
                     setMessage: () => { throw Error('CROSS_CASE_ERROR'); },
                     callGmailApi: (args) => { assert.equal(args.inquiry_id, inquiryId); return new Promise((resolve, reject) => { done = () => failure ? reject(Error('fixture')) : resolve({ result: {} }); }); }
                 };
