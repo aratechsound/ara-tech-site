@@ -1,6 +1,13 @@
 'use strict';const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path');const {setup}=require('./validate-pam-025-direct-confirmation.cjs');const {createService}=require('../api/_pa-commercial.cjs');
 async function main(){global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN');};const f=await setup();try{
  for(const file of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',file),'utf8'));
+ const safeFailure={state:'failed',delivery_state:'failed_before_provider',provider_request_started:false,provider_response_received:false,provider_http_status:null,provider_message_id:null,provider_thread_id:null};
+ for(const [job,blocked] of [[{state:'queued'},true],[{state:'processing'},true],[{state:'unknown'},true],
+  [safeFailure,false],[{...safeFailure,provider_request_started:true},true],[{state:'sent',delivery_state:'sent'},false],
+  [{state:'cancelled',last_error_code:'confirmation_revoked',provider_request_started:true},true]]){
+  const row=(await f.db.query("select (($1::jsonb->>'state')='queued' or public.paui114_estimate_delivery_requires_review(jsonb_populate_record(null::pa_commercial_outbox,$1::jsonb))) blocked",[JSON.stringify(job)])).rows[0];
+  assert.equal(row.blocked,blocked,JSON.stringify(job));
+ }
  const invoice=crypto.randomUUID(),doc=crypto.randomUUID(),hash=crypto.createHash('sha256').update(f.quote).digest('hex');
  await f.db.query('select public.paui133_register_invoice($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',[f.actor.id,f.inquiryId,0,crypto.randomUUID(),invoice,doc,'請求.pdf',f.quote.toString('base64'),hash,10000,true,false]);
  await f.db.query("update pa_inquiries set status='cancelled' where id=$1",[f.inquiryId]);

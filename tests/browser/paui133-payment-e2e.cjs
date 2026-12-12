@@ -221,6 +221,7 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
     ['safe before provider', [safeFailure],true],
     ['ambiguous failure', [{...safeFailure,provider_request_started:true}],false],
     ['queued', [{...originalJob,state:'queued',delivery_state:null}],false],
+    ['cancelled after provider start', [{...originalJob,state:'cancelled',delivery_state:null,last_error_code:'confirmation_revoked',provider_request_started:true}],false],
     ['missing outbox',undefined,false],
     ['sent', [{...originalJob,state:'sent',delivery_state:'sent'}],true]
    ]){
