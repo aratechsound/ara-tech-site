@@ -65,6 +65,7 @@ assert.equal(imageApi.isPrivateAddress('93.184.216.34'), false);
 assert.equal(imageApi.matchesImageSignature(Buffer.from([0xff, 0xd8, 0xff, 0x00]), 'image/jpeg'), true);
 assert.equal(imageApi.matchesImageSignature(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), 'image/png'), true);
 assert.equal(imageApi.matchesImageSignature(Buffer.from('not-an-image'), 'image/jpeg'), false);
+assert.equal(imageApi.matchesImageSignature(Buffer.from('GIF89a'), 'image/gif'), true);
 
 const publicResolver = async () => [{ address: '93.184.216.34', family: 4 }];
 

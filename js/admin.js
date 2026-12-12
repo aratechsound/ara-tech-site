@@ -369,11 +369,7 @@ const fetchFlyer = async (url) => {
 
 const fetchReviewImageFile = async (post) => {
     const response = await requestReviewImage({ id: post.id, candidate_hash: post.candidate_hash });
-    const contentType = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    const extension = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' })[contentType];
-    if (!extension) throw new Error('確認用フライヤーの形式を確認できません。画像は掲載していません。');
-    const blob = await response.blob();
-    const file = new File([blob], `review-flyer.${extension}`, { type: contentType });
+    const file = await response.blob();
     const sha256 = await fileSha256(file);
     const expectedHash = response.headers.get('x-ara-image-sha256');
     if (!expectedHash || expectedHash !== sha256) throw new Error('確認用フライヤーの整合性を確認できません。画像は掲載していません。');
@@ -742,14 +738,14 @@ const prepareCandidateImageForPublication = async (post) => {
         && post.image_publication_confirmed_at && post.image_publication_confirmed_by) return post;
 
     const displayed = await fetchReviewImageFile(post);
+    if (post.public_image_sha256 && post.public_image_sha256 !== displayed.sha256) {
+        throw new Error('保存済み候補の画像と一致しません。');
+    }
     const file = await normalizeFlyer(displayed.file);
     const replacing = displayed.origin !== 'storage';
     const { path, sha256 } = replacing
         ? await storeFlyer(file)
         : { path: post.flyer_path, sha256: displayed.sha256 };
-    if (post.public_image_sha256 && post.public_image_sha256 !== sha256) {
-        throw new Error('保存済み候補の画像と一致しません。');
-    }
     const { data, error } = await supabase.from('work_posts').update({
         flyer_path: path,
         flyer_alt: post.flyer_alt || post.title + 'のフライヤー',
