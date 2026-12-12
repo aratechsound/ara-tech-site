@@ -859,8 +859,14 @@ export async function renderDeskBillingActions(root, context) {
               appendLine(history,'訂正理由',context.privacy?context.privacy.text(correction.reason):correction.reason);
             }
           }
-          if(legacyAdjustments.some(item=>!legacyPayments.some(record=>record.id===item.payment_id)))
+          const unmatchedCorrections=legacyAdjustments.filter(item=>!legacyPayments.some(record=>record.id===item.payment_id));
+          if(unmatchedCorrections.length){
             history.append(element('p','hint','対応する入金原記録を取得できない訂正があります。履歴を確認してください。'));
+            for(const correction of unmatchedCorrections){
+              appendLine(history,'原記録未取得の訂正',`${dateTime(correction.adjusted_at)} ／ ${formatAmount(correction.delta_minor,'JPY')}`);
+              appendLine(history,'訂正理由',context.privacy?context.privacy.text(correction.reason):correction.reason);
+            }
+          }
           root.append(history);
         }
         if(!owner){root.append(element('p','hint','変更・確認はOwnerのみ操作できます。'));return;}
