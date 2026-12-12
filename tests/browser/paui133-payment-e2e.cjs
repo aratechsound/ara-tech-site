@@ -103,6 +103,10 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[f.inquiryId])).rows,oldAdjustments);
    assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
    if(process.env.PAUI133_LATE_LEGACY_REVIEW){
+    if(process.env.PAUI133_LATE_AFTER_CLOSE){
+     const current=(await f.db.query('select revision from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
+     await f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,current.revision,crypto.randomUUID(),'completed',null]);
+    }
     await f.db.query("select public.pa_v5_adjust_payment($1,$2,null,$3,$4,-1000,'後からの合成訂正')",[f.actor.id,f.inquiryId,oldPayments[0].id,crypto.randomUUID()]);
     await page.reload();await billing.getByText(/要確認/u).first().waitFor();
     assert.equal(await billing.getByRole('button',{name:'案件完了を確認'}).count(),0);
@@ -113,7 +117,9 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
     await dialog.getByLabel('過去の記録を確認した内容（必須）').fill('後からの合成訂正を照合');
     await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();
     await dialog.getByRole('button',{name:'確認を記録する'}).click();await billing.getByText(/入金確認済み/u).waitFor();
-    assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+    const caseStatus=(await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status;
+    if(process.env.PAUI133_LATE_AFTER_CLOSE){assert.equal(caseStatus,'closed');assert.equal(await billing.getByRole('button',{name:'案件完了を確認'}).count(),0);}
+    else assert.notEqual(caseStatus,'closed');
     assert.equal((await f.db.query('select count(*)::int n from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
     assert.equal(deliveries,0);assert.deepEqual(errors,[]);console.log('PAUI-133 late legacy correction UI review and reconfirm: PASS');return;
    }

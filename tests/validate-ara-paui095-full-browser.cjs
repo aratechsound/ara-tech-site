@@ -17,6 +17,7 @@ execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-ui
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2e.cjs')],{env,stdio:'inherit',timeout:120000});
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2e.cjs')],{env:{...env,PAUI133_LEGACY_HISTORY:'1'},stdio:'inherit',timeout:120000});
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2e.cjs')],{env:{...env,PAUI133_LEGACY_HISTORY:'1',PAUI133_LATE_LEGACY_REVIEW:'1'},stdio:'inherit',timeout:120000});
+execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2e.cjs')],{env:{...env,PAUI133_LEGACY_HISTORY:'1',PAUI133_LATE_LEGACY_REVIEW:'1',PAUI133_LATE_AFTER_CLOSE:'1'},stdio:'inherit',timeout:120000});
 for(const unknown of [false,true])
   execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{
     env:{...env,PAUI132_PROVIDER_TEST:'1',...(unknown?{PAUI132_RECEIPT_UNKNOWN:'1'}:{})},stdio:'inherit',timeout:120000
