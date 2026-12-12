@@ -98,6 +98,14 @@ async function main(){
   await page.goto(base+'/harness.html');await page.getByRole('button',{name:buttonName,exact:true}).click();
   const dialog=page.getByRole('dialog',{name:estimateMode?'見積メールを作成':'正式受注メールを作成'});
   if(process.env.PAUI132_NEW_ESTIMATE){
+   await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');
+   await dialog.getByLabel('件名',{exact:true}).fill('見積原本の確認');
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText('先にこの画面で見積原本と金額を確認・登録してください。').waitFor();
+   assert.equal(await dialog.locator('[data-review]').isVisible(),false);
+   assert.equal(actions.filter(action=>action==='confirmation_draft_preview').length,0);
+   assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
+   assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
    await dialog.getByLabel('見積PDF原本').setInputFiles({name:'新規見積.pdf',mimeType:'application/pdf',buffer:f.quote});
    await dialog.getByLabel('税込見積金額（円）').fill('110000');
    assert.equal(await dialog.getByRole('button',{name:'見積原本を登録'}).isDisabled(),true);
