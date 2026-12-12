@@ -86,7 +86,7 @@ async function main(){
   }catch(e){res.writeHead(500);res.end(e.message);}});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
   process.env.ALLOWED_ORIGINS=base;process.env.PA_PUBLIC_ORIGIN=base;
-  browser=await chromium.launch({headless:true,...(process.env.PA_CHROME_EXECUTABLE?{executablePath:process.env.PA_CHROME_EXECUTABLE}:{})});
+  browser=await chromium.launch({headless:!process.env.PAUI132_QUOTE_HEADFUL,...(process.env.PA_CHROME_EXECUTABLE?{executablePath:process.env.PA_CHROME_EXECUTABLE}:{})});
   const page=await browser.newPage({viewport:{width:1440,height:900}});page.on('pageerror',error=>errors.push(error.message));
   if(process.env.PAUI132_REAL_PDF_IMAGE){
    const {PDFDocument}=require('pdf-lib');assert((await PDFDocument.load(extras[0].buffer)).getPageCount()>0);
@@ -106,10 +106,17 @@ async function main(){
    assert.equal(actions.filter(action=>action==='confirmation_draft_preview').length,0);
    assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
    assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
+   await dialog.getByLabel('見積PDF原本').setInputFiles({name:'偽装.pdf',mimeType:'text/html',buffer:Buffer.from('<script>parent.__quotePreviewExecuted=true</script>')});
+   const quoteFrame=dialog.locator('iframe[title="選択した見積原本"]');
+   assert.equal(await quoteFrame.evaluate(async frame=>(await fetch(frame.src)).headers.get('content-type')),'application/pdf');
+   await page.waitForTimeout(500);
+   assert.equal(await page.evaluate(()=>Boolean(window.__quotePreviewExecuted)),false);
    await dialog.getByLabel('見積PDF原本').setInputFiles({name:'新規見積.pdf',mimeType:'application/pdf',buffer:f.quote});
    await dialog.getByLabel('税込見積金額（円）').fill('110000');
    assert.equal(await dialog.getByRole('button',{name:'見積原本を登録'}).isDisabled(),true);
    assert.equal(await dialog.locator('iframe[title="選択した見積原本"]').isVisible(),true);
+   assert.equal(await dialog.locator('iframe[title="選択した見積原本"]').getAttribute('referrerpolicy'),'no-referrer');
+   if(process.env.PAUI132_QUOTE_PREVIEW_SCREENSHOT){await page.waitForTimeout(1000);await page.screenshot({path:process.env.PAUI132_QUOTE_PREVIEW_SCREENSHOT});}
    await dialog.getByLabel('PDF原本と税込金額が一致することを確認しました').check();
    await dialog.getByRole('button',{name:'見積原本を登録'}).click();
    await dialog.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();

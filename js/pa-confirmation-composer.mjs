@@ -26,7 +26,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     <p data-estimate></p><fieldset data-original hidden><legend>対象見積を登録</legend>
     <label class="field">見積PDF原本<input name="quoteFile" type="file" accept="application/pdf,.pdf"></label>
     <label class="field">税込見積金額（円）<input name="quoteAmount" type="number" min="1" step="1"></label>
-    <iframe title="選択した見積原本" hidden></iframe>
+    <iframe title="選択した見積原本" referrerpolicy="no-referrer" hidden></iframe>
     <label><input name="quoteMatched" type="checkbox">PDF原本と税込金額が一致することを確認しました</label>
     <button type="button" data-register disabled>見積原本を登録</button></fieldset>
     <label class="field">参考資料を追加<input name="files" type="file" multiple></label>
@@ -73,7 +73,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   field.quoteFile.addEventListener('change',()=>{
     updateQuoteGate();if(quoteUrl)URL.revokeObjectURL(quoteUrl);quoteUrl=null;
     const file=field.quoteFile.files?.[0];quoteFrame.hidden=!file;
-    if(file){quoteUrl=URL.createObjectURL(file);quoteFrame.src=quoteUrl;}
+    if(file){quoteUrl=URL.createObjectURL(new Blob([file],{type:'application/pdf'}));quoteFrame.src=quoteUrl;}
   });
   field.quoteAmount.addEventListener('input',updateQuoteGate);
   field.quoteMatched.addEventListener('change',()=>{registerButton.disabled=!field.quoteMatched.checked;});
