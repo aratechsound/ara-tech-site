@@ -17,7 +17,7 @@ async function main(){global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN
   }
   return f.fetchImpl(url,options);
  };
- let count=0;const service=createService({fetchImpl,...(process.env.PAUI133_REAL_ADAPTER?{}:{sendTransport:async(job,files)=>{count++;assert.equal(job.job_kind,'invoice');assert.equal(files.length,2);assert.equal(job.recipient,'b@example.invalid');return {gmail_message_id:'invoice_message',gmail_thread_id:'invoice_thread'};}})});
+ let count=0;const service=createService({fetchImpl,...(process.env.PAUI133_REAL_ADAPTER?{}:{sendTransport:async(job,files,trace)=>{count++;assert.equal(job.job_kind,'invoice');assert.equal(files.length,2);assert.equal(job.recipient,'b@example.invalid');if(process.env.PAUI133_INVOICE_UNKNOWN){trace.provider_response_received=true;trace.provider_http_status=503;throw Error('synthetic provider outcome unknown');}return {gmail_message_id:'invoice_message',gmail_thread_id:'invoice_thread'};}})});
  const input={case_id:f.inquiryId,invoice_id:invoice,recipient:'b@example.invalid',subject:'請求書',body:'請求書です',attachments:[{filename:'資料.txt',mime_type:'text/plain',data:Buffer.from('fixture').toString('base64url')}]};
  const preview=await service.invoiceDraftPreview(input,f.actor);assert.doesNotMatch(preview.body,/確認ページ/u);
  const request={...input,preview_fingerprint:preview.fingerprint,operation_id:crypto.randomUUID()};await assert.rejects(service.queueInvoiceDraftAndSend({...request,subject:'変更'},f.actor),/stale_confirmation_preview/u);
@@ -26,6 +26,16 @@ async function main(){global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN
   await assert.rejects(service.queueInvoiceDraftAndSend({...request,...changed},f.actor),/stale_confirmation_preview/u);
  assert.equal(process.env.PAUI133_REAL_ADAPTER?f.state.sendCount:count,0);
  assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[f.inquiryId])).rows[0].n,0);
+ if(process.env.PAUI133_INVOICE_UNKNOWN){
+  await assert.rejects(service.queueInvoiceDraftAndSend(request,f.actor),/synthetic provider outcome unknown/u);
+  const jobs=(await f.db.query("select id,state from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[f.inquiryId])).rows;
+  assert.equal(jobs.length,1);assert.equal(jobs[0].state,'unknown');assert.equal(count,1);
+  const repeated=await service.queueInvoiceDraftAndSend(request,f.actor);assert.equal(repeated.state,'unknown');assert.equal(repeated.already_committed,true);
+  await assert.rejects(service.dispatch({case_id:f.inquiryId,job_id:jobs[0].id},f.actor),/outbox_unknown_requires_reconciliation/u);
+  await assert.rejects(service.queueInvoiceDraftAndSend({...request,operation_id:crypto.randomUUID()},f.actor),/delivery_outcome_unresolved|stale_confirmation_preview/u);
+  assert.equal(count,1);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[f.inquiryId])).rows[0].n,1);
+  console.log('PAUI-133 unknown invoice outcome prevents redispatch: PASS');return;
+ }
  const sent=await service.queueInvoiceDraftAndSend(request,f.actor);assert.equal(sent.state,'sent');assert.equal(sent.readback_pending,true);
  const again=await service.queueInvoiceDraftAndSend(request,f.actor);assert.equal(again.already_committed,true);assert.equal(again.readback_pending,true);
  assert.equal(process.env.PAUI133_REAL_ADAPTER?f.state.sendCount:count,1);assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
