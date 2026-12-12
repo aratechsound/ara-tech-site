@@ -13,7 +13,7 @@ if(p.action==='select_payment_basis'){basis={source_id:est,source_kind:'estimate
 if(p.action==='confirm_payment_basis'){basis={...basis,revision:2,status:'confirmed'};}
 if(p.action==='cancel_payment_confirmation'){basis={...basis,revision:3,status:'unconfirmed'};}
 return new Response(JSON.stringify({ok:true,result:{}}));};
-const c={id},controller=new AbortController(),ctx={case:c,signal:controller.signal,getCurrentCase:()=>c,getAccessToken:async()=> 'fixture',readSnapshot:async()=>snapshot};ctx.refreshCommercial=async()=>renderDeskBillingActions(document.querySelector('#billing'),ctx);await ctx.refreshCommercial();</script>`);}
+const c={id},controller=new AbortController(),ctx={case:c,signal:controller.signal,getCurrentCase:()=>c,getAccessToken:async()=> 'fixture',readSnapshot:async()=>snapshot};if(location.search==='?masked')ctx.privacy={text:()=> '非表示',money:()=> '非表示'};ctx.refreshCommercial=async()=>renderDeskBillingActions(document.querySelector('#billing'),ctx);await ctx.refreshCommercial();</script>`);}
   const file=path.resolve(root,'.'+decodeURIComponent(name));if(!file.startsWith(root+path.sep)||!fs.existsSync(file)){res.writeHead(404);return res.end();}res.writeHead(200,{'content-type':'text/javascript; charset=utf-8'});fs.createReadStream(file).pipe(res);
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));let browser;
@@ -39,7 +39,7 @@ const c={id},controller=new AbortController(),ctx={case:c,signal:controller.sign
   await dialog.getByLabel('取消理由（必須）').fill('合成の誤確認');await dialog.getByRole('button',{name:'理由を記録して取り消す'}).click();
   await billing.getByText(/未確認/u).waitFor();const calls=await page.evaluate(()=>window.calls);
   assert.deepEqual(calls.filter(x=>['select_payment_basis','confirm_payment_basis','cancel_payment_confirmation'].includes(x.action)).map(x=>x.action),['select_payment_basis','confirm_payment_basis','cancel_payment_confirmation']);
-  assert.equal(calls.find(x=>x.action==='confirm_payment_basis').payment_date,null);assert.deepEqual(errors,[]);console.log('PAUI-133 payment UI: PASS');
+  assert.equal(calls.find(x=>x.action==='confirm_payment_basis').payment_date,null);const masked=await browser.newPage();await masked.goto(`http://127.0.0.1:${server.address().port}/?masked`);await masked.getByText('既存の入金原記録と訂正を確認').click();await masked.getByText('対応する入金原記録を取得できない訂正があります。履歴を確認してください。').waitFor();assert.equal(await masked.getByText('原記録未取得の合成訂正根拠').count(),0);assert(!((await masked.locator('#billing').innerText()).includes('2,500')));assert((await masked.locator('#billing').innerText()).includes('非表示'));await masked.close();assert.deepEqual(errors,[]);console.log('PAUI-133 payment UI: PASS');
  }finally{await browser?.close();await new Promise(r=>server.close(r));}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
