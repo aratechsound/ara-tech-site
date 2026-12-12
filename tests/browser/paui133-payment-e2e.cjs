@@ -213,7 +213,10 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    await dialog.getByText('送信結果を確認しています…').waitFor();
    await page.waitForFunction(async()=>{const r=await fetch('/fixture/delivery-started');return (await r.text())==='yes';});
    await dialog.getByRole('button',{name:'閉じる'}).click();
+   await billing.getByText('請求書 第1版の配送状態を確認してください。確認できるまで送信できません。').waitFor();
+   assert.equal(await billing.getByRole('button',{name:'請求書 第1版を送る'}).count(),0,'processing delivery must hide resend while provider is pending');
    await page.evaluate(()=>fetch('/fixture/release-delivery'));
+   await page.waitForFunction(async()=>{const s=await fetch('/fixture/snapshot').then(r=>r.json());return s.outbox.some(job=>job.job_kind==='invoice'&&job.state==='unknown');});
    await billing.getByText('請求書 第1版の配送状態を確認してください。確認できるまで送信できません。').waitFor();
    assert.equal(await billing.getByRole('button',{name:'請求書 第1版を送る'}).count(),0);assert.equal(deliveries,1);
    console.log('PAUI-133 closed during unknown invoice send refreshes outcome: PASS');return;
