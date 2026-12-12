@@ -49,6 +49,11 @@ async function main(){
   assert.doesNotMatch(preview.body,/確認ページ/u);
   const request={...input,preview_fingerprint:preview.fingerprint,operation_id:crypto.randomUUID()};
   await assert.rejects(service.queueEstimateDraftAndSend({...request,subject:'変更'},f.actor),/stale_confirmation_preview/u);
+  for(const changed of [{recipient:'other@example.invalid'},{body:'変更した本文'},
+    {attachments:[{...input.attachments[0],data:Buffer.from('changed bytes').toString('base64url')}]}])
+   await assert.rejects(service.queueEstimateDraftAndSend({...request,...changed},f.actor),/stale_confirmation_preview/u);
+  assert.equal(count,0);
+  assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='estimate'",[f.inquiryId])).rows[0].n,0);
   const result=await service.queueEstimateDraftAndSend(request,f.actor);assert.equal(result.state,'sent');assert.equal(count,1);
   if(process.env.PAUI133_PROJECTION){
    if(process.env.PAUI133_PROJECTION_CORRUPT){assert.equal(result.readback_pending,true);assert.equal(indexed.length,0);assert.equal(links.length,0);}

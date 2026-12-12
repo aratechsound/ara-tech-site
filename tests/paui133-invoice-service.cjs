@@ -21,6 +21,11 @@ async function main(){global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN
  const input={case_id:f.inquiryId,invoice_id:invoice,recipient:'b@example.invalid',subject:'請求書',body:'請求書です',attachments:[{filename:'資料.txt',mime_type:'text/plain',data:Buffer.from('fixture').toString('base64url')}]};
  const preview=await service.invoiceDraftPreview(input,f.actor);assert.doesNotMatch(preview.body,/確認ページ/u);
  const request={...input,preview_fingerprint:preview.fingerprint,operation_id:crypto.randomUUID()};await assert.rejects(service.queueInvoiceDraftAndSend({...request,subject:'変更'},f.actor),/stale_confirmation_preview/u);
+ for(const changed of [{recipient:'other@example.invalid'},{body:'変更した本文'},
+  {attachments:[{...input.attachments[0],data:Buffer.from('changed bytes').toString('base64url')}]}])
+  await assert.rejects(service.queueInvoiceDraftAndSend({...request,...changed},f.actor),/stale_confirmation_preview/u);
+ assert.equal(process.env.PAUI133_REAL_ADAPTER?f.state.sendCount:count,0);
+ assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[f.inquiryId])).rows[0].n,0);
  const sent=await service.queueInvoiceDraftAndSend(request,f.actor);assert.equal(sent.state,'sent');assert.equal(sent.readback_pending,true);
  const again=await service.queueInvoiceDraftAndSend(request,f.actor);assert.equal(again.already_committed,true);assert.equal(again.readback_pending,true);
  assert.equal(process.env.PAUI133_REAL_ADAPTER?f.state.sendCount:count,1);assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
