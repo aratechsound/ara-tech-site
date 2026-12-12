@@ -67,8 +67,8 @@ const read = (relativePath) => readFileSync(resolve(root, relativePath), 'utf8')
     assert.equal(confirmation.hasPublicImage({ flyer_path: '', use_image_on_public_page: true }), false);
     assert.equal(confirmation.hasPublicImage({ flyer_path: 'flyers/current.jpg', use_image_on_public_page: false }), false);
 
-    assert.match(adminJs, /usePublicImageInput\.checked = editingPost\.use_image_on_public_page !== false/u);
-    assert.match(adminJs, /resolveImageConfirmation\(/u);
+    assert.match(adminJs, /Boolean\(replacement \|\| previous\?\.use_image_on_public_page\)/u);
+    assert.doesNotMatch(adminJs, /usePublicImageInput/u);
     assert.match(migration, /'dance_stage_audio_operation'/u);
     assert.match(migration, /reset_work_image_confirmation_on_change/u);
     assert.match(migration, /new\.image_usage_status := 'unknown'/u);

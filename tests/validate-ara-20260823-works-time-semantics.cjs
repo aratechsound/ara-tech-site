@@ -12,9 +12,9 @@ const shared = readFileSync(resolve(root, 'api/_shared.cjs'), 'utf8');
 const migration = readFileSync(resolve(root, 'supabase/migrations/20260823110000_works_close_time.sql'), 'utf8');
 const workHandler = require(resolve(root, 'api/work.js'));
 
-assert.match(adminHtml, /post-time-evidence-confirmed/);
+assert.doesNotMatch(adminHtml, /post-time-evidence-confirmed/);
 assert.match(adminHtml, /イベント告知の時間帯/);
-assert.match(adminJs, /assertTimeEvidence\(\)/);
+assert.doesNotMatch(adminJs, /assertTimeEvidence\(\)/);
 assert.match(adminHtml, /post-close-time/);
 assert.match(adminJs, /close_time: closeTimeInput\.value \|\| null/);
 assert.match(adminJs, /closeTimeInput\.value = toCloseTimeInput\(editingPost\.close_time\)/);
