@@ -11,26 +11,19 @@ const pendingMigration = read('supabase/migrations/20260810010000_works_publicat
 const restoreMigration = read('supabase/migrations/20260810030000_restore_pending_flyer_candidates.sql');
 const imageApi = require('../api/work-review-image.js');
 
-assert.match(adminHtml, /id="review-image-preview"/u);
-assert.match(adminHtml, /id="post-omit-public-image"/u);
-assert.match(adminHtml, /画像を掲載しない/u);
-assert.match(adminHtml, /画像なしで候補を保存します/u);
-assert.doesNotMatch(adminHtml, /このフライヤーを公開ページに掲載する/u);
+assert.match(adminHtml, /id="flyer-preview"/u);
+assert.doesNotMatch(adminHtml, /id="post-omit-public-image"/u);
 assert.match(adminJs, /fetch\('\/api\/work-review-image'/u);
 assert.match(adminJs, /candidate_hash: post\.candidate_hash/u);
 assert.match(adminJs, /pendingImageUrls/u);
 assert.match(adminJs, /URL\.createObjectURL\(displayed\.file\)/u);
-assert.match(adminJs, /一覧で確認したフライヤーをARA-TECH側Storageへ保存しています/u);
-assert.match(adminJs, /await uploadFlyer\(displayed\.file\)/u);
+assert.match(adminJs, /await storeFlyer\(file\)/u);
 assert.match(adminJs, /\.eq\('candidate_hash', post\.candidate_hash\)/u);
 assert.match(read('js/work-reviewed-publish.mjs'), /p_candidate_hash:latest\.candidate_hash/u);
-assert.match(adminJs, /public_image_source_url: displayed\.origin === 'review'/u);
-assert.match(adminJs, /public_image_sha256: publicImageSha256/u);
-assert.match(adminJs, /pendingImageOmitted \? 'not_permitted'/u);
+assert.match(adminJs, /public_image_sha256: imageSha/u);
 assert.match(adminJs, /image_usage_status: rights/u);
-assert.match(adminJs, /if \(uploadedFlyerPath\) await supabase\.storage\.from\(WORKS_BUCKET\)\.remove/u);
-assert.match(adminJs, /一覧のフライヤーとStorage画像が一致しません/u);
-assert.match(read('js/work-publish-panel.mjs'), /公開内容確認/u);
+assert.match(adminJs, /Storageの保存画像が選択した画像と一致しません/u);
+assert.match(adminHtml, /この公演を正式公開/u);
 assert.match(adminJs, /候補SHA-256/u);
 
 assert.match(migration, /create table if not exists public\.work_candidate_image_audit/u);
@@ -101,12 +94,12 @@ const publicResolver = async () => [{ address: '93.184.216.34', family: 4 }];
 
     const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
     const downloaded = await imageApi.downloadImage({
-        imageUrl: 'https://lagoon-hiroshima.com/flyer.png',
+        imageUrl: 'https://lagoon-hiroshima.com/flyer',
         officialUrl: 'https://lagoon-hiroshima.com/events/bark',
         resolver: publicResolver,
         fetchImpl: async () => new Response(png, {
             status: 200,
-            headers: { 'content-type': 'image/png', 'content-length': String(png.length) }
+            headers: { 'content-type': 'application/octet-stream', 'content-length': String(png.length) }
         })
     });
     assert.equal(downloaded.contentType, 'image/png');

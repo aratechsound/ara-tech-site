@@ -64,7 +64,7 @@ const { join, resolve, sep } = require('node:path');
     assert.equal(direct.database_payload.open_time, '18:00');
     assert.equal(direct.database_payload.start_time, '19:00');
     assert.equal(direct.seo.title, 'BURK SPECIAL LIVE｜2026年 Club L2｜ARA-TECH 音響担当予定');
-    assert.match(renderReview(direct), /この内容で公開してよいか/);
+    assert.match(renderReview(direct), /Ownerの対象限定の公開指示/);
 
     // An official event's time range is OPEN/CLOSE, never START.
     const timeRangeOnly = buildCandidate(request, {
@@ -198,13 +198,16 @@ const { join, resolve, sep } = require('node:path');
     assert.equal(publication.candidate_hash, candidateHash(direct));
     assert.equal(publication.safety.direct_service_role_usage_permitted, false);
 
-    // A successful technical fetch without usage permission never exports the image.
+    // An unverified permission does not block a technically eligible flyer.
     const rightsUnknown = buildCandidate(request, {
         ...baseResearch,
         image: { ...baseResearch.image, usage_permission: 'unknown' }
     }, { now });
     const rightsApproval = createApproval(rightsUnknown, 'それでいい', { now });
-    assert.equal(exportPublication(rightsUnknown, rightsApproval, { now }).image_upload, null);
+    assert.equal(exportPublication(rightsUnknown, rightsApproval, { now }).image_upload.usage_permission, 'unknown');
+    const originalInstruction = createApproval(rightsUnknown, 'この公演をWORKSに正式公開してください', { now, existingInstruction: true });
+    assert.ok(exportPublication(rightsUnknown, originalInstruction, { now }).image_upload);
+    assert.throws(() => exportPublication(withoutImage, createApproval(withoutImage, '公開して', { now }), { now }), /flyer is required/);
 
     // CLI end-to-end: init and prepare are local-only; export is impossible before approval.
     const temporaryRoot = mkdtempSync(join(tmpdir(), 'ara-tech-upcoming-'));
