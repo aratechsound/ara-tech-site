@@ -24,7 +24,7 @@ const urlFor = token => 'https://ara-tech.cc/pa-schedule-confirm.html?token=' + 
         try { return await action(); } finally { await db.exec('reset role'); }
     };
     const makeCase = async status => row(
-        "insert into pa_inquiries(customer_name,email,event_name,public_event_name,internal_memo,case_type,status) values ('Fixture','customer@example.invalid','Private fixture','Public fixture','DO_NOT_EXPOSE','PA_EVENT',$1) returning *",[status]
+        "insert into pa_inquiries(customer_name,email,event_name,public_event_name,request_summary,public_request_summary,public_guidance,public_conditions,internal_memo,case_type,status) values ('Fixture','customer@example.invalid','Private fixture','Public fixture','PRIVATE_REQUEST','PUBLIC_REQUEST','PUBLIC_GUIDANCE','PUBLIC_CONDITIONS','DO_NOT_EXPOSE','PA_EVENT',$1) returning *",[status]
     );
     const issue = async (inquiry, expiry='1 day') => {
         const token=crypto.randomBytes(32).toString('base64url');
@@ -74,7 +74,14 @@ const urlFor = token => 'https://ara-tech.cc/pa-schedule-confirm.html?token=' + 
         const publicForm=await lookup(now.token);
         assert.equal(publicForm.access_state,'valid');
         assert.equal(publicForm.event_name,'Public fixture');
-        assert.doesNotMatch(JSON.stringify(publicForm),/DO_NOT_EXPOSE|Private fixture|token_hash/);
+        assert.equal(publicForm.request_summary,'PUBLIC_REQUEST');
+        assert.equal(publicForm.guidance,'PUBLIC_GUIDANCE');
+        assert.equal(publicForm.conditions,'PUBLIC_CONDITIONS');
+        assert.doesNotMatch(JSON.stringify(publicForm),/DO_NOT_EXPOSE|PRIVATE_REQUEST|Private fixture|token_hash/);
+        await db.query('update pa_inquiries set public_request_summary=null,public_guidance=null,public_conditions=null where id=$1',[other.id]);
+        const emptyPublic=await lookup(foreign.token);
+        assert.equal(emptyPublic.request_summary,null);assert.equal(emptyPublic.guidance,null);assert.equal(emptyPublic.conditions,null);
+        assert.doesNotMatch(JSON.stringify(emptyPublic),/DO_NOT_EXPOSE|PRIVATE_REQUEST|Private fixture|token_hash/);
         const stored=await row('select token_hash from pa_schedule_tokens where id=$1',[now.id]);
         assert.deepEqual(Buffer.from(stored.token_hash),crypto.createHash('sha256').update(now.token).digest());
         const current=await readInquiry(target);
