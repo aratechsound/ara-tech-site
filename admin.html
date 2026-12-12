@@ -135,7 +135,7 @@
     <main>
         <p class="eyebrow">PRIVATE ADMINISTRATION</p>
         <h1>開催予定・実績を管理する</h1>
-        <p class="intro">会場・主催者の公式告知を人間が確認した開催予定と、終了済みの現場実績を同じURLで管理します。新規投稿は下書きが初期設定です。</p>
+        <p class="intro">開催予定と終了済みの実績を登録・編集します。新規投稿の初期設定は下書きです。</p>
 
         <section id="config-message" class="card hidden" aria-live="polite"></section>
 
@@ -167,7 +167,7 @@
             <section class="card" aria-labelledby="pending-title">
                 <p class="eyebrow">PUBLICATION QUEUE</p>
                 <h2 id="pending-title">公開待ち <span id="pending-count" class="status status--pending">0件</span></h2>
-                <p class="intro">Codexが公式情報を確認した未公開候補です。内容を保存・プレビューし、最終確認後に「公開する」を実行してください。</p>
+                <p class="intro">公開する公演の「この公演を正式公開」を選んでください。</p>
                 <div id="pending-posts" class="pending-posts" aria-live="polite"></div>
             </section>
 
@@ -179,7 +179,7 @@
                 <form id="post-form" novalidate>
                     <div id="candidate-context" class="candidate-context hidden" role="status">
                         <strong>公開待ち候補を編集中</strong>
-                        <p>保存すると候補ハッシュが更新され、以前の承認は無効になります。</p>
+                        <p>変更した内容は保存後の公開に反映されます。</p>
                         <p id="candidate-hash" class="candidate-hash"></p>
                     </div>
                     <div class="form-grid">
