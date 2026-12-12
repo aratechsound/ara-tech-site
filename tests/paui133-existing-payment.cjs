@@ -72,6 +72,11 @@ async function main(){
   const confirmed=(await f.db.query(confirm,[f.actor.id,f.inquiryId,1,op,'bank_transfer',null,review])).rows[0].paui133_confirm_payment;
   assert.equal(confirmed.status,'confirmed');assert.equal(confirmed.revision,2);
   if(process.env.PAUI133_POST_CONFIRM_CORRECTION){
+    if(process.env.PAUI133_LATE_AFTER_CLOSE){
+      await f.db.query("insert into pa_case_mail_attention(inquiry_id,attention_state) values($1,'handled') on conflict(inquiry_id) do update set attention_state='handled'",[f.inquiryId]);
+      await f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,2,crypto.randomUUID(),'completed',null]);
+      assert.equal((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+    }
     await f.db.exec('begin');
     await f.db.query("select public.pa_v5_adjust_payment($1,$2,null,$3,$4,-1000,'fixture rollback')",[f.actor.id,f.inquiryId,previous,crypto.randomUUID()]);
     assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'review');
@@ -92,6 +97,16 @@ async function main(){
     const updated=(await f.db.query('select revision,status,confirmation_event_id from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
     assert.equal(Number(updated.revision),3);assert.equal(updated.status,'review');assert.equal(updated.confirmation_event_id,null);
     assert.equal((await f.db.query("select count(*)::int n from paui133_payment_basis_events where inquiry_id=$1 and event_kind='legacy_evidence_changed'",[f.inquiryId])).rows[0].n,1);
+    if(process.env.PAUI133_LATE_AFTER_CLOSE){
+      assert.equal((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+      assert.equal((await f.db.query('select count(*)::int n from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
+      const {paymentAttention,filterCases}=await import('../pa-ui/js/model.mjs');
+      const model={id:f.inquiryId,status:'closed',case_type:'PA_EVENT',commercialSummary:{payment_status:updated.status}};
+      assert.equal(paymentAttention(model).needsReview,true);
+      assert.equal(filterCases([model],{review:'active'}).length,1);
+      assert.equal(filterCases([model],{review:'action'}).length,1);
+      console.log('PAUI-133 completed work retained, later correction requires review: PASS');return;
+    }
     await assert.rejects(f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,2,crypto.randomUUID(),'completed',null]),/payment_basis_changed/u);
     await assert.rejects(f.db.query('select public.paui133_close_business_case($1,$2,$3,$4,$5,$6)',[f.actor.id,f.inquiryId,3,crypto.randomUUID(),'completed',null]),/payment_confirmation_review_required/u);
     console.log('PAUI-133 later correction blocks closure: PASS');return;

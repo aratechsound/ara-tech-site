@@ -54,7 +54,7 @@ create function public.paui133_legacy_evidence_changed() returns trigger
 language plpgsql security definer set search_path=pg_catalog,public as $$
 declare v_basis public.paui133_payment_basis%rowtype;v_actor uuid;
 begin
- perform 1 from public.pa_inquiries where id=new.inquiry_id and deleted_at is null and status<>'closed' for update;
+ perform 1 from public.pa_inquiries where id=new.inquiry_id and deleted_at is null for update;
  if not found then raise exception 'case_unavailable'; end if;
  select * into v_basis from public.paui133_payment_basis where inquiry_id=new.inquiry_id for update;
  if not found then return new; end if;
