@@ -924,7 +924,14 @@ export async function renderDeskBillingActions(root, context) {
               await context.refreshCommercial();
             }catch{status.textContent='期限・予定日を変更できません。最新状態を確認してください。';root.append(status);}
           },'action quiet'));
-          actions.append(button(`請求書 第${invoice.revision_number}版を送る`,()=>openCommercialComposer({
+          const invoiceJobs=Array.isArray(data.outbox)?data.outbox.filter(job=>job.job_kind==='invoice'&&job.aggregate_id===invoice.id):null;
+          const unresolvedInvoiceDelivery=!invoiceJobs||invoiceJobs.some(job=>
+            ['queued','processing','unknown'].includes(job.state)||job.delivery_state==='unknown_after_provider_start'
+            ||(job.state==='failed'&&!(job.delivery_state==='failed_before_provider'&&job.provider_request_started===false
+              &&job.provider_response_received===false&&job.provider_http_status==null&&job.provider_message_id==null&&job.provider_thread_id==null))
+            ||(job.state==='cancelled'&&job.last_error_code==='confirmation_revoked'&&job.provider_request_started===true));
+          if(unresolvedInvoiceDelivery)actions.append(element('p','hint',`請求書 第${invoice.revision_number}版の配送状態を確認してください。確認できるまで送信できません。`));
+          else actions.append(button(`請求書 第${invoice.revision_number}版を送る`,()=>openCommercialComposer({
             purpose:'invoice',context,estimate:{...invoice,original_filename:original.original_filename},
             preview:payload=>api(context,'invoice_draft_preview',{...payload,invoice_id:invoice.id}),
             send:payload=>api(context,'queue_invoice_draft_and_send',{...payload,invoice_id:invoice.id})

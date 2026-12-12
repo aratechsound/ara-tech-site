@@ -36,7 +36,7 @@ async function main(){let f,server,browser,summaryFail=false;
    }
    return f.fetchImpl(url,options);
   };
-  let deliveries=0;const service=createService({fetchImpl,sendTransport:async(job,files)=>{deliveries++;assert.equal(job.job_kind,'invoice');assert.equal(job.recipient,'invoice@example.invalid');assert.deepEqual(Buffer.from(files[0].data,'base64url'),f.quote);return {gmail_message_id:'fixture_invoice',gmail_thread_id:'fixture_thread'};}});process.env.PA_MAIL_OWNER_USER_ID=f.actor.id;
+  let deliveries=0;const service=createService({fetchImpl,sendTransport:async(job,files,trace)=>{deliveries++;assert.equal(job.job_kind,'invoice');assert.equal(job.recipient,'invoice@example.invalid');assert.deepEqual(Buffer.from(files[0].data,'base64url'),f.quote);if(process.env.PAUI133_INVOICE_UNKNOWN_UI){trace.provider_response_received=true;trace.provider_http_status=503;throw Error('synthetic provider outcome unknown');}return {gmail_message_id:'fixture_invoice',gmail_thread_id:'fixture_thread'};}});process.env.PA_MAIL_OWNER_USER_ID=f.actor.id;
   const handler=createHandler({service,admin:async token=>({id:token==='owner'?f.actor.id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}),rate:async()=>({allowed:true})});
   server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://localhost');
    if(u.pathname==='/'){
@@ -50,7 +50,8 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
     const commercial=(await f.db.query('select revision,settlement_state from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0];
     const payments=(await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by payment_date',[f.inquiryId])).rows;
     const adjustments=(await f.db.query('select * from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows;
-    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({case_status:status,can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id,...commercial},estimates:[est],documents:docs,billings:[],payments,adjustments}));
+    const outbox=(await f.db.query('select * from pa_commercial_outbox where inquiry_id=$1',[f.inquiryId])).rows;
+    res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({case_status:status,can_reopen_paid_case:true,state:{inquiry_id:f.inquiryId,current_estimate_revision_id:est.id,...commercial},estimates:[est],documents:docs,billings:[],payments,adjustments,outbox}));
    }
    if(u.pathname==='/fixture/case-status')return res.end((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status);
    if(u.pathname==='/fixture/fail-summary'){summaryFail=true;return res.end('ok');}
@@ -205,7 +206,15 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   }
   await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');await dialog.getByRole('button',{name:'送信内容を確認'}).click();
   await dialog.getByText('送信前の確認').waitFor();await dialog.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();
-  await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+  await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+  if(process.env.PAUI133_INVOICE_UNKNOWN_UI){
+   await dialog.getByText('送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。').waitFor();
+   assert.equal(deliveries,1);assert.equal((await f.db.query("select state from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[f.inquiryId])).rows[0].state,'unknown');
+   await page.reload();await billing.getByText('請求書 第1版の配送状態を確認してください。確認できるまで送信できません。').waitFor();
+   assert.equal(await billing.getByRole('button',{name:'請求書 第1版を送る'}).count(),0);assert.equal(deliveries,1);
+   console.log('PAUI-133 unknown invoice delivery remains blocked after reload: PASS');return;
+  }
+  await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
   assert.equal(deliveries,1);await dialog.getByRole('button',{name:'閉じる'}).click();
   await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
   await dialog.getByLabel('受領方法（必須）').selectOption('cash');await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
