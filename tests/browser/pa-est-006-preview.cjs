@@ -248,6 +248,14 @@ async function main() {
         assert.equal(await page.getByRole('button', { name: '正式受注の操作', exact: true }).count(), 0);
         assert.equal(apiActions.length, beforeReadOnly);
 
+        // Run the still-applicable confirmation-preview portion as an
+        // independently named regression. The unflagged historical test
+        // remains intact and continues into its legacy billing scenarios.
+        if (process.env.PAUI132_PREVIEW_REGRESSION_ONLY) {
+            console.log('PAUI-132 retained confirmation preview and read-only regression: PASS; legacy billing not run in this subtest');
+            return;
+        }
+
         billingFixture = await setup();
         const f = billingFixture;
         await installDeskReadback(f.db);
