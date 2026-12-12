@@ -25,6 +25,25 @@ async function main(){
   await assert.rejects(service.snapshot(f.inquiryId));
   while(pending.size)await Promise.allSettled([...pending]);
   assert.equal(observedSecondPage,true);
+  for(const corruption of ['foreign_case','duplicate']){
+   let injected=false;const running=new Set();
+   const corruptFetch=async(url,options)=>{
+    const parsed=new URL(url);const task=f.fetchImpl(url,options);running.add(task);
+    try{
+     const response=await task;
+     if(!injected&&parsed.pathname.endsWith('/pa_payment_records')&&!parsed.searchParams.has('id')){
+      const records=await response.json();assert(records.length>1);injected=true;
+      if(corruption==='foreign_case')records[0].inquiry_id=f.otherId;
+      else records[1].id=records[0].id;
+      return new Response(JSON.stringify(records),{status:200,headers:{'content-type':'application/json'}});
+     }
+     return response;
+    }finally{running.delete(task);}
+   };
+   await assert.rejects(createService({fetchImpl:corruptFetch}).snapshot(f.inquiryId),/service_unavailable/u);
+   while(running.size)await Promise.allSettled([...running]);
+   assert.equal(injected,true);
+  }
   assert.equal(f.state.sendCount,0);
   console.log('PAUI-132 case payment history pagination and failure: PASS');
  }finally{await f.db.close();}
