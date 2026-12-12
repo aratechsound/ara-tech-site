@@ -142,6 +142,26 @@ async function acceptedChangeOrder() {
       p_operation: crypto.randomUUID(), p_delta_minor: -1000, p_reason: 'owner corrected prepayment amount before billing'
     });
     assert.ok(adjustment.id);
+    if(process.env.PAUI133_LEGACY_SETTLEMENT_REVIEW){
+      const held=await call(db,'pa_v5_confirm_fulfillment_and_settlement',{
+        p_actor:actorId,p_case:inquiryId,p_expected_revision:3,p_operation:crypto.randomUUID(),
+        p_amount_minor:125000,p_unresolved:true,p_evidence:{source:'synthetic legacy hold'}
+      });
+      assert.equal(held.settlement_state,'difference_review');assert.equal(held.unresolved_changes,true);
+      const oldState=(await db.query('select * from pa_case_commercial_state where inquiry_id=$1',[inquiryId])).rows[0];
+      const oldPayments=(await db.query('select * from pa_payment_records where inquiry_id=$1',[inquiryId])).rows;
+      await db.exec("alter table pa_inquiries add column case_type text default 'PA_EVENT'");
+      await db.exec(read('20261210191538_paui133_payment_basis.sql'));
+      const chosen=(await db.query('select document_id,amount_minor from pa_estimate_revisions where id=$1',[issue.id])).rows[0];
+      const selection=await call(db,'paui133_select_payment_basis',{p_actor:actorId,p_case:inquiryId,p_expected_revision:0,p_operation:crypto.randomUUID(),p_source_kind:'estimate',p_source_id:issue.id,p_expected_document:chosen.document_id,p_expected_amount:chosen.amount_minor,p_carry_confirmation:false});
+      assert.equal(selection.status,'review');
+      await call(db,'paui133_confirm_payment',{p_actor:actorId,p_case:inquiryId,p_expected_revision:1,p_operation:crypto.randomUUID(),p_method:'cash',p_payment_date:null,p_review_reason:'合成の入金記録を確認'});
+      await assert.rejects(call(db,'paui133_close_business_case',{p_actor:actorId,p_case:inquiryId,p_expected_revision:2,p_operation:crypto.randomUUID(),p_business_outcome:'completed',p_no_payment_reason:null}),/unresolved_change_orders/u);
+      assert.deepEqual((await db.query('select * from pa_case_commercial_state where inquiry_id=$1',[inquiryId])).rows[0],oldState);
+      assert.deepEqual((await db.query('select * from pa_payment_records where inquiry_id=$1',[inquiryId])).rows,oldPayments);
+      assert.notEqual((await db.query('select status from pa_inquiries where id=$1',[inquiryId])).rows[0].status,'closed');
+      console.log('PAUI-133 legacy settlement hold survives and blocks completion: PASS');return;
+    }
     const settled = await call(db, 'pa_v5_confirm_fulfillment_and_settlement', {
       p_actor: actorId, p_case: inquiryId, p_expected_revision: 3, p_operation: crypto.randomUUID(),
       p_amount_minor: 125000, p_unresolved: false, p_evidence: { source: 'owner_fixture_review' }
@@ -218,7 +238,9 @@ async function acceptedChangeOrder() {
 (async () => {
   await recoveryAndReminder();
   await acceptedChangeOrder();
-  console.log(process.env.PAUI133_GUARD_BEFORE_CLOSE
+  console.log(process.env.PAUI133_LEGACY_SETTLEMENT_REVIEW
+    ? 'PASS PA-EST-004R1 DB: legacy settlement hold retained'
+    : process.env.PAUI133_GUARD_BEFORE_CLOSE
     ? 'PASS PA-EST-004R1 DB: recovery, reminder, corrected prepayment and blocked legacy close'
     : 'PASS PA-EST-004R1 DB: recovery, reminder, accepted-contract-safe change, corrected full prepayment, atomic billing bind and close');
 })().catch(error => { console.error(error); process.exitCode = 1; });
