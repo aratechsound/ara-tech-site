@@ -17,6 +17,7 @@ begin
   or jsonb_typeof(p_binding) is distinct from 'object' or p_binding->>'delivery_mode' is distinct from 'new_message'
   or p_binding->>'purpose' is distinct from 'estimate' or p_binding->>'actor_id' is distinct from p_actor::text
   or coalesce(p_binding->>'paui132_draft_fingerprint','') !~ '^[a-f0-9]{64}$'
+  or jsonb_typeof(p_binding->'estimate_delivery_ids') is distinct from 'array'
   or jsonb_typeof(p_binding->'paui132_reference_attachments') is distinct from 'array'
   or jsonb_typeof(p_files) is distinct from 'array'
  then raise exception 'invalid_estimate'; end if;
@@ -38,6 +39,9 @@ begin
  select * into v_est from public.pa_estimate_revisions where id=p_estimate and inquiry_id=p_case;
  select * into v_doc from public.pa_commercial_documents where id=v_est.document_id and inquiry_id=p_case;
  if v_doc.id is null or v_doc.mime_type<>'application/pdf' or encode(sha256(v_doc.content),'hex')<>v_doc.sha256 then raise exception 'document_identity_mismatch'; end if;
+ if p_binding->'estimate_delivery_ids' is distinct from (select coalesce(jsonb_agg(x.id::text order by x.id::text),'[]'::jsonb)
+   from public.pa_commercial_outbox x where x.inquiry_id=p_case and x.aggregate_id=p_estimate and x.job_kind='estimate')
+ then raise exception 'stale_confirmation_preview';end if;
  if exists(select 1 from public.pa_commercial_outbox x where x.inquiry_id=p_case and x.aggregate_id=p_estimate and x.job_kind='estimate'
     and (x.state='queued' or public.paui114_estimate_delivery_requires_review(x))) then raise exception 'delivery_outcome_unresolved'; end if;
  if exists(select 1 from public.pa_commercial_outbox x join public.pa_contract_offers o on o.id=x.aggregate_id and o.inquiry_id=x.inquiry_id

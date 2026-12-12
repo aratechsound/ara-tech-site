@@ -740,17 +740,18 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       additionalAttachments: input.attachments });
     const body = mail.normalizeCustomerBody(purpose==='confirmation'?draft.bodyTemplate.replace('{{CONFIRMATION_URL}}', CONFIRMATION_URL_PLACEHOLDER):draft.bodyTemplate);
     const agreement = purpose==='confirmation'?termsForIssue(text(inquiry.event_date, 10)):null;
+    const estimateDeliveryIds=purpose==='estimate'?current.outbox.filter(job=>job.job_kind==='estimate'&&job.aggregate_id===estimate.id).map(job=>job.id).sort():null;
     const binding = { draft: draft.fingerprint, case_revision: inquiry.updated_at || null,
       state_revision: Number(current.state.revision), estimate_revision_number: Number(estimate.revision_number),
       estimate_amount_minor: Number(estimate.amount_minor), conditions: estimate.conditions_snapshot || {},
-      terms: agreement, rendered_body: body };
+      ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{}),terms: agreement, rendered_body: body };
     const preview = { preview_kind: 'draft_read_only', send_authorized: false,
       fingerprint: pdf.sha(Buffer.from(canonical(binding), 'utf8')), recipient: draft.recipient,
       subject: draft.subject, body, html: mail.buildCustomerHtml(body), attachments: draft.manifest,
       estimate: { id: estimate.id, document_id: estimate.document_id, revision_number: Number(estimate.revision_number),
         amount_minor: Number(estimate.amount_minor), original_filename:original.filename,sha256: draft.manifest[0].sha256 },
       terms:agreement?{cancellation_terms:agreement.cancellation_terms,payment_terms:agreement.payment_terms,payment_due_date:agreement.payment_due_date}:null };
-    return { preview, current, inquiry, estimate, original, draft, agreement };
+    return { preview, current, inquiry, estimate, original, draft, agreement, estimateDeliveryIds };
   }
   async function confirmationDraftPreview(input) { return (await confirmationDraftAuthority(input)).preview; }
   async function estimateDraftPreview(input) { return (await confirmationDraftAuthority(input,'estimate')).preview; }
@@ -820,13 +821,13 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }
     const prepared=await confirmationDraftAuthority(input,'estimate');
     if(prepared.preview.fingerprint!==text(input.preview_fingerprint,64))throw Error('stale_confirmation_preview');
-    const {draft,current,estimate}=prepared;
+    const {draft,current,estimate,estimateDeliveryIds}=prepared;
     const manifest=draft.manifest.slice(1).map(({role,...file})=>file);
     const files=draft.attachments.slice(1).map((file,index)=>({...manifest[index],data:Buffer.from(file.data,'base64url').toString('base64')}));
     const queued=await rpc('paui132_queue_estimate_mail',{p_actor:actor.id,p_case:caseId,p_estimate:estimate.id,p_expected_revision:current.state.revision,
       p_operation:operationId,p_recipient:draft.recipient,p_subject:draft.subject,p_body:prepared.preview.body,
       p_binding:{delivery_mode:'new_message',purpose:'estimate',actor_id:actor.id,preview_fingerprint:prepared.preview.fingerprint,
-        paui132_draft_fingerprint:draft.fingerprint,paui132_reference_attachments:manifest},p_files:files});
+        paui132_draft_fingerprint:draft.fingerprint,estimate_delivery_ids:estimateDeliveryIds,paui132_reference_attachments:manifest},p_files:files});
     if(queued.already_committed)return {...queued};
     const result=await dispatch({case_id:caseId,job_id:queued.outbox_id},actor);
     return {outbox_id:queued.outbox_id,...result};
