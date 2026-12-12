@@ -234,8 +234,10 @@ async function main(){
   }
   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
   assert.equal(deliveries,1);assert.equal(actions.filter(x=>x===(estimateMode?'queue_estimate_draft_and_send':'issue_draft_confirmation_and_send')).length,1);
-  const stored=(await f.db.query('select recipient,state from pa_commercial_outbox where job_kind=$1',[estimateMode?'estimate':'confirmation'])).rows;
+  const stored=(await f.db.query('select id,recipient,state from pa_commercial_outbox where job_kind=$1',[estimateMode?'estimate':'confirmation'])).rows;
   assert.equal(stored.length,1);assert.equal(stored[0].recipient,'changed@example.invalid');assert.equal(stored[0].state,'sent');
+  await assert.rejects(service.dispatch({case_id:f.otherId,job_id:stored[0].id},f.actor),/outbox_not_found/u);
+  assert.equal(deliveries,1,'A different case must not trigger another delivery');
   if(process.env.PAUI132_MANUAL_CASE){
    const manual=(await f.db.query('select email,submission_source,case_type from pa_inquiries where id=$1',[f.inquiryId])).rows[0];
    assert.deepEqual(manual,{email:null,submission_source:'manual',case_type:'PA_EVENT'});
