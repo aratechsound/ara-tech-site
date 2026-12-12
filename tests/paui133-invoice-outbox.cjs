@@ -12,6 +12,9 @@ async function main(){global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN
  const bad=args.slice();bad[9]=JSON.stringify([{...item,data:Buffer.from('wrong').toString('base64')}]);await assert.rejects(f.db.query(sql,bad),/document_identity_mismatch/u);
  assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
  const queued=(await f.db.query(sql,args)).rows[0].result;assert.equal((await f.db.query(sql,args)).rows[0].result.already_committed,true);
+ await assert.rejects(f.service.dispatch({case_id:f.otherId,job_id:queued.outbox_id},f.actor),/outbox_not_found/u);
+ assert.equal((await f.db.query('select state from pa_commercial_outbox where id=$1',[queued.outbox_id])).rows[0].state,'queued');
+ assert.equal(f.state.sendCount,0);
  const dup=args.slice();dup[4]=crypto.randomUUID();await assert.rejects(f.db.query(sql,dup),/delivery_outcome_unresolved/u);
  const lease=crypto.randomUUID();await f.db.query('select public.pa_v5_outbox_claim($1,$2,$3)',[f.actor.id,queued.outbox_id,lease]);
  await assert.rejects(f.db.query('select public.paui133_confirm_payment($1,$2,$3,$4,$5,$6,$7)',[f.actor.id,f.inquiryId,1,crypto.randomUUID(),'cash',null,null]),/invoice_delivery_in_progress/u);
