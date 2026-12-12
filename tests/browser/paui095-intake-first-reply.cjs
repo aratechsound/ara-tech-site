@@ -174,6 +174,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   const delayed=process.argv.includes('--paui134-read-race')?armDelayedReads(caseId):null;
   if(await composer.isVisible())await composer.getByRole('button',{name:'閉じる'}).click();await page.reload();
   if(delayed)await Promise.all([delayed.payments.started,delayed.audit.started]);
+  if(delayed)await rows("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-01',50000,'cash','fixture legacy record',$3,'fixture owner')",[randomUUID(),caseId,process.env.PA_MAIL_OWNER_USER_ID]);
   await page.getByRole('button',{name:'請求・入金',exact:true}).click();await page.getByRole('button',{name:'請求・入金の操作',exact:true}).click();
   if(process.argv.includes('--legacy-dates')){
     await page.getByText('既存請求書の期限・予定日').click();await page.getByText('fixture original').waitFor();
@@ -197,9 +198,9 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   }
   await page.getByRole('button',{name:'入金を確認'}).click();let dialog=page.getByRole('dialog',{name:'入金を確認'});
   await dialog.getByLabel('受領方法（必須）').selectOption(separateInvoice?'bank_transfer':'cash');
+  if(delayed)await dialog.getByLabel('過去の記録を確認した内容（必須）').fill('合成の旧入金を確認');
   await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
   await page.getByText(/入金確認済み/u).first().waitFor();
-  if(delayed)await rows("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-01',50000,'cash','fixture legacy record',$3,'fixture owner')",[randomUUID(),caseId,process.env.PA_MAIL_OWNER_USER_ID]);
   assert.notEqual((await rows('select status from pa_inquiries where id=$1',[caseId]))[0].status,'closed');
   await page.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
   await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
