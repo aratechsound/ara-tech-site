@@ -174,6 +174,14 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'unconfirmed');
   assert.equal((await f.db.query('select count(*)::int n from paui133_payment_basis_events where inquiry_id=$1',[f.inquiryId])).rows[0].n,3);
   await billing.getByRole('button',{name:'請求書を登録・改訂'}).click();dialog=page.getByRole('dialog',{name:'請求書を登録・改訂'});
+  await dialog.getByLabel('請求書PDF原本（必須）').setInputFiles({name:'偽装.pdf',mimeType:'text/html',buffer:Buffer.from('<script>parent.__invoicePreviewExecuted=true</script>')});
+  await dialog.getByLabel('税込総額（円）（必須）').fill('110000');await dialog.getByRole('button',{name:'原本と金額を確認'}).click();
+  dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});const fakeInvoiceFrame=dialog.locator('iframe[title="登録する請求書PDF原本"]');
+  assert.equal(await fakeInvoiceFrame.evaluate(async frame=>(await fetch(frame.src)).headers.get('content-type')),'application/pdf');
+  await page.waitForTimeout(500);assert.equal(await page.evaluate(()=>Boolean(window.__invoicePreviewExecuted)),false);
+  await dialog.getByRole('button',{name:'キャンセル'}).click();
+  assert.equal((await f.db.query('select count(*)::int n from paui133_invoice_revisions where inquiry_id=$1',[f.inquiryId])).rows[0].n,0);
+  await billing.getByRole('button',{name:'請求書を登録・改訂'}).click();dialog=page.getByRole('dialog',{name:'請求書を登録・改訂'});
   await dialog.getByLabel('請求書PDF原本（必須）').setInputFiles({name:'請求書.pdf',mimeType:'application/pdf',buffer:f.quote});
   await dialog.getByLabel('税込総額（円）（必須）').fill('110000');await dialog.getByRole('button',{name:'原本と金額を確認'}).click();
   dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await dialog.getByLabel('原本と総額が一致していることを確認しました（必須）').check();

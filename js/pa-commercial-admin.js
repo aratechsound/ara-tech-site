@@ -147,13 +147,14 @@ async function reviewEstimateOriginal(context, file, amount) {
     if (!file || !/\.pdf$/iu.test(file.name) || !file.size || file.size > 1500000) throw Error("invalid_pdf");
     const value = Number(amount);
     if (!Number.isSafeInteger(value) || value < 1) throw Error("invalid_estimate");
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(new Blob([file], { type: 'application/pdf' }));
     const review = element("section", "pa-commercial-mail-review");
     appendLine(review, "選択した原本", file.name);
     appendLine(review, "登録する税込金額", money(value, "JPY"));
     review.append(element("p", "", "PDF原本を開き、記載された税込金額と上の金額が一致することを確認してください。"));
     const frame = element("iframe", "pa-confirmation-preview__pdf");
     frame.title = "登録する見積PDF原本";
+    frame.referrerPolicy = "no-referrer";
     frame.src = url;
     review.append(frame);
     try {
@@ -935,8 +936,8 @@ export async function renderDeskBillingActions(root, context) {
               {name:'amount',label:'税込総額（円）',type:'number',min:1,required:true}], '原本と金額を確認',context);
             if(!draft?.file)return;const amount=Number(draft.amount),file=draft.file;
             if(!/\.pdf$/iu.test(file.name)||!file.size||file.size>1500000||!Number.isSafeInteger(amount)||amount<1)throw Error('invalid_billing');
-            const url=URL.createObjectURL(file),review=element('section','pa-commercial-mail-review');appendLine(review,'請求書原本',file.name);appendLine(review,'税込総額',money(amount));
-            const frame=element('iframe','pa-confirmation-preview__pdf');frame.title='登録する請求書PDF原本';frame.src=url;review.append(frame);
+            const url=URL.createObjectURL(new Blob([file],{type:'application/pdf'})),review=element('section','pa-commercial-mail-review');appendLine(review,'請求書原本',file.name);appendLine(review,'税込総額',money(amount));
+            const frame=element('iframe','pa-confirmation-preview__pdf');frame.title='登録する請求書PDF原本';frame.referrerPolicy='no-referrer';frame.src=url;review.append(frame);
             let values;try{
               const fields=[{name:'matched',label:'原本と総額が一致していることを確認しました',type:'checkbox',required:true},
                 {name:'activate',label:'支払い基準',type:'select',options:[['no','登録のみ'],['yes','この書類を現在の基準にする']]}];

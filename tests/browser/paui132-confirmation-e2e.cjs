@@ -284,6 +284,15 @@ async function main(){
    await page.reload();await page.getByRole('button',{name:'見積原本を登録（送信しない）',exact:true}).click();
    const registration=page.getByRole('dialog',{name:'見積原本を登録',exact:true});
    await registration.getByLabel('税込金額（円）').fill('110000');
+   await registration.getByLabel('見積書PDF').setInputFiles({name:'偽装.pdf',mimeType:'text/html',buffer:Buffer.from('<script>parent.__estimateReviewExecuted=true</script>')});
+   await registration.getByRole('button',{name:'原本を登録（メールは送信しない）'}).click();
+   const fakeReview=page.getByRole('dialog',{name:'見積原本と金額の照合'}),fakeFrame=fakeReview.locator('iframe[title="登録する見積PDF原本"]');
+   assert.equal(await fakeFrame.evaluate(async frame=>(await fetch(frame.src)).headers.get('content-type')),'application/pdf');
+   await page.waitForTimeout(500);assert.equal(await page.evaluate(()=>Boolean(window.__estimateReviewExecuted)),false);
+   await fakeReview.getByRole('button',{name:'キャンセル',exact:true}).click();
+   assert.equal((await f.db.query('select count(*)::int n from pa_estimate_revisions where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+   await page.getByRole('button',{name:'見積原本を登録（送信しない）',exact:true}).click();
+   await registration.getByLabel('税込金額（円）').fill('110000');
    await registration.getByLabel('見積書PDF').setInputFiles({name:'改訂見積.pdf',mimeType:'application/pdf',buffer:revised});
    await registration.getByRole('button',{name:'原本を登録（メールは送信しない）'}).click();
    const review=page.getByRole('dialog',{name:'見積原本と金額の照合'});
