@@ -208,7 +208,28 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   }
   await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');await dialog.getByRole('button',{name:'送信内容を確認'}).click();
   await dialog.getByText('送信前の確認').waitFor();await dialog.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();
+  let releaseFirst,markHeld;const firstHeld=new Promise(resolve=>{markHeld=resolve;});
+  if(process.env.PAUI133_PREQUEUE_CLOSE_RACE){
+   let held=false;
+   await page.route('**/api/pa-mail?surface=commercial',async route=>{
+    if(!held&&route.request().postDataJSON()?.action==='queue_invoice_draft_and_send'){
+     held=true;markHeld();await new Promise(resolve=>{releaseFirst=resolve;});
+    }
+    await route.continue();
+   });
+  }
   await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+  if(process.env.PAUI133_PREQUEUE_CLOSE_RACE){
+   await firstHeld;await dialog.getByRole('button',{name:'閉じる'}).click();
+   await billing.getByRole('button',{name:'請求書 第1版を送る'}).click();dialog=page.getByRole('dialog',{name:'請求書メールを作成'});
+   await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+   const lateResponse=page.waitForResponse(response=>response.url().includes('/api/pa-mail?surface=commercial')&&response.request().postDataJSON()?.action==='queue_invoice_draft_and_send');
+   releaseFirst();const late=await lateResponse;assert.equal((await late.json()).code,'stale_confirmation_preview');
+   assert.equal(deliveries,1,'overlapping requests must not cause two deliveries');
+   console.log('PAUI-133 pre-queue close and competing request: PASS');return;
+  }
   if(process.env.PAUI133_INVOICE_DELAYED_CLOSE){
    await dialog.getByText('送信結果を確認しています…').waitFor();
    await page.waitForFunction(async()=>{const r=await fetch('/fixture/delivery-started');return (await r.text())==='yes';});

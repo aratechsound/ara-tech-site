@@ -16,6 +16,7 @@ begin
   or p_binding->>'delivery_mode' is distinct from 'new_message' or p_binding->>'purpose' is distinct from 'invoice'
   or p_binding->>'actor_id' is distinct from p_actor::text or coalesce(p_binding->>'paui132_draft_fingerprint','') !~ '^[a-f0-9]{64}$'
   or p_binding->>'basis_revision' is distinct from p_expected_basis_revision::text
+  or jsonb_typeof(p_binding->'invoice_delivery_ids') is distinct from 'array'
   or jsonb_typeof(p_binding->'paui132_reference_attachments') is distinct from 'array' or jsonb_typeof(p_files) is distinct from 'array'
  then raise exception 'invalid_billing_mail'; end if;
  select * into v_case from public.pa_inquiries where id=p_case and deleted_at is null for update;
@@ -33,6 +34,9 @@ begin
  select * into v_doc from public.pa_commercial_documents where id=v_invoice.document_id and inquiry_id=p_case;
  if v_doc.id is null or v_doc.mime_type<>'application/pdf' or encode(sha256(v_doc.content),'hex')<>v_doc.sha256
   or exists(select 1 from public.pa_billings where id=p_invoice) then raise exception 'document_identity_mismatch';end if;
+ if p_binding->'invoice_delivery_ids' is distinct from (select coalesce(jsonb_agg(x.id::text order by x.id::text),'[]'::jsonb)
+  from public.pa_commercial_outbox x where x.inquiry_id=p_case and x.job_kind='invoice' and x.aggregate_id=p_invoice)
+ then raise exception 'stale_confirmation_preview';end if;
  if exists(select 1 from public.pa_commercial_outbox x where x.inquiry_id=p_case and x.job_kind='invoice' and x.aggregate_id=p_invoice
   and (x.state='queued' or public.paui114_estimate_delivery_requires_review(x))) then raise exception 'delivery_outcome_unresolved';end if;
  v_manifest:=p_binding->'paui132_reference_attachments';

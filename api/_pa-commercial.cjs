@@ -757,8 +757,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
 
   async function invoiceDraftAuthority(input){
     const caseId=uuid(input.case_id),invoiceId=uuid(input.invoice_id);
-    const [payment,inquiry,invoice]=await Promise.all([paymentBasisSnapshot(caseId),mail.getInquiry(caseId,fetchImpl),
-      one('paui133_invoice_revisions',{id:'eq.'+invoiceId,inquiry_id:'eq.'+caseId,select:'*'})]);
+    const [payment,inquiry,invoice,outbox]=await Promise.all([paymentBasisSnapshot(caseId),mail.getInquiry(caseId,fetchImpl),
+      one('paui133_invoice_revisions',{id:'eq.'+invoiceId,inquiry_id:'eq.'+caseId,select:'*'}),caseHistory('pa_commercial_outbox',caseId,'created_at')]);
     requirePaCase(inquiry);
     if(!invoice||['closed','declined','schedule_unavailable','on_hold'].includes(inquiry.status)||inquiry.deleted_at)throw Error('case_unavailable');
     const original=await document(caseId,invoice.document_id);await pdf.validatePdf(original.bytes,pdf.sha(original.bytes));
@@ -766,9 +766,10 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       estimateSha256:pdf.sha(original.bytes),recipient:input.recipient,subject:input.subject,body:input.body,
       quote:{filename:original.filename,mime_type:original.mime_type,data:original.bytes.toString('base64url')},additionalAttachments:input.attachments});
     const body=mail.normalizeCustomerBody(draft.bodyTemplate),basisRevision=Number(payment.basis?.revision||0);
-    const binding={draft:draft.fingerprint,case_updated_at:inquiry.updated_at||null,case_status:inquiry.status,
+    const invoiceDeliveryIds=outbox.filter(job=>job.job_kind==='invoice'&&job.aggregate_id===invoiceId).map(job=>job.id).sort();
+    const binding={draft:draft.fingerprint,case_updated_at:inquiry.updated_at||null,case_status:inquiry.status,invoice_delivery_ids:invoiceDeliveryIds,
       basis_revision:basisRevision,invoice_revision:Number(invoice.revision_number),amount_minor:Number(invoice.amount_minor),rendered_body:body};
-    return {invoice,draft,basisRevision,preview:{preview_kind:'draft_read_only',send_authorized:false,
+    return {invoice,draft,basisRevision,invoiceDeliveryIds,preview:{preview_kind:'draft_read_only',send_authorized:false,
       fingerprint:pdf.sha(Buffer.from(canonical(binding),'utf8')),recipient:draft.recipient,subject:draft.subject,body,
       attachments:draft.manifest,estimate:{id:invoice.id,document_id:invoice.document_id,revision_number:Number(invoice.revision_number),
         amount_minor:Number(invoice.amount_minor),original_filename:original.filename,sha256:draft.manifest[0].sha256},terms:null}};
@@ -791,12 +792,12 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }
     const prepared=await invoiceDraftAuthority(input);
     if(prepared.preview.fingerprint!==text(input.preview_fingerprint,64))throw Error('stale_confirmation_preview');
-    const {draft,basisRevision,invoice}=prepared,manifest=draft.manifest.slice(1).map(({role,...file})=>file);
+    const {draft,basisRevision,invoice,invoiceDeliveryIds}=prepared,manifest=draft.manifest.slice(1).map(({role,...file})=>file);
     const files=draft.attachments.slice(1).map((file,index)=>({...manifest[index],data:Buffer.from(file.data,'base64url').toString('base64')}));
     const queued=await rpc('paui133_queue_invoice_mail',{p_actor:actor.id,p_case:caseId,p_invoice:invoice.id,p_expected_basis_revision:basisRevision,
       p_operation:operationId,p_recipient:draft.recipient,p_subject:draft.subject,p_body:prepared.preview.body,
       p_binding:{delivery_mode:'new_message',purpose:'invoice',actor_id:actor.id,basis_revision:basisRevision,preview_fingerprint:prepared.preview.fingerprint,
-        paui132_draft_fingerprint:draft.fingerprint,paui132_reference_attachments:manifest},p_files:files});
+        paui132_draft_fingerprint:draft.fingerprint,invoice_delivery_ids:invoiceDeliveryIds,paui132_reference_attachments:manifest},p_files:files});
     if(queued.already_committed)return {...queued};
     const result=await dispatch({case_id:caseId,job_id:queued.outbox_id},actor);return {outbox_id:queued.outbox_id,...result};
   }
