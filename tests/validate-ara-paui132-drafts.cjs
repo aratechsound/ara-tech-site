@@ -19,4 +19,7 @@ execFileSync(process.execPath,[scenario],{
 execFileSync(process.execPath,[scenario],{
   env:{...process.env,PAUI132_DESK:'1',PAUI132_AUTH_DENIED_PREVIEW:'1'},stdio:'inherit',timeout:120000
 });
+execFileSync(process.execPath,[scenario],{
+  env:{...process.env,PAUI132_DESK:'1',PAUI132_AUTH_DENIED_SEND:'1'},stdio:'inherit',timeout:120000
+});
 console.log('PAUI-132 formal and estimate draft reload PASS');

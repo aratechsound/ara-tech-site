@@ -203,7 +203,15 @@ async function main(){
   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
   if(estimateMode)await dialog.getByText('送信前の確認').waitFor();else await dialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
   assert.equal(deliveries,0);await dialog.getByRole('checkbox').check();
+  if(process.env.PAUI132_AUTH_DENIED_SEND)adminDenied=true;
   await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+  if(process.env.PAUI132_AUTH_DENIED_SEND){
+   await dialog.getByText('送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。').waitFor();
+   assert.equal(await dialog.getByRole('button',{name:'確認した内容で送信する'}).isDisabled(),true);
+   assert.equal(deliveries,0);assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox')).rows[0].n,0);
+   assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
+   assert.deepEqual(errors,[]);console.log('PAUI-132 denied final send creates no offer or delivery: PASS');return;
+  }
   if(process.env.PAUI133_ESTIMATE_UNKNOWN){
    await dialog.getByText('送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。').waitFor({timeout:30000});
    assert.equal(deliveries,1);
