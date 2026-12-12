@@ -5,7 +5,7 @@ const root=path.resolve(__dirname,'..');
 (async()=>{
  const server=http.createServer((req,res)=>{const name=path.join(root,new URL(req.url,'http://localhost').pathname);if(!name.startsWith(root+path.sep)){res.writeHead(403).end();return;}try{res.setHeader('content-type',name.endsWith('.mjs')?'text/javascript':name.endsWith('.css')?'text/css':'text/html');res.end(fs.readFileSync(name));}catch{res.writeHead(404).end();}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
- const browser=await chromium.launch({headless:true,...(process.env.PAUI021_BROWSER?{executablePath:process.env.PAUI021_BROWSER}:{})});
+ const browser=await chromium.launch({headless:!process.env.PAUI132_NATIVE_ZOOM,...(process.env.PAUI021_BROWSER?{executablePath:process.env.PAUI021_BROWSER}:{})});
  try{
  const origin=process.env.PAUI023_PREVIEW||'http://127.0.0.1:'+server.address().port;
  const page=await browser.newPage({viewport:{width:1440,height:900}}),errors=[],counts={},methods=[];let active=0,maxActive=0,retry=false;
@@ -82,6 +82,21 @@ const root=path.resolve(__dirname,'..');
  await page.setViewportSize({width:1000,height:800});await page.setViewportSize({width:1440,height:900});
  console.log('PASS names: accurate overflow, short static, seamless cycle, 24px/s, hover, keyboard, reduced-motion, badge and resize');
  await caseC.click();
+ if(process.env.PAUI132_NATIVE_ZOOM){
+  if(process.env.PAUI132_X11_ZOOM)require('node:child_process').execFileSync('python3',[process.env.PAUI132_X11_ZOOM],{stdio:'inherit'});
+  else for(let i=0;i<5;i++)await page.keyboard.press('Control+=');
+  const zoom=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,client:document.documentElement.clientWidth}));
+  assert.equal(zoom.dpr,2,`Chromium browser zoom must actually reach 200%: ${JSON.stringify(zoom)}`);
+  console.log('NATIVE_ZOOM_METRICS',JSON.stringify(zoom));
+  for(const theme of ['dark','light'])for(const name of ['overview','conversation','schedule','estimate','formal','invoice','documents','history']){
+   await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
+   await page.locator(`.tabs [data-tab="${name}"]`).click();
+   assert(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(n=>n.classList.contains('active')));
+   const g=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));
+   assert(g.scroll<=g.client,`${theme} ${name} overflows at native 200% zoom: ${JSON.stringify(g)}`);
+  }
+  console.log('PAUI-132 native Chromium 200% zoom tabs PASS');return;
+ }
  if(process.env.PAUI132_TAB_REVIEW){
   for(const width of [1440,390]){
    await page.setViewportSize({width,height:900});
