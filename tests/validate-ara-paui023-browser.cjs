@@ -85,6 +85,12 @@ const root=path.resolve(__dirname,'..');
  if(process.env.PAUI132_TAB_REVIEW){
   for(const width of [1440,390]){
    await page.setViewportSize({width,height:900});
+   const tabOrder=['overview','conversation','schedule','estimate','formal','invoice','documents','history'];
+   await page.locator('.tabs [data-tab="overview"]').focus();
+   for(const expected of tabOrder.slice(1)){
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement?.dataset.tab),expected,`tab order at ${width}px`);
+   }
    for(const [name,label] of [['overview','概要'],['conversation','やり取り'],['schedule','日程'],['estimate','見積'],['formal','正式受注'],['invoice','請求・入金'],['documents','資料'],['history','履歴']]){
     await page.locator(`.tabs [data-tab="${name}"]`).click();
     assert.equal(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(node=>node.classList.contains('active')),true,`${label} navigation at ${width}px`);
