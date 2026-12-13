@@ -249,11 +249,11 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     return {customer_email:inquiry.email,matching_case_count:caseIds.length,candidates,truncated,
       auto_selected_thread_id:chooseCandidate({inquiry,caseIds,candidates,truncated}),checked_at:new Date().toISOString(),writes:false};
   }
-  function validateMailFile(metadata,item){
+  function validateMailFile(metadata,item,downloadOnly=false){
     const mime=contentType(metadata.mime_type),bytes=item.bytes;
-    if(!MIME.has(mime))throw new ReadError('preview_type_refused',415);
+    if(!downloadOnly&&!MIME.has(mime))throw new ReadError('preview_type_refused',415);
     if(!Buffer.isBuffer(bytes)||bytes.length>MAX_BYTES)throw new ReadError('file_too_large',413);
-    if(contentType(item.mime)!==mime||!validMagic(bytes,mime)||metadata.size!==undefined&&Number(metadata.size)!==bytes.length)throw new ReadError('asset_identity_mismatch',409);
+    if(contentType(item.mime)!==mime||((!downloadOnly||MIME.has(mime))&&!validMagic(bytes,mime))||metadata.size!==undefined&&Number(metadata.size)!==bytes.length)throw new ReadError('asset_identity_mismatch',409);
     return {bytes,mime};
   }
   async function mailMessage(id,messageId,token,{includeBody=false}={}){
@@ -330,7 +330,7 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     if(new Set(messages.map(m=>m.gmail_message_id)).size!==messages.length)throw new ReadError('mail_binding_mismatch',403);
     return {messages,unknown,history_only:true};
   }
-  async function mailAttachment(id,messageId,attachmentId,token,portalAsset){
+  async function mailAttachment(id,messageId,attachmentId,token,portalAsset,downloadOnly=false){
     if(!ATTACH_ID.test(attachmentId||''))throw new ReadError('invalid_attachment_identity',400);
     const message=await mailMessage(id,messageId,token);
     const hasCanonicalIdentity=portalAsset&&(portalAsset.source_provider!=null||portalAsset.gmail_part_id!=null||portalAsset.canonical_attachment_key!=null);
@@ -344,7 +344,7 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
     const matches=(Array.isArray(message.attachment_metadata)?message.attachment_metadata:[]).filter(a=>partId?a.part_id===partId:String(a.id||a.gmail_attachment_id||a.part_id||'')===attachmentId);
     if(matches.length!==1)throw new ReadError('attachment_mail_mismatch',403);
     const metadata=matches[0],mime=contentType(metadata.mime_type);
-    if(!MIME.has(mime))throw new ReadError('preview_type_refused',415);
+    if(!downloadOnly&&!MIME.has(mime))throw new ReadError('preview_type_refused',415);
     if(portalAsset&&(mime!==contentType(portalAsset.mime_type)
       ||portalAsset.source_byte_size!=null&&Number(metadata.size)!==Number(portalAsset.source_byte_size)))throw new ReadError('asset_identity_mismatch',409);
     const item=readMailAttachment
@@ -352,7 +352,7 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
       : await providerRead(async()=>provider.attachment({messageId,metadata,partId,raw:await boundProviderMessage(message)}));
     const bytes=item.bytes;
     if(!Buffer.isBuffer(bytes)||bytes.length>MAX_BYTES)throw new ReadError('file_too_large',413);
-    if(contentType(item.mime)!==mime||!validMagic(bytes,mime)||metadata.size!==undefined&&Number(metadata.size)!==bytes.length)throw new ReadError('asset_identity_mismatch',409);
+    if(contentType(item.mime)!==mime||((!downloadOnly||MIME.has(mime))&&!validMagic(bytes,mime))||metadata.size!==undefined&&Number(metadata.size)!==bytes.length)throw new ReadError('asset_identity_mismatch',409);
     if(portalAsset?.source_content_sha256!=null&&crypto.createHash('sha256').update(bytes).digest('hex')!==portalAsset.source_content_sha256)throw new ReadError('asset_identity_mismatch',409);
     return {bytes,mime};
   }
@@ -473,13 +473,14 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
           return await mailOriginal(await liveMessageBinding(assertId(segments[2]),segments[3],segments[4],token),res);
         else if(segments.length===4&&segments[1]==='mail-original')
           return await mailOriginal(await mailMessage(assertId(segments[2]),segments[3],token),res);
-        else if(segments.length===6&&segments[1]==='mail-live-attachment'){
+        else if(segments.length===6&&(segments[1]==='mail-live-attachment'||segments[1]==='mail-live-attachment-download')){
+          const downloadOnly=segments[1]==='mail-live-attachment-download';
           if(!ATTACH_ID.test(segments[5]||''))throw new ReadError('invalid_attachment_identity',400);
           const {raw,fresh}=await liveMessage(assertId(segments[2]),segments[3],segments[4],token);
           const matches=fresh.attachments.filter(a=>(a.part_id||a.id)===segments[5]);
           if(matches.length!==1)throw new ReadError('attachment_mail_mismatch',403);
-          const item=validateMailFile(matches[0],await providerRead(()=>provider.attachment({messageId:segments[4],metadata:matches[0],raw})));
-          res.setHeader('Content-Type',item.mime);return res.end(item.bytes);
+          const item=validateMailFile(matches[0],await providerRead(()=>provider.attachment({messageId:segments[4],metadata:matches[0],raw})),downloadOnly);
+          if(downloadOnly){res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment');res.setHeader('X-Content-Type-Options','nosniff');}else res.setHeader('Content-Type',item.mime);return res.end(item.bytes);
         }
         else if(segments.length===4&&segments[1]==='mail-body'){
           const message=await mailMessage(assertId(segments[2]),segments[3],token,{includeBody:true});
@@ -540,6 +541,10 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
           const item=await providerRead(()=>provider.attachment({messageId:message.gmail_message_id,metadata:matches[0],raw}));
           if(!Buffer.isBuffer(item.bytes)||item.bytes.length>MAX_BYTES||item.mime!=='application/pdf'||!validMagic(item.bytes,item.mime)||item.bytes.length!==Number(matches[0].size))throw new ReadError('asset_identity_mismatch',409);
           res.setHeader('Content-Type',item.mime);return res.end(item.bytes);
+        }
+        else if(segments.length===5&&segments[1]==='mail-attachment-download'){
+          const item=await mailAttachment(assertId(segments[2]),segments[3],segments[4],token,undefined,true);
+          res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment');res.setHeader('X-Content-Type-Options','nosniff');return res.end(item.bytes);
         }
         else if(segments.length===5&&segments[1]==='mail-attachment'){
           const item=await mailAttachment(assertId(segments[2]),segments[3],segments[4],token);

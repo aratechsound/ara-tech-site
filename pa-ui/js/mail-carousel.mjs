@@ -4,7 +4,7 @@ import {carouselPosition,carouselMove} from './carousel-model.mjs';
 // One gallery receives the original mail attachment array directly. No category
 // lookup, sorting, deduplication, grouping or alternate original retrieval occurs.
 export function createMailAttachmentCarousel({isCurrent,requestBlob}){
-  const gallery=createGallery({isCurrent,requestBlob});let cleanup=()=>{};
+  const gallery=createGallery({isCurrent,requestBlob,downloadUnsupported:true});let cleanup=()=>{};
   function mount(track,items){
     cleanup();gallery.mount(track,items,{compact:true});
     const host=track.closest('.mail-attachments'),left=host.querySelector('[data-carousel-left]'),right=host.querySelector('[data-carousel-right]');

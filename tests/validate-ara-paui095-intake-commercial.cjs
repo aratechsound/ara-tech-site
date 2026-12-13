@@ -61,6 +61,11 @@ function caseTransport(fixture) {
       message.internalDate = String(Date.now());
       message.payload.headers.find(row => row.name === 'To').value = recipient;
       message.payload.headers.find(row => row.name === 'Subject').value = subject;
+      const rfc=header('Message-ID'),rfcHeader=message.payload.headers.find(row=>row.name==='Message-ID');
+      if(rfc&&rfcHeader)rfcHeader.value=rfc;else if(rfc)message.payload.headers.push({name:'Message-ID',value:rfc});
+      const plain=mime.match(/Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n([\s\S]*?)(?=\r\n--)/u);
+      if(plain)message.payload.body={data:Buffer.from(plain[1],'utf8').toString('base64url')};
+
       const attachments = [...mime.matchAll(/Content-Type: ([^;\r\n]+);\r\n[ \t][^\r\n]+(?:\r\n[ \t][^\r\n]+)*\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n ([^\r\n]+(?:\r\n[ \t][^\r\n]+)*)\r\n\r\n([A-Za-z0-9+/=\r\n]+)(?=\r\n--)/gu)];
       if (attachments.length) {
         const {body,headers,mimeType} = message.payload;

@@ -141,6 +141,30 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await composer.getByRole('button',{name:'確認した内容で送信する'}).click();
   await composer.getByText(/送信済みです|送信しました/u).waitFor({timeout:30000}).catch(async error=>{console.error('formal composer diagnostic:',JSON.stringify({count:await composer.count(),sent:sent.length,visibleText:(await page.locator('body').innerText()).slice(-3500)}));throw error;});
   assert.equal(sent.length,before+1);assert.equal(sent.at(-1).recipient,destination);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
+  if(process.argv.includes('--paui132-history-check')){
+    const [job]=await rows("select id,provider_message_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
+    const indexed=await rows('select inquiry_id,gmail_message_id,gmail_thread_id,to_addresses,attachment_metadata from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[caseId,job.provider_message_id]);
+    assert.equal(indexed.length,1,'formal delivery indexed');assert.equal(indexed[0].inquiry_id,caseId);assert.equal(indexed[0].gmail_message_id,sent.at(-1).id);assert.equal(indexed[0].gmail_thread_id,sent.at(-1).threadId);
+    assert(indexed[0].to_addresses.includes(destination));assert.deepEqual(indexed[0].attachment_metadata.map(a=>a.original_filename),['隔離見積書 日本語.pdf','追加資料.txt']);
+    await composer.getByRole('button',{name:'閉じる'}).click();await page.reload();
+    await page.locator('.tabs [data-tab=conversation]').click();
+    const historyCard=page.locator('[data-message="'+job.provider_message_id+'"]');await historyCard.waitFor({timeout:10000});
+    assert.match(await historyCard.innerText(),/隔離正式受注/u);
+    await historyCard.getByRole('button',{name:'全文を表示'}).click();await historyCard.getByText(/隔離試験の正式受注内容/u).waitFor();
+    assert.match(await historyCard.innerText(),/隔離見積書 日本語.pdf/u);assert.match(await historyCard.innerText(),/追加資料.txt/u);
+    await historyCard.getByRole('button',{name:'隔離見積書 日本語.pdf の拡大プレビュー'}).click();
+    const pdfDialog=page.getByRole('dialog');await pdfDialog.locator('canvas').waitFor();
+    const pdfDownloadPromise=page.waitForEvent('download');await pdfDialog.getByRole('link',{name:'原本をダウンロード'}).click();
+    const pdfDownload=await pdfDownloadPromise;assert.equal(pdfDownload.suggestedFilename(),'隔離見積書 日本語.pdf');assert.deepEqual(fs.readFileSync(await pdfDownload.path()),quote);
+    await pdfDialog.getByRole('button',{name:'閉じる',exact:true}).click();
+    await historyCard.getByRole('button',{name:'追加資料.txt の拡大プレビュー'}).click();
+    const attachmentDialog=page.getByRole('dialog');
+    await attachmentDialog.getByRole('link',{name:'原本をダウンロード'}).waitFor({timeout:6000}).catch(async e=>{console.error('attachment diagnostic:',await attachmentDialog.innerText());throw e;});
+    const downloadPromise=page.waitForEvent('download');await attachmentDialog.getByRole('link',{name:'原本をダウンロード'}).click();
+    const downloaded=await downloadPromise;assert.equal(downloaded.suggestedFilename(),'追加資料.txt');assert.deepEqual(fs.readFileSync(await downloaded.path()),Buffer.from('fixture reference'));
+    await attachmentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
+    console.log('PAUI-132 synthetic formal sent history index and reload card PASS');
+  }
   const [outbox]=await rows("select secret_envelope from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
   const customerUrl=decryptSecret(outbox.secret_envelope);assert.equal(new URL(customerUrl).origin,origin);
   const customerContext=await browser.newContext({viewport:{width:390,height:844}});
@@ -941,7 +965,7 @@ async function main() {
       if (url.pathname === '/api/pa-workspace-read') {
         assert.equal(request.method, 'GET');
         const workspacePath=url.searchParams.get('path');
-        if(/^\/data\/mail-(?:intake-)?attachment\//.test(workspacePath||'')){
+        if(/^\/data\/mail-(?:intake-)?attachment(?:-download)?\//.test(workspacePath||'')){
           if(request.headers.authorization==='Bearer fixture-admin')request.headers.authorization='Bearer '+readonlyToken;
           return readonlyHandler(request,response);
         }

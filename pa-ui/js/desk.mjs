@@ -1144,7 +1144,11 @@ function renderMailPreviews(){
     const items=conversationAttachments(entry),strip=container.querySelector('[data-attachments]');
     if(strip){
       const g=createMailAttachmentCarousel({isCurrent:()=>selected===id&&selectionEpoch===epoch&&tab==='conversation',requestBlob:item=>{
-        const attachmentPath=item.read_route==='live'?'/data/mail-live-attachment/'+id+'/'+encodeURIComponent(item.gmail_thread_id)+'/'+encodeURIComponent(item.message_id)+'/'+encodeURIComponent(item.asset_id):'/data/mail-attachment/'+id+'/'+encodeURIComponent(item.message_id)+'/'+encodeURIComponent(item.asset_id);
+        const downloadOnly=!['application/pdf','image/png','image/jpeg','image/webp'].includes(item.mime_type);
+        const live=item.read_route==='live';
+        const route=live?'mail-live-attachment':'mail-attachment';
+        const parts=[id,...(live?[item.gmail_thread_id]:[]),item.message_id,item.asset_id].map(encodeURIComponent);
+        const attachmentPath='/data/'+route+(downloadOnly?'-download':'')+'/'+parts.join('/');
         return api(item.intakePreview||attachmentPath,{blob:true});
       }});
       mailGalleries.push(g);g.mount(strip,items);

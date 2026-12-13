@@ -107,6 +107,18 @@ async function check(name,fn){mode='';const before=providerCalls;await fn(before
   mode='bad-hash';assert.equal((await read(path)).statusCode,409);
   mode='legacy-current';assert.equal((await read(path)).statusCode,200);assert.equal(providerPart,undefined);
  });
+ await check('Generic attachment is download only and preserves ownership, identity and limits',async()=>{
+  const saved={...attachment},loader=provider.attachment,data=Buffer.from('<script>synthetic</script>');
+  try{
+   attachment.mime_type='text/html';attachment.size=data.length;provider.attachment=async()=>{providerCalls++;return {bytes:data,mime:'text/html'};};
+   const oldPath='/data/mail-attachment/'+C+'/mail1/attachment%2B%3D',path='/data/mail-attachment-download/'+C+'/mail1/attachment%2B%3D';
+   assert.equal((await read(oldPath)).statusCode,415);const r=await read(path);assert.equal(r.statusCode,200);assert(r.body.equals(data));
+   assert.equal(r.headers['Content-Type'],'application/octet-stream');assert.equal(r.headers['Content-Disposition'],'attachment');assert.equal(r.headers['X-Content-Type-Options'],'nosniff');
+   for(const m of ['duplicate-message','index-conflict','unindexed','ambiguous','no-admin','no-attachments']){mode=m;const before=providerCalls;assert.equal((await read(path)).statusCode,403,m);assert.equal(providerCalls,before,m+' no provider read');}
+   mode='';assert.equal((await read(path.replace(C,OTHER))).statusCode,403);
+   attachment.size=data.length+1;assert.equal((await read(path)).statusCode,409);
+  }finally{Object.assign(attachment,saved);provider.attachment=loader;}
+ });
  await check('No attachments and wrong ID cannot access Provider',async before=>{mode='no-attachments';assert.equal((await read('/data/mail-attachment/'+C+'/mail1/attachment%2B%3D')).statusCode,403);assert.equal(providerCalls,before);});
  await check('PNG JPEG WebP originals pass exact MIME, magic and size',async()=>{
   const saved={...attachment},loader=provider.attachment;
@@ -116,6 +128,7 @@ async function check(name,fn){mode='';const before=providerCalls;await fn(before
   }}finally{Object.assign(attachment,saved);provider.attachment=loader;}
  });
  await check('Corrupt PDF refused',async()=>{mode='bad-file';assert.equal((await read('/data/mail-attachment/'+C+'/mail1/attachment%2B%3D')).statusCode,409);});
+ await check('Download route also rejects a corrupt PDF',async()=>{mode='bad-file';assert.equal((await read('/data/mail-attachment-download/'+C+'/mail1/attachment%2B%3D')).statusCode,409);});
  await check('Unindexed Gmail SENT estimates included as history only',async()=>{mode='unindexed';const r=await read('/data/sent-estimates/'+C);assert.equal(r.statusCode,200);const s=JSON.parse(r.body).result;assert.equal(s.messages.length,1);assert.equal(s.messages[0].registration,'unverified');assert.equal(s.messages[0].validity,'unknown');assert.equal(s.messages[0].attachment_metadata[0].filename,'見積書 日本語.pdf');});
  await check('Non-SENT mail excluded',async()=>{mode='not-sent';assert.equal(JSON.parse((await read('/data/sent-estimates/'+C)).body).result.messages.length,0);});
  await check('Index conflict stays explicitly unknown',async()=>{mode='index-conflict';const s=JSON.parse((await read('/data/sent-estimates/'+C)).body).result;assert.equal(s.messages.length,0);assert.equal(s.unknown[0].code,'mail_index_conflict');});

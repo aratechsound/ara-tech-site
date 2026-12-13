@@ -19,7 +19,7 @@ function canRetryOriginal(error){
     || [408,429,502,504].includes(error.status);
 }
 // Shared by portal documents and mail attachments. Only separate money fields expire.
-export function createGallery({requestBlob,isCurrent,onPreviewClose}){
+export function createGallery({requestBlob,isCurrent,onPreviewClose,downloadUnsupported=false}){
   const id='asset-preview-'+(++serial),urls=new Set(),records=new Map();
   let epoch=0,active=true,entries=[],root,view,dialog,documentSource,observer,previewEpoch=0;
   const current=()=>active&&isCurrent();
@@ -93,7 +93,7 @@ export function createGallery({requestBlob,isCurrent,onPreviewClose}){
         onPreviewClose?.(item);
       }
     },{once:true});
-    if(!supported(item)){body.textContent=fileType(item)+' / 内容プレビュー非対応。原本の取得・ダウンロードは行いません。';return;}
+    if(!supported(item)&&!downloadUnsupported){body.textContent=fileType(item)+' / 内容プレビュー非対応。原本の取得・ダウンロードは行いません。';return;}
     async function renderOriginal(){
       if(!alive())return;
       controls.replaceChildren();
@@ -118,6 +118,7 @@ export function createGallery({requestBlob,isCurrent,onPreviewClose}){
         download.textContent='原本をダウンロード';
         download.href=record.url;
         download.download=item.filename;
+        if(!supported(item)){body.textContent=fileType(item)+' / プレビューに対応していません。原本をダウンロードできます。';controls.append(download);return;}
         if(item.mime_type!=='application/pdf'){
           const img=document.createElement('img');img.src=record.url;img.alt=item.filename;
           await img.decode();if(!alive())return;

@@ -116,6 +116,8 @@ const root=path.resolve(__dirname,'..');
     await page.keyboard.press('Enter');
     assert.equal(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(node=>node.classList.contains('active')),true,`${label} keyboard activation at ${width}px`);
     assert.equal(await page.locator('#detail-card').isVisible(),true);
+    assert.equal(await page.getByRole('button',{name:/金額を表示|本文・金額を表示|追加表示を許可|再遮蔽/u}).count(),0,`no extra reveal control in ${label} at ${width}px`);
+    assert.doesNotMatch(await page.locator('#detail-card').innerText(),/再遮蔽|金額を遮蔽|金額を隠しています/u,`no masking notice in ${label} at ${width}px`);
     assert.equal(await page.getByRole('button',{name:/独立顧客台帳|顧客横断統合|顧客台帳/u}).count(),0,`no customer ledger entry in ${label} at ${width}px`);
     assert.equal(await page.getByRole('button',{name:/案件状態変更|状態を変更|ステータス変更/u}).count(),0,`no generic status change in ${label} at ${width}px`);
    }
