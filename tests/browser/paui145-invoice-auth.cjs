@@ -47,5 +47,3 @@ else if(route==='/data/case/'+A+'/links')result=[{inquiry_id:A,gmail_thread_id:'
   assert.equal(post.filter(x=>x.action==='queue_invoice_draft_and_send').length,0);console.log('PAUI145_DESK_INVOICE_SYNC_AUTH_RECOVERY_PASS');
  } finally {await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;server.close();});
-
-
