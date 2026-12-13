@@ -662,7 +662,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const {offers,readback}=confirmation;
     const safeOutbox = outbox.map(({ body_text: _bodyText, secret_envelope: _secretEnvelope, ...item }) => item);
     let terms=null;
-    try{terms=issuanceTermsV4(inquiry.event_date);}
+    try{if(inquiry.event_date)terms=issuanceTermsV4(inquiry.event_date);}
     catch(error){if(error.message!=='payment_calendar_unavailable')throw error;}
     return {
       case_status: inquiry.status,

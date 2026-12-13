@@ -886,6 +886,18 @@ async function main() {
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     try {
+      if(url.pathname==='/fixture-manual-intake'&&process.argv.includes('--paui137-manual-commerce')){
+        const columns=['id','customer_name','email','organization_name','phone','event_name','venue','event_time','request_summary','event_date','case_type','received_at','submission_source','status'];
+        if(request.method==='POST'){
+          const chunks=[];for await(const chunk of request)chunks.push(chunk);
+          const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          assert.deepEqual(Object.keys(input).sort(),[...columns].sort());assert.equal(input.submission_source,'manual');assert.equal(input.email,null);
+          await db.transaction(async tx=>{await tx.exec('set local role authenticated');await tx.query("select set_config('request.jwt.claim.sub',$1,true)",[actor]);await tx.query(`insert into pa_inquiries (${columns.join(',')}) values (${columns.map((_,i)=>'$'+(i+1)).join(',')})`,columns.map(k=>input[k]));});
+          return jsonAdapter(response).json({data:null,error:null});
+        }
+        const [item]=await rows('select id,inquiry_number,created_by,submission_source,deleted_at from pa_inquiries where id=$1',[url.searchParams.get('id')]);
+        return jsonAdapter(response).json({data:item||null,error:null});
+      }
       if(url.pathname==='/fixture-schedule-admin'&&process.argv.includes('--paui114-scheduling')){
         const chunks=[];
         for await(const chunk of request)chunks.push(chunk);
@@ -976,6 +988,7 @@ async function main() {
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({
       contentType: 'text/javascript',
       body: `
+        import {manualIntakeRequest} from './manual-intake.mjs';
         const readonly=${Boolean(intakeReplyWidth)}&&new URL(location.href).searchParams.get('mail-view')==='readonly';
         const session={user:{id:${JSON.stringify(actor)}},access_token:readonly||${Boolean(intakeHistoryWidth)}?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
         let signedIn=true;
@@ -992,6 +1005,11 @@ async function main() {
           const data=await (await fetch('/fixture-schedule-admin',{method:'POST',body:JSON.stringify(input)})).json();
           if(!data.ok)throw Error(data.code);
           return data.result;
+        }
+        export function requestManualIntake(input){
+          if(input.ownerId!==session.user.id)throw Error('login_required');
+          const query={insert(payload){this.payload=payload;return this;},select(){return this;},eq(field,id){if(field!=='id')throw Error('invalid_filter');this.id=id;return this;},abortSignal(signal){this.signal=signal;return this.payload?fetch('/fixture-manual-intake',{method:'POST',body:JSON.stringify(this.payload),signal}).then(r=>r.json()):this;},maybeSingle(){return fetch('/fixture-manual-intake?id='+encodeURIComponent(this.id),{signal:this.signal}).then(r=>r.json());}};
+          return manualIntakeRequest({from(table){if(table!=='pa_inquiries')throw Error('invalid_table');return query;}},input);
         }
         export const legacyUrl=id=>'/pa-admin-legacy.html?case='+encodeURIComponent(id);
       `
@@ -1011,6 +1029,27 @@ async function main() {
       console.error('Commercial response', response.request().postDataJSON()?.action, response.status(), data.code || '');
     });
     page.setDefaultTimeout(10000);
+    if(process.argv.includes('--paui137-manual-commerce')){
+      await page.goto(origin+'/pa-admin.html');await page.getByRole('button',{name:'＋ 新規'}).click();
+      const manual=page.getByRole('dialog',{name:'問い合わせを手入力'});
+      await manual.getByLabel('案件種別').selectOption('PA_EVENT');await manual.getByLabel('お客様名・担当者名').fill('合成の手動依頼');await manual.getByLabel('イベント名').fill('合成の手動案件');
+      await manual.getByLabel('会場',{exact:true}).fill('合成の会場');await manual.getByLabel('依頼概要').fill('合成の音響業務');
+      if(!process.argv.includes('--paui137-missing-date'))await manual.getByLabel('開催希望日').fill('2027-01-20');
+      await manual.getByRole('button',{name:'問い合わせを登録'}).click();await manual.waitFor({state:'hidden'});
+      await page.waitForURL(url=>Boolean(url.searchParams.get('case')));const caseId=new URL(page.url()).searchParams.get('case');
+      const [inquiry]=await rows('select id,email,case_type,submission_source from pa_inquiries where id=$1',[caseId]);
+      assert.equal(inquiry.email,null);assert.equal(inquiry.case_type,'PA_EVENT');assert.equal(inquiry.submission_source,'manual');
+      assert.equal((await rows('select count(*)::int n from pa_gmail_thread_links where inquiry_id=$1',[caseId]))[0].n,0);assert.equal(transport.sent.length,0);
+      const desk=await commercialService.deskCase(caseId);
+      if(process.argv.includes('--paui137-missing-date')){
+        assert.equal(desk.confirmation_preflight.event_date,null);assert.equal(desk.confirmation_preflight.payment_due_date,null);
+        await page.getByRole('button',{name:'正式受注',exact:true}).click();await page.getByRole('button',{name:'正式受注の操作',exact:true}).click();
+        await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).waitFor();assert.equal(transport.sent.length,0);
+        assert.deepEqual(serverErrors,[]);assert.deepEqual(pageErrors,[]);console.log('Manual case with undetermined event date remains readable without fabricated terms: PASS');return;
+      }
+      const flow=await runCommerce133({page,browser,origin,inquiry,rows,sent:transport.sent,armDelayedReads,separateInvoice:true});
+      assert.deepEqual(serverErrors,[]);assert.deepEqual(pageErrors,[]);console.log(JSON.stringify({manualIntake:true,noEmailAtRegistration:true,commerce:flow,realSends:0,productionWrites:0}));return;
+    }
     await page.goto(origin + '/pa-inquiry.html');
     await fillIntake(page);
     const submission = page.waitForResponse(response => response.url() === origin + '/api/pa-inquiry');
