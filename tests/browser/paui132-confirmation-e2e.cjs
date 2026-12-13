@@ -9,10 +9,10 @@ const root=path.resolve(__dirname,'../..');
 const source=fs.readFileSync(path.join(__dirname,'pa-est-006-preview.cjs'),'utf8');
 const harness=Function('return ('+source.match(/const harness = ([\s\S]*?);\r?\nasync function counts/u)[1]+')')();
 const deskHarness=(id,owner='fixture-owner')=>`<!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"></head><body><main id="desk"></main><script type="module">
-import{renderDeskConfirmationActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};const controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);window.fixtureRefreshes=0;window.fixtureAbort=()=>controller.abort();
+import{renderDeskConfirmationActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};let controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);window.fixtureRefreshes=0;window.fixtureAbort=()=>controller.abort();
 const context={case:current,signal:controller.signal,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openFileSearch:()=>{},confirmationDraft:draftStore.forCase('${owner}',current.id,'confirmation'),estimateDraft:draftStore.forCase('${owner}',current.id,'estimate'),
 readSnapshot:async()=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture-admin'},body:JSON.stringify({action:'snapshot',case_id:current.id})});return (await r.json()).result;},refreshCommercial:async()=>{window.fixtureRefreshes++;controller.abort();}};
-renderDeskConfirmationActions(document.querySelector('#desk'),context);</script></body></html>`;
+window.fixtureRerender=()=>{controller=new AbortController();context.signal=controller.signal;const desk=document.querySelector('#desk');desk.replaceChildren();renderDeskConfirmationActions(desk,context);};renderDeskConfirmationActions(document.querySelector('#desk'),context);</script></body></html>`;
 const readBody=req=>new Promise((resolve,reject)=>{const chunks=[];req.on('data',b=>chunks.push(b));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks)));}catch(e){reject(e);}});});
 const adapt=res=>{res.status=n=>{res.statusCode=n;return res;};res.json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return res;};return res;};
 async function main(){
@@ -238,6 +238,20 @@ async function main(){
    const rejected=await competingResponse;assert.notEqual(rejected.status(),200);assert.match((await rejected.json()).code,/confirmation_already_active|stale_confirmation_preview/u);
    assert.equal(deliveries,1);assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
    assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[f.inquiryId])).rows[0].n,1);
+   if(process.env.PAUI132_FORMAL_TWO_TABS_REVOKE){
+    await otherDialog.getByText('内容が変更されています。画面を閉じ、最新状態を確認してください。').waitFor();
+    await otherDialog.getByRole('button',{name:'閉じる'}).click();await otherDialog.waitFor({state:'detached'});
+    await other.waitForFunction(()=>window.fixtureRefreshes===1);await other.evaluate(()=>window.fixtureRerender());
+    await other.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+    assert.equal(await otherDialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
+    assert.equal(await otherDialog.getByLabel('件名',{exact:true}).inputValue(),'変更した件名');
+    assert.equal(await otherDialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
+    assert.equal(await otherDialog.locator('[data-files] li').count(),extras.length);
+    assert.equal(await otherDialog.locator('[data-missing] li').count(),0);
+    await otherDialog.getByRole('button',{name:'送信内容を確認'}).click();
+    await otherDialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+    assert.equal(deliveries,1,'Refreshing the preview must not send');
+   }
    assert.deepEqual(errors,[]);await other.close();console.log('PAUI-136 two-tab formal preview prevents duplicate delivery: PASS');return;
   }
   if(process.env.PAUI132_AUTH_DENIED_SEND)adminDenied=true;
