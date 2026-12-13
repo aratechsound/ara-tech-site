@@ -29,12 +29,17 @@ async function main() {
       const result = (await f.db.query(sql,values)).rows[0].result;
       return new Response(JSON.stringify(result),{status:200,headers:{'content-type':'application/json'}});
     };
-    let deliveryCount=0;
-    const sendTransport=async(job,files)=>{
+    let deliveryCount=0,releaseProvider,markProviderStarted;
+    const providerStarted=new Promise(resolve=>{markProviderStarted=resolve;});
+    const sendTransport=async(job,files,trace)=>{
       deliveryCount++;
       assert.equal(job.recipient,'changed@example.invalid');
       assert.deepEqual(files.map(file=>file.filename),['見積書 2026.10.18 龍姫湖まつり（正式原本）.pdf','資料.txt']);
       assert.deepEqual(Buffer.from(files[1].data,'base64url'),Buffer.from('reference'));
+      if(process.env.PAUI132_FORMAL_REVOKE_INFLIGHT){
+        markProviderStarted();await new Promise(resolve=>{releaseProvider=resolve;});
+        trace.provider_response_received=true;trace.provider_http_status=503;throw Error('synthetic provider outcome unknown');
+      }
       return {gmail_message_id:'synthetic_message_1',gmail_thread_id:'synthetic_thread_1'};
     };
     const providerTest=Boolean(process.env.PAUI132_PROVIDER_TEST || process.env.PAUI132_PROVIDER_UNKNOWN);
@@ -47,6 +52,20 @@ async function main() {
       {attachments:[{filename:'資料.txt',mime_type:'text/plain',data:Buffer.from('Reference').toString('base64url')}]}])
       await assert.rejects(service.issueDraftConfirmation({...issue,...change},f.actor),/stale_confirmation_preview/u);
     assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers')).rows[0].n,0);
+    if(process.env.PAUI132_FORMAL_REVOKE_INFLIGHT){
+      const sending=service.issueDraftConfirmationAndSend(issue,f.actor);
+      await providerStarted;
+      const job=(await f.db.query("select id,aggregate_id,state from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[f.inquiryId])).rows[0];
+      assert.equal(job.state,'processing');assert.equal(deliveryCount,1);
+      await service.revoke({case_id:f.inquiryId,offer_id:job.aggregate_id,operation_id:crypto.randomUUID(),reason:'合成の条件見直し'},f.actor);
+      releaseProvider();await assert.rejects(sending,/synthetic provider outcome unknown/u);
+      assert.equal((await f.db.query('select state from pa_commercial_outbox where id=$1',[job.id])).rows[0].state,'unknown');
+      assert.equal((await f.db.query('select state from pa_contract_tokens where offer_id=$1',[job.aggregate_id])).rows[0].state,'revoked');
+      const retry=await service.issueDraftConfirmationAndSend(issue,f.actor);assert.equal(retry.state,'unknown');assert.equal(retry.already_committed,true);
+      await assert.rejects(service.confirmationDraftPreview(input,f.actor),/delivery_outcome_unresolved/u);
+      assert.equal(deliveryCount,1);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[f.inquiryId])).rows[0].n,1);
+      console.log('PAUI-136 revoke during provider UNKNOWN prevents resend: PASS');return;
+    }
     if(process.env.PAUI132_CLOSED_PREFLIGHT){
       for(const status of ['closed','cancelled','declined','schedule_unavailable']){
         await f.db.query('update pa_inquiries set status=$2 where id=$1',[f.inquiryId,status]);
