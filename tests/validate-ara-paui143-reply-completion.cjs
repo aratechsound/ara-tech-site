@@ -79,6 +79,8 @@ async function main(){
   await f.db.exec('rollback');
   await f.db.exec('set role service_role');
   await assert.rejects(f.db.query('select public.paui143_reserve_reply_core($1::jsonb,true)',[JSON.stringify(attempt)]),/permission denied/);
+  await assert.rejects(f.db.query("insert into public.pa_mail_send_attempts(operation_key,inquiry_id,actor_id,lookup_key,rfc_message_id,envelope_hash,thread_id) values($1,$2,$3,$1,'old@example.invalid',$4,'synthetic_thread')",['e'.repeat(64),f.inquiryId,f.actor.id,'b'.repeat(64)]),/reply_protocol_required/);
+  await f.db.query("insert into public.pa_mail_send_attempts(operation_key,inquiry_id,actor_id,outbox_id,rfc_message_id,envelope_hash,thread_id) values($1,$2,$3,$4,'outbox@example.invalid',$5,'synthetic_thread')",['f'.repeat(64),f.inquiryId,f.actor.id,crypto.randomUUID(),'b'.repeat(64)]);
   await f.db.exec('reset role');
   console.log('PAUI-143 ordinary reply completion guards: PASS');
  }finally{await f.db.close();}

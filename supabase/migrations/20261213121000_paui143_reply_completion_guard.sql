@@ -11,6 +11,21 @@ create table public.paui144_reply_dispatch (
 alter table public.paui144_reply_dispatch enable row level security;
 revoke all on public.paui144_reply_dispatch from public,anon,authenticated,service_role;
 
+-- Old APIs inserted ordinary replies directly as service_role. Such inserts
+-- cannot establish the dispatch protocol. Keep outbox-bound inserts available;
+-- the authenticated reservation functions execute under their owner instead.
+create function public.paui144_guard_direct_reply_insert()
+returns trigger language plpgsql security invoker set search_path='' as $$
+begin
+  if current_user = 'service_role' and new.outbox_id is null then
+    raise exception 'reply_protocol_required';
+  end if;
+  return new;
+end $$;
+create trigger paui144_guard_direct_reply_insert
+before insert on public.pa_mail_send_attempts for each row
+execute function public.paui144_guard_direct_reply_insert();
+
 create function public.paui143_reserve_reply_core(p_attempt jsonb, p_allow_closed boolean)
 returns text
 language plpgsql

@@ -170,7 +170,9 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
         if(auth!==authGeneration||state.caseId!==c||attempts.unresolved(c)!==key)return;
         state.deliveryStatus=['reserved','started','cancelled'].includes(result?.state)?result.state:'unknown';
         if(state.deliveryStatus==='cancelled'){attempts.cancel(key);if(sendingCases.get(c)===key)sendingCases.delete(c);invalidate();state.phase='editing';state.error='send_cancelled';stash();}
-      }catch{if(auth===authGeneration&&state.caseId===c)state.deliveryStatus='unknown';}
+      }catch{
+        try{if(auth===authGeneration&&state.caseId===c&&attempts.unresolved(c)===key)state.deliveryStatus='unknown';}catch{}
+      }
       if(auth===authGeneration&&state.caseId===c)notify();
     },
     invalidateAuth(){if(state.preview){invalidate();state.phase='editing';state.error='login_required';notify();}},
