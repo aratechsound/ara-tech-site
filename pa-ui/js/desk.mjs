@@ -23,7 +23,7 @@ const intakeCompletions = new Map();
 import {createCaseMailSync} from './case-mail-sync.mjs';
 import {savedExcerpt,mailAttachments,messageAttention} from './mail-model.mjs';
 import {auditLabel,conversationRole,conversationTimeline,customerInbound,deliveryDate,deliveryLabel,deliveryOutcome,internalNotification,timelineDate} from './conversation-timeline.mjs';
-import {escape,STATUS,STEPS,statusText,statusColor,displayStatus,paymentClosureBasis,eventDate,sortCases,filterCases,attention,paymentAttention,reviewCounts,scheduleState,scheduleResponseLabel,flattenMaterials,commercialMaterials,inquiryFormSections,isClosedCase} from './model.mjs';
+import {escape,STATUS,STEPS,statusText,statusColor,displayStatus,paymentClosureBasis,eventDate,sortCases,filterCases,attention,paymentAttention,closedFollowup,reviewCounts,scheduleState,scheduleResponseLabel,flattenMaterials,commercialMaterials,inquiryFormSections,isClosedCase} from './model.mjs';
 
 const $=id=>document.getElementById(id),central=$('detail-card');
 const CASE_TABS=new Set(['overview','conversation','schedule','estimate','formal','invoice','documents','history']);
@@ -213,7 +213,7 @@ function renderList(){
     precedingDate=d;
     const a=attention(c),payment=paymentAttention(c);
     const {title,time,summary}=groupDisplay(row);
-    html+=`<button class="case ${c.id===selected?'selected':''}" style="border-left:4px solid ${caseColor(c.id)}" data-case="${escape(c.id)}" aria-pressed="${c.id===selected}"><span class="caldate">${escape(shortDate(d))}<small>${escape(d?d.slice(0,4):'')}</small></span><span style="min-width:0"><span class="casename" title="${escape(privateText(title))}"><span class="case-name-track"><span>${tx(title)}</span><span aria-hidden="true" hidden>${tx(title)}</span></span></span><span class="caseline" style="display:block">${tx(c.organization_name||c.customer_name||c.contact_name||'顧客未設定')}　${tx(time)}</span>${summary?`<span class="caseline" style="display:block">${tx(summary)}</span>`:''}${a.label!==statusText(c)?'<span class="casefoot">'+(a.needsReview===true?'<span class="newdot" aria-label="顧客返信未確認"></span>':'')+'<span>'+escape(a.label)+'</span></span>':''}</span><span class="rightbadges"><span class="tiny ${statusColor(c)==='green'?'success':statusColor(c)==='amber'?'warning':'neutral'}">${escape(statusText(c))}</span>${a.needsReview===true?'<span class="tiny new">返信未確認</span>':''}${payment.label?'<span class="tiny warning">'+escape(payment.label)+'</span>':''}</span></button>`;
+    html+=`<button class="case ${c.id===selected?'selected':''}" style="border-left:4px solid ${caseColor(c.id)}" data-case="${escape(c.id)}" aria-pressed="${c.id===selected}"><span class="caldate">${escape(shortDate(d))}<small>${escape(d?d.slice(0,4):'')}</small></span><span style="min-width:0"><span class="casename" title="${escape(privateText(title))}"><span class="case-name-track"><span>${tx(title)}</span><span aria-hidden="true" hidden>${tx(title)}</span></span></span><span class="caseline" style="display:block">${tx(c.organization_name||c.customer_name||c.contact_name||'顧客未設定')}　${tx(time)}</span>${summary?`<span class="caseline" style="display:block">${tx(summary)}</span>`:''}${a.label!==statusText(c)?'<span class="casefoot">'+(a.needsReview===true?'<span class="newdot" aria-label="顧客返信未確認"></span>':'')+'<span>'+escape(a.label)+'</span></span>':''}</span><span class="rightbadges"><span class="tiny ${statusColor(c)==='green'?'success':statusColor(c)==='amber'?'warning':'neutral'}">${escape(statusText(c))}</span>${a.needsReview===true?'<span class="tiny new">返信未確認</span>':''}${payment.label?'<span class="tiny warning">'+escape(payment.label)+'</span>':''}${closedFollowup(c)?'<span class="tiny warning">'+(c.closedFollowup.unverified?'返信の確認が必要':'顧客対応・要対応')+'</span>':''}</span></button>`;
   }
   $('case-list').innerHTML=html||'<div class="empty-state">該当する案件はありません</div>';
   caseNames.mount($('case-list'));
@@ -399,7 +399,7 @@ function conversation(c){
   const linkLabel=passiveMail?'顧客メール候補を確認':'顧客メールを関連付け';
   const syncHint=passiveMail?'検索・原本確認は読み取り専用です。':'やり取りを開くと、この案件に関連付け済みのスレッドを取り込みます。同期ではGmailを既読・確認済みにはしません。';
   const markAvailable=!passiveMail&&attention(c).needsReview===true&&Number.isFinite(Date.parse(c.attention?.last_seen_inbound_at||''));
-  return `<div class="pro-panel-heading"><h2 class="sectiontitle">やり取り <small>閲覧で既読にしません</small></h2><div class="toolbar">${flag(attention(c).needsReview===true?'red':'blue',attention(c).label)}${markAvailable?`<button class="action quiet" data-action="mark-read" ${detail.markHandled==='pending'?'disabled':''}>${detail.markHandled==='pending'?'保存中…':'確認済みにする'}</button>`:''}${detail.markHandled==='error'?'<span role="status">確認状態を保存できませんでした。再取得して確認してください。</span>':''}</div></div>
+  return `<div class="pro-panel-heading"><h2 class="sectiontitle">やり取り <small>閲覧で既読にしません</small></h2><div class="toolbar">${flag(attention(c).needsReview===true?'red':'blue',attention(c).label)}${markAvailable?`<button class="action quiet" data-action="mark-read" ${detail.markHandled==='pending'?'disabled':''}>${detail.markHandled==='pending'?'保存中…':'確認済みにする'}</button>`:''}${closedFollowup(c)&&!passiveMail?`<button class="action quiet" data-action="resolve-closed-reply" ${detail.closedFollowup==='pending'||c.closedFollowup.dispatch_locked?'disabled':''}>${c.closedFollowup.dispatch_locked?'送信結果を確認してください':detail.closedFollowup==='pending'?'保存中…':'顧客対応を完了・不要にする'}</button>`:''}${detail.closedFollowup==='error'?'<span data-closed-followup-error role="status">顧客対応を更新できませんでした。再取得して確認してください。</span>':''}${detail.markHandled==='error'?'<span role="status">確認状態を保存できませんでした。再取得して確認してください。</span>':''}</div></div>
     <div role="status" id="case-mail-sync">${syncStatusHtml()}</div>
     <div class="inlinebtns"><button class="action quiet" data-action="mail-link">${linkLabel}</button>
       <button class="action quiet" data-action="mail-live" ${live?.state==='loading'?'disabled':''}>取込せず原本を確認</button></div>
@@ -450,9 +450,10 @@ function openHistoryMailHtml(button) {
 
 function replyableMessages() {
   const inquiry=current();
-  if (!inquiry || passiveMail || isClosedCase(inquiry) || inquiry.deleted_at || detail.deliveries?.state !== 'ready') return [];
+  if (!inquiry || passiveMail || inquiry.deleted_at || detail.deliveries?.state !== 'ready') return [];
+  if(isClosedCase(inquiry)&&(inquiry.case_type!=='PA_EVENT'||!closedFollowup(inquiry)||inquiry.closedFollowup?.dispatch_locked))return [];
   return conversationEntries(current()).filter(customerInbound)
-    .map(entry => entry.message).filter(row => row.index_state !== 'not_indexed');
+    .map(entry => entry.message).filter(row => row.index_state !== 'not_indexed'&&(!isClosedCase(inquiry)||row.gmail_message_id===inquiry.closedFollowup?.reply_source_id));
 }
 
 function deliveryAttempts(deliveries) {
@@ -791,7 +792,7 @@ function renderTimelineMail(entry, isNew) {
     (r.index_state==='not_indexed'?'<span class="tiny warning">索引未保存・確認状態未取得</span>':'');
   const inquiry=current();
   const replyRestriction = passiveMail?'閲覧専用モードでは返信を編集・送信できません。'
-    : isClosedCase(inquiry)||inquiry.deleted_at?'終了済みの案件には返信できません。'
+    : (inquiry.deleted_at||isClosedCase(inquiry)&&(inquiry.case_type!=='PA_EVENT'||!closedFollowup(inquiry)||inquiry.closedFollowup?.dispatch_locked||r.gmail_message_id!==inquiry.closedFollowup?.reply_source_id))?'この返信元は完了済み案件の対応対象として確認できません。'
     : r.index_state==='not_indexed'?'索引未登録のため返信元を確定できません。':'';
   const reply = inbound && detail.deliveries?.state==='ready'
     ? '<button type="button" class="action quiet mail-reply-button" data-reply-message="'+escape(r.gmail_message_id)+'" '+
@@ -1353,6 +1354,42 @@ async function markSelectedMailHandled(){
     renderList();render();
   }catch{if(same()){detail.markHandled='error';render();}}
 }
+function updateClosedFollowupControl(){
+  if(tab!=='conversation')return;
+  const toolbar=central.querySelector('.pro-panel-heading .toolbar');if(!toolbar)return;
+  toolbar.querySelector('[data-action="resolve-closed-reply"]')?.remove();
+  toolbar.querySelector('[data-closed-followup-error]')?.remove();
+  if(closedFollowup(current())&&!passiveMail){
+    const button=document.createElement('button');button.className='action quiet';button.dataset.action='resolve-closed-reply';
+    button.disabled=detail.closedFollowup==='pending'||current()?.closedFollowup?.dispatch_locked===true;
+    button.textContent=current()?.closedFollowup?.dispatch_locked?'送信結果を確認してください':button.disabled?'保存中…':'顧客対応を完了・不要にする';toolbar.append(button);
+  }
+  if(detail.closedFollowup==='error'){
+    const notice=document.createElement('span');notice.dataset.closedFollowupError='true';notice.setAttribute('role','status');
+    notice.textContent='顧客対応を更新できませんでした。再取得して確認してください。';toolbar.append(notice);
+  }
+}
+async function resolveSelectedClosedReply(){
+  const id=selected,epoch=selectionEpoch,revision=current()?.closedFollowup?.revision;
+  const same=()=>id===selected&&epoch===selectionEpoch&&tab==='conversation';
+  if(passiveMail||!same()||!closedFollowup(current())||current()?.closedFollowup?.dispatch_locked||!Number.isSafeInteger(revision)||detail.closedFollowup==='pending')return;
+  detail.closedFollowup='pending';updateClosedFollowupControl();
+  try{
+    await authenticatedMailRequest({action:'resolve_closed_reply',inquiry_id:id,revision},same);
+    const rows=await api('/data/case/'+id+'/closed-followup');
+    if(!same())return;
+    if(!Array.isArray(rows)||rows.length!==1||rows[0].inquiry_id!==id||rows[0].pending!==false)throw Error('closed_reply_unavailable');
+    cases=cases.map(c=>c.id===id?{...c,closedFollowup:rows[0]}:c);
+    detail.closedFollowup='success';renderList();updateClosedFollowupControl();
+  }catch{
+    if(!same())return;
+    try{
+      const rows=await api('/data/case/'+id+'/closed-followup');
+      if(same()&&Array.isArray(rows)&&rows.length===1&&rows[0].inquiry_id===id)cases=cases.map(c=>c.id===id?{...c,closedFollowup:rows[0]}:c);
+    }catch{}
+    if(same()){detail.closedFollowup='error';renderList();updateClosedFollowupControl();}
+  }
+}
 async function checkLiveMail(){
   if(!current()||detail.liveMail?.state==='loading'||replyState.pending(selected))return;
   const id=selected,initialLoad=caseLoad;
@@ -1413,7 +1450,7 @@ async function refresh({openCaseId,skipRecontact=false}={}){
   const appointmentRead=integration.readAppointments?.(ownerId).then(rows=>({rows}),()=>({error:true}))||Promise.resolve({error:true});
   let earlyPublished=false,uncheckedClosed=new Set();
   try{
-    let [list,att]=await Promise.allSettled([api('/data/cases'),api('/data/attention')]);
+    let [list,att,followups]=await Promise.allSettled([api('/data/cases'),api('/data/attention'),api('/data/closed-followups')]);
     if(epoch!==listEpoch)return;
     if(list.status!=='fulfilled')throw list.reason;
     const appointmentResult=await appointmentRead;
@@ -1429,9 +1466,11 @@ async function refresh({openCaseId,skipRecontact=false}={}){
       const pending=new Set(closedIds),progress=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
       attentionError=att.status==='rejected'?att.reason:null;
       const savedAttention=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
+      const savedFollowups=new Map(followups.status==='fulfilled'&&Array.isArray(followups.value)?followups.value.map(a=>[a.inquiry_id,a]):[]);
       cases=list.value.cases.filter(c=>!pending.has(c.id)).map(c=>({...c,progress:progress.get(c.id)||null,paymentSummaryFailed:true,
-        attention:savedAttention.get(c.id)||null,attentionLoaded:att.status==='fulfilled'}));
+        attention:savedAttention.get(c.id)||null,attentionLoaded:att.status==='fulfilled',closedFollowup:savedFollowups.get(c.id)||null}));
       caseNotice.textContent='終了案件の再連絡を確認中です。一覧・カレンダーは確認後に更新されます。';
+      if(followups.status!=='fulfilled'||!Array.isArray(followups.value))caseNotice.textContent+=' 完了後の顧客対応は取得できていません。';
       updateFilters();renderList();render();
       earlyPublished=true;
       const requested=openCaseId||new URL(location.href).searchParams.get('case');
@@ -1446,7 +1485,7 @@ async function refresh({openCaseId,skipRecontact=false}={}){
         }catch{failed=true;for(const id of closedIds.slice(offset))uncheckedClosed.add(id);break;}
       }
       if(!ownList())return;
-      [list,att]=await Promise.allSettled([api('/data/cases',{track:listSyncRequests}),api('/data/attention',{track:listSyncRequests})]);
+      [list,att,followups]=await Promise.allSettled([api('/data/cases',{track:listSyncRequests}),api('/data/attention',{track:listSyncRequests}),api('/data/closed-followups',{track:listSyncRequests})]);
       if(!ownList())return;
       if(list.status!=='fulfilled')throw list.reason;
       if(failed)caseNotice.textContent='対応終了案件の再連絡を一部確認できませんでした。案件一覧から再取得できます。';
@@ -1455,6 +1494,8 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     const map=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
     attentionError=att.status==='rejected'?att.reason:null;
     const attentionMap=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
+    const followupMap=new Map(followups.status==='fulfilled'&&Array.isArray(followups.value)?followups.value.map(a=>[a.inquiry_id,a]):[]);
+    if(followups.status!=='fulfilled'||!Array.isArray(followups.value))caseNotice.textContent+=(caseNotice.textContent?' ':'')+'完了後の顧客対応を取得できませんでした。更新して再確認してください。';
     let selectedBeforeUpdate=current(),autoSelect=null;
     const latestSelected=selectedBeforeUpdate&&list.value.cases.find(c=>c.id===selectedBeforeUpdate.id&&!uncheckedClosed.has(c.id));
     if(selectedBeforeUpdate&&(!latestSelected||latestSelected.revision!==selectedBeforeUpdate.revision
@@ -1476,8 +1517,8 @@ async function refresh({openCaseId,skipRecontact=false}={}){
         }
       }
     }
-    cases=list.value.cases.filter(c=>!uncheckedClosed.has(c.id)).map(c=>selectedBeforeUpdate?.id===c.id?{...selectedBeforeUpdate,attention:attentionMap.get(c.id)||null,attentionLoaded:att.status==='fulfilled'}:({...c,progress:map.get(c.id)||null,paymentSummaryFailed:true,attention:attentionMap.get(c.id)||null,
-      attentionLoaded:att.status==='fulfilled'}));
+    cases=list.value.cases.filter(c=>!uncheckedClosed.has(c.id)).map(c=>selectedBeforeUpdate?.id===c.id?{...selectedBeforeUpdate,attention:attentionMap.get(c.id)||null,attentionLoaded:att.status==='fulfilled',closedFollowup:followupMap.get(c.id)||null}:({...c,progress:map.get(c.id)||null,paymentSummaryFailed:true,attention:attentionMap.get(c.id)||null,
+      attentionLoaded:att.status==='fulfilled',closedFollowup:followupMap.get(c.id)||null}));
     if(selectedBeforeUpdate&&!cases.some(c=>c.id===selectedBeforeUpdate.id))cases.push(selectedBeforeUpdate);
     void summaries.then(({byId,failed})=>{
       if(epoch!==listEpoch)return;
@@ -1703,7 +1744,7 @@ document.addEventListener('click',e=>{
   const c=e.target.closest('[data-case]');if(c){selectCase(c.dataset.case);return;}
   const t=e.target.closest('[data-tab]');if(t){setTab(t.dataset.tab);return;}
   const feature=e.target.closest('[data-feature]');if(feature){featureJump(feature.dataset.feature);return;}
-  const a=e.target.closest('[data-action]');if(a&&!a.disabled){if(a.dataset.action==='mark-read'){void markSelectedMailHandled();return;}if(a.dataset.action==='mail-sync'){void syncSelectedMail();return;}if(a.dataset.action==='mail-live'){checkLiveMail();return;}if(a.dataset.action==='mail-link'){threadLink.show();return;}if(a.dataset.action==='commercial-actions'){void openDeskCommercial();return;}setTab(a.dataset.action);return;}
+  const a=e.target.closest('[data-action]');if(a&&!a.disabled){if(a.dataset.action==='mark-read'){void markSelectedMailHandled();return;}if(a.dataset.action==='resolve-closed-reply'){void resolveSelectedClosedReply();return;}if(a.dataset.action==='mail-sync'){void syncSelectedMail();return;}if(a.dataset.action==='mail-live'){checkLiveMail();return;}if(a.dataset.action==='mail-link'){threadLink.show();return;}if(a.dataset.action==='commercial-actions'){void openDeskCommercial();return;}setTab(a.dataset.action);return;}
   const top=e.target.closest('[data-top]');if(top){if(top.dataset.top==='management')openManagement();else setTab('overview');}
 });
 document.addEventListener('change',e=>{
@@ -1885,12 +1926,20 @@ replyComposer=createReplyComposer({state:replyState,readHistory:async id=>{
 caseMailSync=createCaseMailSync({read:api,canDispatch:id=>Boolean(session?.user?.id&&id===selected&&tab==='conversation'),
   write:(input,isCurrent)=>authenticatedMailRequest(input,isCurrent,{track:mailSyncRequests,timeout:65000}),
   changed:id=>{if(id===selected&&tab==='conversation')renderMailSyncStatus();},
-  apply:(id,result)=>{
-    cases=cases.map(c=>c.id===id?{...c,attention:result.attention,attentionLoaded:true}:c);
+  apply:async(id,result)=>{
+    const ownerId=session?.user?.id,epoch=selectionEpoch;
+    let followup;
+    if(cases.find(c=>c.id===id)?.status==='closed'){
+      const rows=await api('/data/case/'+id+'/closed-followup');
+      if(!Array.isArray(rows)||rows.length>1||rows.some(row=>row.inquiry_id!==id))throw Error('closed_reply_unavailable');
+      followup=rows[0]||null;
+    }
+    if(id!==selected||epoch!==selectionEpoch||ownerId!==session?.user?.id)return;
+    cases=cases.map(c=>c.id===id?{...c,attention:result.attention,attentionLoaded:true,...(followup!==undefined?{closedFollowup:followup}:{})}:c);
     if(id!==selected)return;
     renderList();
     applyIndexedMail(result.messages);
-    if(tab!=='conversation')renderInspector();
+    if(tab!=='conversation')renderInspector();else updateClosedFollowupControl();
     if(tab==='overview'){
       const brief=$('overview-next-action'),saved=attention(current());
       brief.classList.toggle('warn',saved.needsReview===true);

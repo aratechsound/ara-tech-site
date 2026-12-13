@@ -111,8 +111,9 @@ export function paymentAttention(c){
   if(status==='unconfirmed')return {needsReview:true,label:'支払い未確認'};
   return {needsReview:false,label:null};
 }
+export function closedFollowup(c){return c.status==='closed' && c.closedFollowup?.pending===true;}
 export function reviewCounts(items){
-  return {needsReview:items.filter(c=>attention(c).needsReview===true||paymentAttention(c).needsReview).length,unknown:items.filter(c=>!attention(c).known).length};
+  return {needsReview:items.filter(c=>attention(c).needsReview===true||paymentAttention(c).needsReview||closedFollowup(c)).length,unknown:items.filter(c=>!attention(c).known).length};
 }
 export function filterCases(items,{term='',review='active',type='',status='',year='',step=''}={}){
   const q=term.toLocaleLowerCase('ja').trim();
@@ -120,7 +121,7 @@ export function filterCases(items,{term='',review='active',type='',status='',yea
     &&(review!=='active'||!isClosedCase(c)||paymentAttention(c).needsReview)
     &&(review!=='completed'||isClosedCase(c))
     &&(review!=='unread'||attention(c).needsReview===true)
-    &&(review!=='action'||paymentAttention(c).needsReview||!isClosedCase(c)&&(attention(c).needsReview===true||['needs_confirmation','on_hold','follow_up_pending'].includes(c.status)||c.progress?.is_on_hold))
+    &&(review!=='action'||paymentAttention(c).needsReview||closedFollowup(c)||!isClosedCase(c)&&(attention(c).needsReview===true||['needs_confirmation','on_hold','follow_up_pending'].includes(c.status)||c.progress?.is_on_hold))
     &&(!type||c.case_type===type)&&(!status||displayStatus(c)===status)&&(!year||String(eventDate(c)||'').startsWith(year))&&(!step||String(c.progress?.current_step||'')===step));
 }
 export function scheduleState(token,now=Date.now()){

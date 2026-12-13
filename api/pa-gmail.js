@@ -1,4 +1,4 @@
-const { closeForRecontact, getAttachmentBinary, manualLink, markMailHandled, portalDocuments, reconcileEstimateSubmission, reconcileReply, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, syncRecontactCases, validGmailId } = require("./_pa-gmail.cjs");
+const { closeForRecontact, getAttachmentBinary, manualLink, markMailHandled, resolveClosedReply, portalDocuments, reconcileEstimateSubmission, reconcileReply, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, syncRecontactCases, validGmailId } = require("./_pa-gmail.cjs");
 const { listUnlinkedMail, syncUnlinkedMail, decideUnlinkedMail, reviewUnlinkedMail } = require("./_ara-unlinked-mail.cjs");
 const { verifyAdmin } = require("./_pa-mail.cjs");
 const { linkIntakeFollowUp, mailboxProfile } = require("./_pa-gmail.cjs");
@@ -18,6 +18,7 @@ const ACTION_POLICY = Object.freeze({
     inbox_decide: "PA_GMAIL_MANUAL_LINK",
     sync: "PA_GMAIL_SYNC",
     mark_handled: "PA_GMAIL_SYNC",
+    resolve_closed_reply: "PA_GMAIL_SYNC",
     close_for_recontact: "PA_GMAIL_SYNC",
     sync_recontact: "PA_GMAIL_SYNC",
     manual_link: "PA_GMAIL_MANUAL_LINK",
@@ -84,6 +85,7 @@ module.exports = async (request, response) => {
             messageId: input.gmail_message_id, action: input.decision, caseId: input.inquiry_id,
             customerName: input.customer_name, customerEmail: input.customer_email, caseType: input.case_type }) });
         if (input.action === 'mark_handled') return sendJson(response, 200, {ok:true,result:await markMailHandled({inquiryId:input.inquiry_id,actorId:user.id,lastSeenInboundAt:input.last_seen_inbound_at,visibleInboundIds:input.visible_inbound_ids})});
+        if (input.action === 'resolve_closed_reply') return sendJson(response, 200, {ok:true,result:await resolveClosedReply({inquiryId:input.inquiry_id,actorId:user.id,revision:input.revision})});
         if (input.action === 'close_for_recontact') return sendJson(response, 200, {ok:true,result:await closeForRecontact({inquiryId:input.inquiry_id,actorId:user.id,revision:input.revision})});
         if (input.action === 'sync_recontact') return sendJson(response, 200, {ok:true,result:await syncRecontactCases({caseIds:input.case_ids,actorId:user.id})});
         if (input.action === "sync") {
@@ -119,7 +121,7 @@ module.exports = async (request, response) => {
             return sendJson(response, 200, { ok: true, result: await portalDocuments({ inquiryId: input.inquiry_id }) });
         }
         if (input.action === "reply_context") {
-            const context = await replyContext({ inquiryId: input.inquiry_id,
+            const context = await replyContext({ inquiryId: input.inquiry_id, actorId:user.id,
                 replySourceMessageId: input.reply_source_message_id, replySourceThreadId: input.reply_source_thread_id,
                 replySourceDeliveryId: input.reply_source_delivery_id });
             return sendJson(response, 200, { ok: true, context });
@@ -171,7 +173,7 @@ module.exports = async (request, response) => {
             return sendJson(response, 409, { ok: false, code: "send_outcome_unknown" });
         }
         if (code === "invalid_mail_attempt") return sendJson(response, 400, rejection(code));
-        if (["intake_follow_up_not_linkable", "reply_case_closed"].includes(code)) return sendJson(response, 409, rejection(code));
+        if (["intake_follow_up_not_linkable", "reply_case_closed", "closed_reply_not_authorized", "closed_reply_changed"].includes(code)) return sendJson(response, 409, rejection(code));
         if (["mail_operation_conflict","mail_page_conflict","mail_link_conflict","mail_attention_changed","inquiry_archived"].includes(code)) return sendJson(response, 409, { ok: false, code, phase:error.phase||'candidate_review', database_code:error.databaseCode||null });
         if (["recontact_case_changed","recontact_not_eligible","recontact_commitment_exists","recontact_mail_check_changed","recontact_new_reply"].includes(code)) return sendJson(response, 409, rejection(code));
         if (code === "gmail_mailbox_mismatch") return sendJson(response, 503, { ok: false, code });

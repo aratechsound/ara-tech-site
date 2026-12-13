@@ -884,6 +884,7 @@ async function main() {
       return { cases:dateFields(await rows('select * from pa_inquiries')), progress:dateFields(await rows('select * from pa_case_progress')) };
     }
     if (surface === 'attention') return rows('select * from pa_case_mail_attention');
+    if (surface === 'closed-followups') return rows('select inquiry_id,pending,unverified,reply_source_id,(dispatch_operation is not null) dispatch_locked,revision from paui139_closed_reply_action');
     if (surface === 'commercial') return commercialService.snapshot(id);
     if (surface === 'materials') return { cards: [], photos: [] };
     if (surface === 'sent-estimates') return { messages: [], unknown: [] };
@@ -919,6 +920,9 @@ async function main() {
     }
     if (surface === 'case' && detail === 'attention') {
       return rows('select * from pa_case_mail_attention where inquiry_id=$1', [id]);
+    }
+    if (surface === 'case' && detail === 'closed-followup') {
+      return rows('select inquiry_id,pending,unverified,reply_source_id,(dispatch_operation is not null) dispatch_locked,revision from paui139_closed_reply_action where inquiry_id=$1', [id]);
     }
     if (surface === 'case' && detail === 'payments') {
       return rows('select * from pa_payment_records where inquiry_id=$1', [id]);
@@ -1008,6 +1012,7 @@ async function main() {
     await installCommercialMigrations(db);
     if(process.argv.includes('--paui133'))for(const name of ['20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql','20261211100000_paui132_signed_changes.sql','20261211114000_paui132_estimate_composer_outbox.sql'])
       await db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+    await db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261213100000_paui139_closed_reply_action.sql'),'utf8'));
     const [acl]=(await db.query(`select
       has_table_privilege('anon','public.paui114_desk_commercial_summary','SELECT') as anon,
       has_table_privilege('authenticated','public.paui114_desk_commercial_summary','SELECT') as authenticated,

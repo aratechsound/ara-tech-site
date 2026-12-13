@@ -18,6 +18,7 @@ async function fetchImpl(url,options){calls.push({url,options});const q=new URL(
  if(q.pathname==='/auth/v1/user')data={id:C};
  else if(table==='work_admins')data=mode==='no-admin'?[]:[{user_id:C}];
  else if(table==='pa_inquiries')data=q.searchParams.get('id')==='eq.'+C?[{id:C}]:[];
+ else if(table==='paui139_closed_reply_action')data=[{inquiry_id:mode==='followup-foreign'?OTHER:C,pending:true,unverified:false,reply_source_id:'mail1',dispatch_operation:mode==='followup-locked'?'a'.repeat(64):null,revision:mode==='followup-invalid'?'1':1}];
  else if(table==='pa_gmail_thread_links')data=[{inquiry_id:mode==='ambiguous'&&q.searchParams.has('gmail_thread_id')?OTHER:C,gmail_thread_id:'thread1'}];
  else if(table==='pa_gmail_message_index'){
   const row={inquiry_id:mode==='index-conflict'?OTHER:C,gmail_message_id:'mail1',gmail_thread_id:'thread1',snippet:'抜粋のみ',attachment_metadata:mode==='no-attachments'?[]:mode==='duplicate-part'?[attachment,{...attachment,id:'other-token'}]:[attachment]};
@@ -45,6 +46,15 @@ async function read(path,headers={}){const res={statusCode:200,headers:{},setHea
 let passed=0;
 async function check(name,fn){mode='';const before=providerCalls;await fn(before);passed++;console.log('PASS '+name);}
 (async()=>{
+ await check('Closed follow-up read requires Owner and binds case',async()=>{
+  assert.equal((await read('/data/closed-followups')).statusCode,200);
+  assert.equal((await read('/data/case/'+C+'/closed-followup')).statusCode,200);
+  mode='followup-locked';const locked=JSON.parse((await read('/data/case/'+C+'/closed-followup')).body).result[0];assert.equal(locked.dispatch_locked,true);assert.equal(locked.dispatch_operation,undefined);
+  assert.equal((await read('/data/case/'+OTHER+'/closed-followup')).statusCode,403);
+  mode='followup-foreign';assert.equal((await read('/data/case/'+C+'/closed-followup')).statusCode,503);
+  mode='followup-invalid';assert.equal((await read('/data/closed-followups')).statusCode,503);
+  mode='no-admin';assert.equal((await read('/data/closed-followups')).statusCode,403);
+ });
  await check('Owner read-through returns full body, not snippet',async()=>{const r=await read('/data/mail-body/'+C+'/mail1');assert.equal(r.statusCode,200);const b=JSON.parse(r.body).result;assert.equal(b.source,'gmail');assert.equal(b.body_text,'新規本文\n> 引用');});
  await check('Empty Provider body is successful empty, not unavailable',async()=>{mode='empty';const r=await read('/data/mail-body/'+C+'/mail1');assert.equal(JSON.parse(r.body).result.body_state,'empty');});
  await check('Provider refusal and missing original remain distinct',async()=>{mode='provider-denied';assert.equal((await read('/data/mail-body/'+C+'/mail1')).statusCode,403);mode='provider-missing';assert.equal((await read('/data/mail-body/'+C+'/mail1')).statusCode,404);});

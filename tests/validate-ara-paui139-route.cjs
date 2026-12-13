@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('node:assert/strict');
+const mail=require('../api/_pa-mail.cjs'),gmail=require('../api/_pa-gmail.cjs'),security=require('../api/_request-security.cjs');
+const id='11111111-1111-4111-8111-111111111111';let writes=0,rate=0;
+mail.verifyAdmin=async token=>{if(token!=='fixture-admin')throw Error('not_authorized');return {id};};
+security.checkRateLimit=async args=>{assert.equal(args.policyName,'PA_GMAIL_SYNC');rate++;return {allowed:true};};
+gmail.resolveClosedReply=async input=>{writes++;assert.deepEqual(input,{inquiryId:id,actorId:id,revision:3});return {inquiry_id:id,pending:false,revision:4};};
+const handler=require('../api/pa-gmail.js');
+const request=(token,origin)=>handler({method:'POST',headers:{host:'ara-tech.cc',origin,authorization:'Bearer '+token},body:{action:'resolve_closed_reply',inquiry_id:id,revision:3}},{setHeader(){},status(code){this.code=code;return this;},json(data){return {code:this.code,data};}});
+(async()=>{const good=await request('fixture-admin','https://ara-tech.cc');assert.equal(good.code,200);assert.equal(good.data.result.pending,false);assert.equal((await request('not-admin','https://ara-tech.cc')).code,401);assert.equal((await request('fixture-admin','https://attacker.invalid')).code,403);assert.equal(writes,1);assert.equal(rate,1);console.log('PAUI-139 Owner, Origin and rate gate: PASS');})().catch(error=>{console.error(error);process.exitCode=1});

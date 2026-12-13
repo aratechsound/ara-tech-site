@@ -616,8 +616,9 @@ const replySourceHash = (source) => crypto.createHash("sha256").update(JSON.stri
     to: source.to_addresses, cc: source.cc_addresses, rfc: source.rfc_message_id, references: source.references
 })).digest("hex");
 
-const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata, snapshot, trustedOutboundId }, fetchImpl) => {
+const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata, snapshot, trustedOutboundId, closedCutoff, closedAt, closedCustomers=[] }, fetchImpl) => {
     const thread = snapshot || await gmailThread(threadId, fetchImpl);
+    if (closedCutoff && (!Array.isArray(thread.messages) || thread.messages.length > 850)) throw Error('closed_reply_check_unavailable');
     const bounded = !isPaCase(inquiry) || ["gmail_owner_confirmed", "general_public_form"].includes(inquiry.first_form_data?.import_source);
     const messages = (thread.messages || []).filter(raw => !(raw.labelIds || []).some(id => ['DRAFT', 'SPAM', 'TRASH'].includes(id))).map(normalizeMessage).filter((message) => {
         if (!validGmailId(message.id) || message.thread_id !== threadId) return false;
@@ -660,7 +661,11 @@ const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata, snap
         }, "gmail_message_id", fetchImpl);
         message.source = source;
     }
-    return { messages };
+    const indexedIds = new Set(messages.map(message => message.id));
+    const closedReplies = closedCutoff ? (thread.messages || []).map(raw => closedCustomers.map(customer => recontactMail(raw, customer, OFFICIAL_EMAIL)).find(Boolean))
+        .filter(item => item && Date.parse(item.receivedAt) >= closedCutoff && indexedIds.has(item.id))
+        .map(item => ({...item,authenticated:item.authenticated && Date.parse(item.receivedAt)>closedAt})) : [];
+    return { messages, closedReplies };
 };
 
 const recontactRoles = new Set(['primary_conversation', 'secondary_conversation']);
@@ -680,7 +685,7 @@ function recontactMail(raw, customer, trustedMailbox) {
     if (all('auto-submitted').some(value => value.trim().toLowerCase() !== 'no')
         || ['x-autoreply','x-autorespond','x-auto-response','list-id'].some(name => all(name).length)
         || all('return-path').some(value => value.trim() === '<>')
-        || /^(bulk|junk|list|auto_reply)$/iu.test(one('precedence').trim())
+        || all('precedence').some(value => /^(bulk|junk|list|auto_reply)$/iu.test(value.trim()))
         || /multipart\/report|message\/delivery-status/iu.test(raw.payload?.mimeType || '')) return null;
     const fromDomain = customer.trim().toLowerCase().split('@')[1];
     const auth = all('authentication-results')[0] || '';
@@ -861,9 +866,27 @@ const syncCase = async ({ inquiryId, actorId, linkedOnly = false }, fetchImpl = 
     const resolved = existing ? { links: existing, primary: existing.find(link => link.conversation_role === 'primary_conversation') || null, candidates: [] }
         : await resolveThread(inquiry, fetchImpl);
     if (!resolved.links.length) return { linked: false, ambiguous: resolved.candidates.length > 1, candidates: resolved.candidates, messages: [] };
+    let closedCutoff = null, closedAt = null, closedCustomers=[];
+    if (inquiry.status === 'closed' && isPaCase(inquiry) && !inquiry.recontact_closed_at) {
+        const [progress,contracts] = await Promise.all([
+            selectRows('pa_case_progress', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,select:'closed_at',limit:'2'}), fetchImpl),
+            selectRows('pa_contracts', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,select:'snapshot',limit:'101'}), fetchImpl)
+        ]);
+        closedAt = Array.isArray(progress) && progress.length === 1 ? Date.parse(progress[0].closed_at || '') : NaN;
+        closedCutoff = closedAt-1000;
+        if (!Array.isArray(contracts) || contracts.length>100) throw Error('closed_reply_check_unavailable');
+        closedCustomers=[...new Set([inquiry.email,...contracts.map(row=>row.snapshot?.recipient)].filter(value=>EMAIL.test(value||'')).map(value=>value.toLowerCase()))];
+        if (!Number.isFinite(closedCutoff) || !closedCustomers.length || !(await mailboxProfile(fetchImpl)).matchesOfficialMailbox) throw Error('closed_reply_check_unavailable');
+    }
     const managedMetadata = await managedReplyMetadata(inquiryId, fetchImpl);
-    const indexed = await Promise.all(resolved.links.map((link) => indexThread({ inquiry, inquiryId, threadId: link.gmail_thread_id, managedMetadata }, fetchImpl)));
+    const indexed = await Promise.all(resolved.links.map((link) => indexThread({ inquiry, inquiryId, threadId: link.gmail_thread_id, managedMetadata,
+        closedCutoff: recontactRoles.has(link.conversation_role) ? closedCutoff : null,closedAt,closedCustomers }, fetchImpl)));
     const messages = [...new Map(indexed.flatMap((result) => result.messages).map((message) => [message.id, message])).values()];
+    const closedReplies = [...new Map(indexed.flatMap(result => result.closedReplies || []).map(item => [item.id,item])).values()];
+    if (closedReplies.length > 850) throw Error('closed_reply_check_unavailable');
+    for (const item of closedReplies) await supabaseRequest('/rest/v1/rpc/paui139_record_closed_reply', {
+        method:'POST', body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_message:item.id,p_received:item.receivedAt,p_verified:item.authenticated})
+    }, fetchImpl);
     const portalCandidateDetection = !linkedOnly && isPaCase(inquiry)
         ? await detectCandidatesFailIsolated({ inquiryId, actorId, messages }, fetchImpl)
         : { status: "not_applicable" };
@@ -878,6 +901,13 @@ const syncCase = async ({ inquiryId, actorId, linkedOnly = false }, fetchImpl = 
         portal_candidate_detection: portalCandidateDetection,
         ...summary
     };
+};
+
+const resolveClosedReply = async ({inquiryId, actorId, revision}, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !Number.isSafeInteger(revision) || revision < 1) throw Error('invalid_input');
+    return supabaseRequest('/rest/v1/rpc/paui139_resolve_closed_reply', {
+        method:'POST', body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_revision:revision})
+    }, fetchImpl);
 };
 
 const getAttachment = async ({ inquiryId, gmailMessageId, gmailAttachmentId, gmailPartId = "" }, fetchImpl = fetch) => {
@@ -1177,11 +1207,22 @@ const replyContextFields = (inquiryId, source, recipient, authorityHash, explici
         from_address: source.from_address, reply_to: source.reply_to, recipient,
         subject: replySubject(source.subject), cc_addresses: cc, allowed_cc: cc };
 };
+const closedReplyInquiry = async (inquiry,actorId,messageId,fetchImpl) => {
+    if (inquiry.status !== 'closed') return inquiry;
+    if (!isPaCase(inquiry) || inquiry.deleted_at || inquiry.recontact_closed_at || !isUuid(actorId) || !validGmailId(messageId)) throw Error('reply_case_closed');
+    const proof=await supabaseRequest('/rest/v1/rpc/paui139_authorize_closed_reply',{
+        method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiry.id,p_message:messageId})
+    },fetchImpl);
+    const address=safeAddress(proof?.from_address);
+    if(proof?.inquiry_id!==inquiry.id||proof?.message_id!==messageId||!EMAIL.test(address))throw Error('reply_case_closed');
+    return {...inquiry,email:address};
+};
 // Composer initialization performs reads and never issues a send token.
-const replyContext = async ({ inquiryId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl = fetch) => {
+const replyContext = async ({ inquiryId, actorId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl = fetch) => {
     if (!replySourceMessageId || !replySourceThreadId) throw new Error("invalid_reply_source");
-    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    let inquiry = await getInquiry(inquiryId, fetchImpl);
     if (inquiry.id !== inquiryId) throw new Error("invalid_reply_source");
+    if(inquiry.status==='closed')inquiry=await closedReplyInquiry(inquiry,actorId,replySourceMessageId,fetchImpl);
     const { source, authorityHash, delivery } = await resolveReplySource({ inquiry, inquiryId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl);
     return replyContextFields(inquiryId,source,guardReplySource(inquiry,source),authorityHash,true,delivery);
 };
@@ -1192,8 +1233,12 @@ const readIntakeReplyContext = async input => {
 };
 const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, issueConfirmationToken = true, operationProtocol = false }, fetchImpl = fetch) => {
     if (replySourceDeliveryId !== undefined && (mode !== "normal" || subjectOverride != null)) throw new Error("invalid_reply_mode");
-    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    let inquiry = await getInquiry(inquiryId, fetchImpl);
     if (inquiry.id !== inquiryId) throw new Error("invalid_reply_source");
+    if(inquiry.status==='closed'){
+        if(mode!=='normal'||!operationProtocol||replySourceDeliveryId!==undefined||!replySourceMessageId||!replySourceThreadId)throw Error('reply_case_closed');
+        inquiry=await closedReplyInquiry(inquiry,actorId,replySourceMessageId,fetchImpl);
+    }
     const { explicit, source, authorityHash, delivery } = await resolveReplySource({ inquiry, inquiryId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl);
     const latest = source;
     // A thread may initially contain only our delivery.  In that case reply to
@@ -1438,7 +1483,7 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     const normalizedMode = replyMode(mode);
     const operationId = deliveryOperation?.operationId;
     if (deliveryOperation?.requireOperationId && !/^[a-f0-9]{64}$/u.test(operationId || "")) throw Error("invalid_mail_attempt");
-    const preview = await replyPreview({ inquiryId, actorId, body, attachments: normalizedAttachments, mode: normalizedMode, ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride }, fetchImpl);
+    const preview = await replyPreview({ inquiryId, actorId, body, attachments: normalizedAttachments, mode: normalizedMode, ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride,operationProtocol:Boolean(deliveryOperation?.requireOperationId) }, fetchImpl);
     verifyReplyPreview({ confirmationToken, preview, actorId, attachments: normalizedAttachments, operationId });
     updateDeliveryTrace(deliveryTrace, { phase: "reply_source_validation" });
     const implicitApproval = signedPreviewPayload(confirmationToken).replySourceExplicit === false;
@@ -1447,8 +1492,13 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     const source = currentMessages
         .find((message) => message.id === preview.reply_source_message_id && message.thread_id === preview.gmail_thread_id);
     if (!source) throw new Error("invalid_reply_source");
-    const currentInquiry = await getInquiry(inquiryId, fetchImpl);
+    let currentInquiry = await getInquiry(inquiryId, fetchImpl);
     if (currentInquiry.id !== inquiryId) throw new Error("invalid_reply_source");
+    const closedReply=currentInquiry.status==='closed';
+    if(currentInquiry.status==='closed'){
+        if(normalizedMode!=='normal'||!deliveryOperation?.requireOperationId||!preview.reply_source_explicit||replySourceDeliveryId!==undefined)throw Error('reply_case_closed');
+        currentInquiry=await closedReplyInquiry(currentInquiry,actorId,preview.reply_source_message_id,fetchImpl);
+    }
     const currentRecipient = guardReplySource(currentInquiry, source);
     const original = replySourceDeliveryId === undefined ? null : await intakeFollowUpProof({
         inquiry:currentInquiry, deliveryId:replySourceDeliveryId,
@@ -1478,8 +1528,10 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_oauth" });
     const config = mailConfig();
     const token = await getGmailAccessToken(config, fetchImpl);
-    const latestInquiry = await getInquiry(inquiryId, fetchImpl);
-    if (latestInquiry.id !== inquiryId || replyCaseEnded(latestInquiry)) throw new Error("reply_case_closed");
+    let latestInquiry = await getInquiry(inquiryId, fetchImpl);
+    if((latestInquiry.status==='closed')!==closedReply)throw Error('reply_case_closed');
+    if(latestInquiry.status==='closed')latestInquiry=await closedReplyInquiry(latestInquiry,actorId,preview.reply_source_message_id,fetchImpl);
+    if (latestInquiry.id !== inquiryId || (replyCaseEnded(latestInquiry)&&latestInquiry.status!=='closed')) throw new Error("reply_case_closed");
     if (!sameAddress(guardReplySource(latestInquiry, source), preview.recipient)) throw new Error("invalid_reply_source");
     if (original) {
         const proof = await intakeFollowUpProof({inquiry:latestInquiry,deliveryId:original.delivery.id},fetchImpl);
@@ -1490,7 +1542,7 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
             supabaseRequest("/rest/v1/pa_case_progress?" + replyProgressQuery(inquiryId), {}, fetchImpl),
             getLinks(inquiryId, fetchImpl)
         ]);
-        if (replyProgressEnded(progress, inquiryId)) throw new Error("reply_case_closed");
+        if (replyProgressEnded(progress, inquiryId) && latestInquiry.status!=='closed') throw new Error("reply_case_closed");
         if (!links.some((link) => link.gmail_thread_id === preview.gmail_thread_id && link.inquiry_id === inquiryId)) {
             throw new Error("gmail_thread_not_linked");
         }
@@ -1527,7 +1579,16 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     if (attempt) {
         attempt.reply_audit_details = auditDetails;
         updateDeliveryTrace(deliveryTrace, { operation_reserved_or_pending: true });
-        const reservation = await reserveMailAttempt(attempt, fetchImpl);
+        let reservation;
+        if(latestInquiry.status==='closed'){
+            const decision=await supabaseRequest('/rest/v1/rpc/paui139_reserve_closed_reply',{
+                method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_message:preview.reply_source_message_id,p_attempt:attempt})
+            },fetchImpl);
+            if(decision==='created'||decision==='existing')reservation={created:decision==='created',row:attempt};
+            else if(decision==='conflict')throw Error('mail_operation_conflict');
+            else if(decision==='unresolved')throw Error('case_reply_unresolved');
+            else throw Error('mail_outcome_unknown');
+        }else reservation = await reserveMailAttempt(attempt, fetchImpl);
         if (!reservation.created) {
             const result = await readMailResult(reservation.row, fetchImpl);
             if (!result) throw Error("mail_outcome_unknown");
@@ -1546,31 +1607,51 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_response_validation" });
     if (!validGmailId(sent?.id) || ((original || attempt) && sent.threadId!==preview.gmail_thread_id)) throw new Error("gmail_send_invalid");
     const receipt = { gmail_message_id: sent.id, gmail_thread_id: preview.gmail_thread_id };
-    if (attempt) return finishAcceptedReply(attempt, await recordAcceptedMail(attempt, receipt, fetchImpl), fetchImpl);
+    if (attempt) {
+        const recorded=await recordAcceptedMail(attempt, receipt, fetchImpl);
+        if(latestInquiry.status==='closed'){
+            try{await releaseClosedReplyAfterReceipt(attempt,fetchImpl);}catch{return {...recorded,readback_pending:true,action_resolution_pending:true};}
+        }
+        return finishAcceptedReply(attempt,recorded,fetchImpl);
+    }
     await audit(inquiryId, actorId, "gmail_case_reply_sent", { ...auditDetails, ...receipt }, fetchImpl);
     const synced = await syncCase({ inquiryId, actorId, linkedOnly:Boolean(original) }, fetchImpl);
     return { ...receipt, ...synced };
 };
 
+const releaseClosedReplyAfterReceipt = async (attempt,fetchImpl) => {
+    const rows=await selectRows('paui139_closed_reply_action',new URLSearchParams({inquiry_id:`eq.${attempt.inquiry_id}`,select:'dispatch_operation',limit:'2'}),fetchImpl);
+    if(!Array.isArray(rows)||rows.length>1)throw Error('closed_reply_unavailable');
+    if(!rows.length||!rows[0].dispatch_operation)return;
+    if(rows[0].dispatch_operation!==attempt.operation_key)throw Error('closed_reply_changed');
+    await supabaseRequest('/rest/v1/rpc/paui139_finish_closed_reply_send',{
+        method:'POST',body:JSON.stringify({p_actor:attempt.actor_id,p_case:attempt.inquiry_id,p_operation:attempt.operation_key})
+    },fetchImpl);
+};
 const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fetch) => {
-    await getInquiry(inquiryId, fetchImpl);
+    const inquiry=await getInquiry(inquiryId, fetchImpl);
     const attempt = await readMailAttempt({ inquiryId, actorId, lookupKey }, fetchImpl);
     if (!attempt) return { state: "unknown" };
     const stored = await readMailResult(attempt, fetchImpl);
-    if (stored) return finishAcceptedReply(attempt, stored, fetchImpl);
+    if (stored) {
+        if(inquiry.status==='closed')try{await releaseClosedReplyAfterReceipt(attempt,fetchImpl);}catch{return {...stored,readback_pending:true,action_resolution_pending:true};}
+        return finishAcceptedReply(attempt, stored, fetchImpl);
+    }
     const proof = await matchSentAttempt(attempt, {
         list: messageId => gmailJson("/messages?" + new URLSearchParams({ q: "in:sent rfc822msgid:" + messageId, maxResults: "2" }), {}, fetchImpl),
         read: id => gmailMessage(id, fetchImpl),
         normalize: normalizeMessage
     });
-    return proof.state === "sent"
-        ? finishAcceptedReply(attempt, await recordAcceptedMail(attempt, proof, fetchImpl), fetchImpl)
-        : proof;
+    if(proof.state!=='sent')return proof;
+    const recorded=await recordAcceptedMail(attempt,proof,fetchImpl);
+    if(inquiry.status==='closed')try{await releaseClosedReplyAfterReceipt(attempt,fetchImpl);}catch{return {...recorded,readback_pending:true,action_resolution_pending:true};}
+    return finishAcceptedReply(attempt,recorded,fetchImpl);
 };
 
 module.exports = { gmailJson, gmailMessage, getGlobalThreadLink, attachmentContentDisposition, caseReference, detectCandidatesFailIsolated, EMPTY_REPLY_ATTACHMENTS_HASH, findStandaloneDelivery, probeStandaloneDelivery, getAttachment, getAttachmentBinary, getBoundAttachmentVariantBinary, inspectExpiredEmptyStandalonePreview, linkIntakeFollowUp, managedReplyMetadata, manualLink, normalizeMessage, portalDocuments, productionE2eMessageId, reconcileEstimateSubmission, readIntakeReplyContext, replyContentPreview, replyContext, replyPreview, replyReferences, replySubject, restoreManagedOriginalFilenames, safeAttachmentFilename, sendReply, sendStandalone, standaloneContentPreview, standalonePreview, streamAttachmentResponse, syncCase, validGmailAttachmentReference, validGmailId };
 module.exports.mailboxProfile = mailboxProfile;
 module.exports.markMailHandled = markMailHandled;
+module.exports.resolveClosedReply = resolveClosedReply;
 module.exports.closeForRecontact = closeForRecontact;
 module.exports.syncRecontactCases = syncRecontactCases;
 module.exports.MAIL_BODY_PREVIEW_LIMIT = MAIL_BODY_PREVIEW_LIMIT;

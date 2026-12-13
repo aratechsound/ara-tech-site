@@ -19,12 +19,18 @@ const BASIC = Object.freeze({
   deliveries: ['pa_email_deliveries','id,inquiry_id,message_type,recipient,subject,body,status,requested_at,sent_at,failed_at,gmail_message_id,gmail_thread_id,error_summary,is_retry,attempt_number,retry_of,attachment_manifest,attachment_readback_state,attachment_matches','requested_at.desc,id.asc'],
   payments: ['pa_payment_records','*','confirmed_at.desc'],
   links: ['pa_gmail_thread_links','*',null],
-  attention: ['pa_case_mail_attention','*',null]
+  attention: ['pa_case_mail_attention','*',null],
+  'closed-followup': ['paui139_closed_reply_action','inquiry_id,pending,unverified,reply_source_id,dispatch_operation,revision',null]
 });
 class ReadError extends Error {
   constructor(code,status=503){super(code);this.code=code;this.status=status;}
 }
 function assertId(value){if(!UUID.test(value||''))throw new ReadError('invalid_identity',400);return value;}
+function validateClosedFollowups(rows,caseId){
+  if(!Array.isArray(rows)||caseId&&rows.length>1||new Set(rows.map(row=>row.inquiry_id)).size!==rows.length||rows.some(row=>
+    !UUID.test(row.inquiry_id||'')||caseId&&row.inquiry_id!==caseId||typeof row.pending!=='boolean'||typeof row.unverified!=='boolean'||(row.reply_source_id!==null&&!/^[A-Za-z0-9_-]{1,200}$/.test(row.reply_source_id||''))||(row.dispatch_operation!==null&&!/^[a-f0-9]{64}$/.test(row.dispatch_operation||''))||!Number.isSafeInteger(row.revision)||row.revision<0))throw new ReadError('invalid_read_response',503);
+  return rows.map(({inquiry_id,pending,unverified,reply_source_id,dispatch_operation,revision})=>({inquiry_id,pending,unverified,reply_source_id,dispatch_locked:Boolean(dispatch_operation),revision}));
+}
 function contentType(mime){return String(mime||'').split(';')[0].trim().toLowerCase();}
 function mailBodyProjection(message,{stored=false}={}){
   const body_text=message.body_text||'',body_html=message.body_html||'';
@@ -461,6 +467,7 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
           if(saved&&(!Array.isArray(saved.thread_ids)||saved.thread_ids.some(t=>!MAIL_ID.test(t))||!Number.isInteger(saved.message_count)||saved.message_count<0))throw new ReadError('invalid_read_response',503);
           result={inquiry_id:id,scope:'existing_linked_threads',complete,last_success_at:complete?saved.checked_at:null,thread_ids:saved?.thread_ids||[],message_count:saved?.message_count||0};
         }else if(u.pathname==='/data/attention')result=await allRows('pa_case_mail_attention',{select:'*',order:'inquiry_id.asc'},token);
+        else if(u.pathname==='/data/closed-followups')result=validateClosedFollowups(await allRows('paui139_closed_reply_action',{select:'inquiry_id,pending,unverified,reply_source_id,dispatch_operation,revision',order:'inquiry_id.asc'},token));
         else if(segments.length===3&&segments[1]==='mail')result=await mail(assertId(segments[2]),token);
         else if(segments.length===3&&segments[1]==='mail-live')result=await liveMail(assertId(segments[2]),token);
         else if(segments.length===3&&segments[1]==='mail-candidates')result=await customerCandidates(assertId(segments[2]),token);
@@ -563,6 +570,7 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
         else if(segments.length===4&&segments[1]==='case'&&BASIC[segments[3]]){
           const id=assertId(segments[2]),[table,select,order]=BASIC[segments[3]];
           await readableCase(id,token);result=await allRows(table,{select,inquiry_id:'eq.'+id,order},token);
+          if(segments[3]==='closed-followup')result=validateClosedFollowups(result,id);
           if(segments[3]==='deliveries'){
             if(result.some(row=>row.inquiry_id!==id))throw new ReadError('case_binding_mismatch',403);
             // Other templates can contain private action URLs. Their subject and delivery status suffice here.
