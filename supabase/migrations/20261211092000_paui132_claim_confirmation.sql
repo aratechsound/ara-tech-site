@@ -14,6 +14,13 @@ begin
  if v_job.state='cancelled' then return jsonb_build_object('id',v_job.id,'state','cancelled','already_committed',true); end if;
  if v_job.state='unknown' or v_job.delivery_state='unknown_after_provider_start' then raise exception 'outbox_unknown_requires_reconciliation'; end if;
  if v_job.state='processing' and v_job.lease_expires_at>now() then raise exception 'outbox_busy'; end if;
+ if v_job.job_kind='accept_receipt' and (v_job.state='processing' or (v_job.state='failed' and (
+   v_job.provider_message_id is null and (
+     (v_job.delivery_state='failed_before_provider' and v_job.provider_request_started is false) or
+     (v_job.delivery_state='failed_after_provider_response' and v_job.provider_request_started is true
+       and v_job.provider_response_received is true and coalesce(v_job.provider_http_status in (400,401,403,404,413,429),false))
+   )
+ ) is not true)) then raise exception 'outbox_unknown_requires_reconciliation'; end if;
  if v_job.state='processing' and v_job.reply_binding->>'confirmation_mode'='DIRECT_CONFIRM_WITH_ESTIMATE'
  then raise exception 'outbox_unknown_requires_reconciliation'; end if;
  select current_estimate_revision_id into v_current from public.pa_case_commercial_state where inquiry_id=v_job.inquiry_id for update;

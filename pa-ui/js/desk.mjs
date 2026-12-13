@@ -217,8 +217,9 @@ function renderList(){
   }
   $('case-list').innerHTML=html||'<div class="empty-state">該当する案件はありません</div>';
   caseNames.mount($('case-list'));
-  const closed=cases.filter(isClosedCase).length;
-  document.querySelector('.asidebottom').innerHTML=`<span>表示 ${list.length} / ${cases.length}件</span><span>進行 ${cases.length-closed} / 完了等 ${closed}</span>`;
+  const managedCases=cases.filter(c=>c.desk_schedule_only!==true);
+  const closed=managedCases.filter(isClosedCase).length;
+  document.querySelector('.asidebottom').innerHTML=`<span>表示 ${list.length} / ${cases.length}件</span><span>進行 ${managedCases.length-closed} / 完了等 ${closed}</span>`;
 }
 function renderHeader(){
   const c=current();$('case-ref').textContent=c?'受付 '+(c.inquiry_number||'番号未提供'):'CASE —';

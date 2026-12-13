@@ -3,8 +3,10 @@ import { openCommercialComposer, openConfirmationComposer } from "./pa-confirmat
 import { PAYMENT_METHOD_LABELS, billingPayments } from "./pa-payment-display.mjs";
 import {
     DELIVERY_SCOPE,
+    canRetryAcceptedReceipt,
     confirmationDisplayState,
     confirmationNextAction,
+    effectiveDeliveryState,
     selectConfirmationContext,
     selectCurrentDeliveryIssues,
     selectHistoricalConfirmationIssues
@@ -702,6 +704,57 @@ const openEstimateComposer = (context,data,current) => openCommercialComposer({
     send:payload=>api(context,'queue_estimate_draft_and_send',payload)
 });
 
+function renderReceiptDelivery(root, context, job) {
+    if (!job) {
+        appendLine(root, "受注控えメール", "配送記録なし");
+        return;
+    }
+    const state = effectiveDeliveryState(job);
+    const retryable = canRetryAcceptedReceipt(job);
+    appendLine(root, "受注控えメール", job.state === "failed" && !retryable ? "送信結果要確認" : stateLabel("delivery", state));
+    if (!retryable) return;
+    const status = element("p", "hint", "");
+    status.setAttribute("role", "status");
+    const retry = button("受注控えメールを再送", async () => {
+        if (retry.disabled || !window.confirm("確定済みの宛先に、同じ正式受注確認書を再送しますか？")) return;
+        retry.disabled = true;
+        try {
+            await api(context, "dispatch_outbox", {job_id: job.id});
+            await context.refreshCommercial();
+        } catch {
+            if (!context.signal?.aborted) status.textContent = "再送の結果を確認できません。案件を再取得して配送記録を確認してください。";
+        }
+    }, "action quiet");
+    root.append(retry, status);
+}
+
+function renderImportedEstimateCorrection(root, context, data, status) {
+    const confirmedEstimates = new Set(data.offers.filter(offer => ["accepted", "active"].includes(offer.state))
+        .map(offer => offer.estimate_revision_id));
+    const correctedEstimates = new Set(data.estimate_import_corrections.map(row => row.estimate_revision_id));
+    const estimates = data.estimates.filter(estimate => estimate.source_kind === "sent_recovery"
+        && !confirmedEstimates.has(estimate.id) && !correctedEstimates.has(estimate.id));
+    if (!estimates.length) return;
+    const correct = button("登録済みの見積を訂正", async () => {
+        correct.disabled = true;
+        try {
+            const values = await formDialog("送信済み見積の登録内容を訂正", [
+                {name: "estimate", label: "見積の版", type: "select", required: true,
+                    options: [["", "対象の版を選択"], ...estimates.map(estimate => [estimate.id, `第${estimate.revision_number}版`])]},
+                {name: "reason", label: "訂正理由", type: "textarea", required: true, maxLength: 2000,
+                    hint: "既存のPDFと訂正履歴を保存します。必要に応じて正しい見積を登録し直してください。"}
+            ], "訂正を記録", context);
+            if (!values) { correct.disabled = false; return; }
+            await api(context, "correct_estimate", {estimate_revision_id: values.estimate,
+                expected_revision: data.state.revision, operation_id: crypto.randomUUID(), reason: values.reason});
+            await context.refreshCommercial();
+        } catch {
+            if (!context.signal.aborted) status.textContent = "訂正結果を確認できません。案件を再取得して履歴を確認してください。";
+        }
+    }, "action quiet");
+    root.append(correct);
+}
+
 export async function renderDeskConfirmationActions(root, context) {
     const status = element("p", "hint", "正式受注確認の状態を取得中…");
     status.setAttribute("role", "status");
@@ -711,15 +764,19 @@ export async function renderDeskConfirmationActions(root, context) {
         if (context.signal.aborted) return;
         if (data.state?.inquiry_id !== context.case.id) throw Error("case_changed");
         const confirmation = selectConfirmationContext(data);
-        const { accepted, active, delivery, readback } = confirmation;
+        const { accepted, active, delivery, receiptDelivery, readback } = confirmation;
         const current = data.estimates.find(estimate => estimate.id === data.state.current_estimate_revision_id);
         const unresolved = data.confirmation_preflight?.delivery_outcome_unresolved;
         status.textContent = confirmationDisplayState(confirmation).label;
+        if (accepted) renderReceiptDelivery(root, context, receiptDelivery);
         if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
             status.textContent = "終了・保留中の案件では正式受注確認を操作できません。";
             return;
         }
         const recover=(event)=>openRecovery(context,data.state,event.currentTarget,{allowCurrent:!accepted&&!active});
+        if (readback === "complete" && unresolved === false && Array.isArray(data.estimate_import_corrections)) {
+            renderImportedEstimateCorrection(root, context, data, status);
+        }
         if (accepted) {
             const agreed = data.summary.accepted_estimate_version;
             appendLine(root, "同意した見積", agreed ? `第${agreed}版` : "版情報未取得");
@@ -1687,14 +1744,12 @@ const render = async (context, data, epoch) => {
     }
     if (accepted) {
         const actions = element("div", "pa-commercial__compact-actions");
-        const receiptJob = acceptedReceiptDelivery;
         const acceptedEstimate = data.estimates.find((item) => item.id === accepted.estimate_revision_id);
-        appendLine(contractRoot, "確認メール", receiptJob ? stateLabel("outbox", receiptJob.state) : "対象外");
+        renderReceiptDelivery(contractRoot, context, acceptedReceiptDelivery);
         actions.append(button("契約内容を見る", () => context.openFileSearch()));
         actions.append(button("正式受注確認書PDF", async () => saveBlob(await contractApi(context, "receipt", { contract_id: accepted.id }, true), `正式受注確認書_v${accepted.version}.pdf`)));
         if (acceptedEstimate) actions.append(button("見積PDF", async () => saveBlob(await api(context, "document", { document_id: acceptedEstimate.document_id }, true), data.documents.find((item) => item.id === acceptedEstimate.document_id)?.original_filename || "見積書.pdf")));
         actions.append(button("実施準備へ", () => context.focusBilling()));
-        if (receiptJob?.state === "failed") actions.append(button("確認メールを再送", async () => { await api(context, "dispatch_outbox", { job_id: receiptJob.id }); await context.refreshCommercial(); }));
         if ((!change || change.state === "agreed") && (!billing || billing.state === "open")) actions.append(button("受注後の変更提案", () => openChangeProposal(context, state, accepted)));
         if (change && change.state !== "agreed") actions.append(button("変更合意を記録",()=>openChangeAgreement(context,state,change)));
         contractRoot.append(actions);

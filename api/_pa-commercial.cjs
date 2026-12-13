@@ -1720,10 +1720,14 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     if (internal.legacyRecoveryAuthorization && (jobId !== legacyRecoveryAuthority.outbox_id
       || internal.legacyRecoveryAuthorization.job_id !== jobId)) throw Error('production_e2e_recovery_blocked');
     const staged = await one('pa_commercial_outbox', {
-      id: 'eq.' + jobId, select: 'id,inquiry_id,aggregate_id,job_kind,state,provider_message_id'
+      id: 'eq.' + jobId, select: 'id,inquiry_id,aggregate_id,job_kind,state,provider_message_id,delivery_state,provider_request_started,provider_response_received,provider_http_status'
     });
     if (!staged) throw Error('outbox_not_found');
     if (input.case_id !== undefined && uuid(input.case_id) !== staged.inquiry_id) throw Error('outbox_not_found');
+    if (staged.job_kind === 'accept_receipt' && staged.state === 'failed') {
+      const {canRetryAcceptedReceipt} = await import('../js/pa-confirmation-display.mjs');
+      if (!canRetryAcceptedReceipt(staged)) throw Error('outbox_unknown_requires_reconciliation');
+    }
     if (staged.job_kind === 'confirmation' && !internal.legacyRecoveryAuthorization && staged.state !== 'sent') {
       const caseId = uuid(input.case_id);
       const offerId = uuid(input.offer_id);
@@ -1784,9 +1788,9 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       }
     } catch (error) {
       let failure = deliveryFailureDetails(error, deliveryTrace);
-      if ((job.reply_binding?.confirmation_mode === DIRECT_CONFIRM_WITH_ESTIMATE || ['estimate','invoice'].includes(job.reply_binding?.purpose))
+      if ((job.job_kind === 'accept_receipt' || job.reply_binding?.confirmation_mode === DIRECT_CONFIRM_WITH_ESTIMATE || ['estimate','invoice'].includes(job.reply_binding?.purpose))
         && deliveryTrace.provider_request_started
-        && (deliveryTrace.provider_http_status >= 500
+        && (deliveryTrace.provider_http_status === 408 || deliveryTrace.provider_http_status >= 500
           || (deliveryTrace.provider_http_status >= 200 && deliveryTrace.provider_http_status < 300))) {
         // A successful provider response followed by parsing/audit/sync failure
         // may already have delivered this mail. Never make it retryable.

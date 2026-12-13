@@ -44,7 +44,8 @@ export function caseCalendar(cases,month,appointments=[]){
   start.setUTCDate(start.getUTCDate()-start.getUTCDay());
   const entries=new Map();
   let undated=0;
-  for(const item of cases){
+  const managedCases=cases.filter(item=>item.desk_schedule_only!==true);
+  for(const item of managedCases){
     if(item.deleted_at)continue;
     const confirmed=parseDate(item.progress?.confirmed_event_date);
     const date=confirmed||parseDate(item.event_date);
@@ -57,7 +58,7 @@ export function caseCalendar(cases,month,appointments=[]){
     rows.push({item,label,kind:'event'});
     entries.set(day,rows);
   }
-  const byId=new Map(cases.map(item=>[item.id,item]));
+  const byId=new Map(managedCases.map(item=>[item.id,item]));
   for(const appointment of appointments){
     const item=byId.get(appointment.inquiry_id), date=parseDate(appointment.appointment_date);
     if(!item||item.deleted_at||!date||date<first||date>=end)continue;

@@ -65,7 +65,8 @@ function parsePublicConfig(config){
 function publicKey(){
   return parsePublicConfig(fs.readFileSync(path.join(__dirname,'../js/supabase-config.js'),'utf8'));
 }
-function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,provider=require("./_pa-workspace-gmail.cjs")}={}){
+function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,provider=require("./_pa-workspace-gmail.cjs"),routineCaseNumbers=process.env.PA_DESK_ROUTINE_CASE_NUMBERS}={}){
+  const routineCases=new Set((routineCaseNumbers||'').split(',').map(number=>number.trim()).filter(Boolean));
   if(!key.startsWith('sb_publishable_'))throw Error('public_key_required');
   async function request(url,{token}={}){
     const q=new URL(url);
@@ -456,7 +457,9 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
       const token=req.headers.authorization;await admin(token);let result;
         if(u.pathname==='/data/cases'){
           const [cases,progress]=await Promise.all([allRows('pa_inquiries',{select:'*',deleted_at:'is.null',order:'id.asc'},token),allRows('pa_case_progress',{select:'*',order:'inquiry_id.asc'},token)]);
-          result={cases,progress};
+          result={cases:cases.map(item=>routineCases.has(item.inquiry_number)&&item.submission_source==='manual'
+            ? {...item,desk_schedule_only:true}
+            : item),progress};
         }else if(u.pathname==='/data/global-mail')result=await globalCaseItems('mail',token);
         else if(u.pathname==='/data/global-materials')result=await globalCaseItems('materials',token);
         else if(segments.length===4&&segments[1]==='case'&&segments[3]==='mail-sync'){

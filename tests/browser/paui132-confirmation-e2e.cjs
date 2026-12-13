@@ -177,6 +177,20 @@ async function main(){
    assert.equal(evidence.length,1);assert.equal(evidence[0].gmail_message_id,'direct_sent_001');assert.equal(evidence[0].gmail_attachment_id,'attachment_1');assert.equal(evidence[0].registration_mode,process.env.PAUI132_RECOVERY_ACTIVE?'historical':'current');if(!process.env.PAUI132_RECOVERY_ACTIVE)assert.equal(evidence[0].estimate_revision_id,state.current_estimate_revision_id);
    const original=(await f.db.query('select d.content from pa_estimate_revisions e join pa_commercial_documents d on d.id=e.document_id where e.id=$1',[evidence[0].estimate_revision_id])).rows[0];
    assert.deepEqual(Buffer.from(original.content),f.quote);assert.equal(deliveries,0);assert.equal(f.state.sendCount,sendsBeforeRecovery);assert.deepEqual((await f.db.query('select * from pa_contracts where inquiry_id=$1 order by id',[f.inquiryId])).rows,contractsBefore);assert.deepEqual(errors,[]);
+   await page.reload();
+   await page.getByRole('button',{name:'登録済みの見積を訂正',exact:true}).click();
+   const correction=page.getByRole('dialog',{name:'送信済み見積の登録内容を訂正'});
+   await correction.getByLabel('見積の版').selectOption(evidence[0].estimate_revision_id);
+   await correction.getByLabel('訂正理由').fill('合成の見積登録訂正');
+   await correction.getByRole('button',{name:'訂正を記録'}).click();
+   await page.waitForFunction(()=>window.fixtureRefreshes>0);
+   assert.equal((await f.db.query('select count(*)::int n from pa_estimate_import_corrections where estimate_revision_id=$1',[evidence[0].estimate_revision_id])).rows[0].n,1);
+   assert.deepEqual((await f.db.query('select * from pa_contracts where inquiry_id=$1 order by id',[f.inquiryId])).rows,contractsBefore);
+   assert.equal((await f.db.query('select current_estimate_revision_id from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0].current_estimate_revision_id,process.env.PAUI132_RECOVERY_ACTIVE?before:null);
+   assert.equal(deliveries,0);assert.equal(f.state.sendCount,sendsBeforeRecovery);assert.deepEqual(errors,[]);
+   await page.reload();
+   await page.getByRole('button',{name:process.env.PAUI132_RECOVERY_ACCEPTED?'送信済み見積を履歴に登録':'送信済みメールから見積を登録',exact:true}).waitFor();
+   assert.equal(await page.getByRole('button',{name:'登録済みの見積を訂正',exact:true}).count(),0);
    console.log('PAUI-132 desk estimate recovery '+(process.env.PAUI132_RECOVERY_ACCEPTED?'accepted':process.env.PAUI132_RECOVERY_ACTIVE?'active':'current')+': PASS');return;
   }
   await page.getByRole('button',{name:buttonName,exact:true}).click();

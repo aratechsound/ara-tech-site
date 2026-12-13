@@ -113,11 +113,13 @@ export function paymentAttention(c){
 }
 export function closedFollowup(c){return c.status==='closed' && c.closedFollowup?.pending===true;}
 export function reviewCounts(items){
-  return {needsReview:items.filter(c=>attention(c).needsReview===true||paymentAttention(c).needsReview||closedFollowup(c)).length,unknown:items.filter(c=>!attention(c).known).length};
+  const managed=items.filter(c=>c.desk_schedule_only!==true);
+  return {needsReview:managed.filter(c=>attention(c).needsReview===true||paymentAttention(c).needsReview||closedFollowup(c)).length,unknown:managed.filter(c=>!attention(c).known).length};
 }
 export function filterCases(items,{term='',review='active',type='',status='',year='',step=''}={}){
   const q=term.toLocaleLowerCase('ja').trim();
   return items.filter(c=>(!q||[c.event_name,c.organization_name,c.customer_name,c.contact_name,c.venue,c.inquiry_number,c.case_type].join(' ').toLocaleLowerCase('ja').includes(q))
+    &&(c.desk_schedule_only!==true||review==='all')
     &&(review!=='active'||!isClosedCase(c)||paymentAttention(c).needsReview)
     &&(review!=='completed'||isClosedCase(c))
     &&(review!=='unread'||attention(c).needsReview===true)

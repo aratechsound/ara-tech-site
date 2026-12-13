@@ -21,6 +21,13 @@ const newestOffer = (offers, state) => [...(offers || [])]
 
 export const effectiveDeliveryState = (delivery) => String(delivery?.delivery_state || delivery?.state || "unknown");
 
+export function canRetryAcceptedReceipt(job) {
+    if (job?.job_kind !== "accept_receipt" || job.state !== "failed" || job.provider_message_id) return false;
+    return job.delivery_state === "failed_before_provider" && job.provider_request_started === false
+        || job.delivery_state === "failed_after_provider_response" && job.provider_request_started === true
+            && job.provider_response_received === true && [400, 401, 403, 404, 413, 429].includes(job.provider_http_status);
+}
+
 export const selectConfirmationContext = ({ offers = [], outbox = [], confirmation_readback } = {}) => {
     const accepted = newestOffer(offers, "accepted");
     const active = newestOffer(offers, "active");
