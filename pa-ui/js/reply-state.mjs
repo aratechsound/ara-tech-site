@@ -209,7 +209,7 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
         void this.refreshSendStatus().finally(()=>{
           if(auth!==authGeneration||state.caseId!==c||sendingCases.get(c)!==p.key||state.deliveryStatus==='started')return;
           if(statusPolls<6)setTimeout(poll,1000);
-          else{state.deliveryStatus='unknown';notify();}
+          else notify();
         });
       };
       setTimeout(poll,250);

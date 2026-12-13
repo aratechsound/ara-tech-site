@@ -46,6 +46,15 @@ async function main(){
   assert.equal(queued.length,0,'polling must stop after the bound');
   assert.equal(state.canCancel(),false,'unknown status must not expose cancellation');
   sends[3].reject(Error('ambiguous synthetic response'));await fourth;
+  mode='reserved';state.setCase('case-d');await state.open({...source,inquiry_id:'case-d'});state.edit('body','retain last confirmed status');await state.preview();state.confirm(true);
+  const fifth=state.send();const beforeReserved=requests.filter(p=>p.action==='prepared_reply_status').length;
+  for(let i=0;i<6;i++){assert.ok(queued.length);queued.shift()();await new Promise(r=>setImmediate(r));}
+  assert.equal(requests.filter(p=>p.action==='prepared_reply_status').length-beforeReserved,6);
+  assert.equal(state.get().deliveryStatus,'reserved','poll limit must retain last confirmed state');
+  assert.equal(state.canCancel(),true);
+  const sendCount=requests.filter(p=>p.action==='send_confirmed_reply').length;
+  await state.refreshSendStatus();assert.equal(requests.filter(p=>p.action==='send_confirmed_reply').length,sendCount,'manual status check must not resend');
+  sends[4].reject(Error('ambiguous synthetic response'));await fifth;
  }finally{global.setTimeout=originalTimeout;}
  console.log('PAUI-144 cancellation, draft retention, delayed response and started guard: PASS');
 }
