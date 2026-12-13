@@ -46,8 +46,9 @@ async function main(){
     chosen=registered.rows[0].result.selected;
   }else chosen=(await f.db.query(select,[f.actor.id,f.inquiryId,0,crypto.randomUUID(),'estimate',estimate.id,quote.document_id,quote.amount_minor,false])).rows[0].result;
   assert.equal(chosen.status,'review');
-  if(process.env.PAUI133_OVERPAY_HISTORY){
-    assert(50000+secondAmount-5000>Number(quote.amount_minor));
+  if(process.env.PAUI133_OVERPAY_HISTORY||process.env.PAUI133_UNDERPAY_HISTORY){
+    const legacyNet=50000+secondAmount-5000;
+    assert(process.env.PAUI133_OVERPAY_HISTORY?legacyNet>Number(quote.amount_minor):legacyNet<Number(quote.amount_minor));
     const basis=(await f.db.query('select status,confirmation_event_id from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];
     assert.equal(basis.status,'review');assert.equal(basis.confirmation_event_id,null);
     assert.equal((await f.db.query("select count(*)::int n from paui133_payment_basis_events where inquiry_id=$1 and event_kind='confirmed'",[f.inquiryId])).rows[0].n,0);
@@ -60,7 +61,9 @@ async function main(){
     assert.deepEqual((await f.db.query('select * from pa_payment_records where id=$1',[previous])).rows[0],before);
     assert.deepEqual((await f.db.query('select * from pa_payment_records where id=$1',[second])).rows[0],beforeSecond);
     assert.deepEqual((await f.db.query('select * from pa_payment_adjustments where id=$1',[correction])).rows[0],beforeCorrection);
-    console.log('PAUI-133 overpayment without resolution remains review: PASS');return;
+    assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
+    assert.equal((await f.db.query('select count(*)::int n from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+    console.log(`PAUI-133 ${process.env.PAUI133_OVERPAY_HISTORY?'overpayment':'underpayment'} without resolution remains review: PASS`);return;
   }
   const confirm='select public.paui133_confirm_payment($1,$2,$3,$4,$5,$6,$7)';
   await assert.rejects(f.db.query(confirm,[f.actor.id,f.inquiryId,1,crypto.randomUUID(),'cash',null,null]),/payment_confirmation_review_required/u);

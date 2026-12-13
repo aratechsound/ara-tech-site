@@ -13,7 +13,7 @@ async function main(){let f,server,browser,summaryFail=false;
   for(const name of ['20261204040858_paui114_preserve_active_confirmation.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211092000_paui132_claim_confirmation.sql'])await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
   if(process.env.PAUI133_LEGACY_HISTORY){
    const first=crypto.randomUUID(),second=crypto.randomUUID();
-   for(const [id,date,amount,memo] of [[first,'2026-12-01',50000,'旧入金一'],[second,'2026-12-02',20000,'旧入金二']])
+   for(const [id,date,amount,memo] of [[first,'2026-12-01',50000,'旧入金一'],[second,'2026-12-02',process.env.PAUI137_OVERPAY?80000:20000,'旧入金二']])
     await f.db.query('insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,$3,$4,\'cash\',$5,$6,\'fixture owner\')',[id,f.inquiryId,date,amount,memo,f.actor.id]);
    await f.db.query("insert into pa_payment_adjustments(id,inquiry_id,billing_id,payment_id,delta_minor,reason,operation_id,adjusted_by) values($1,$2,null,$3,-5000,'旧訂正の根拠',$4,$5)",[crypto.randomUUID(),f.inquiryId,first,crypto.randomUUID(),f.actor.id]);
   }
@@ -92,6 +92,15 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    await billing.getByText('既存の入金原記録と訂正を確認').click();
    await billing.getByText('旧入金一').waitFor();await billing.getByText('旧入金二').waitFor();await billing.getByText('旧訂正の根拠').waitFor();
    assert.equal(await billing.getByText('入金原記録：',{exact:true}).count(),2);
+   if(process.env.PAUI137_UNRESOLVED){
+    assert.equal(await billing.getByRole('button',{name:'案件完了を確認'}).count(),0);
+    assert.equal((await f.db.query('select status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0].status,'review');
+    assert.notEqual((await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status,'closed');
+    assert.equal((await f.db.query("select count(*)::int n from paui133_payment_basis_events where inquiry_id=$1 and event_kind='confirmed'",[f.inquiryId])).rows[0].n,0);
+    assert.equal((await f.db.query('select count(*)::int n from pa_payment_records where inquiry_id=$1',[f.inquiryId])).rows[0].n,2);
+    assert.equal((await f.db.query('select count(*)::int n from pa_payment_adjustments where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+    assert.equal(deliveries,0);assert.deepEqual(errors,[]);console.log(`PAUI-137 unresolved ${process.env.PAUI137_OVERPAY?'overpayment':'underpayment'} UI remains review: PASS`);return;
+   }
    await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
    await dialog.getByLabel('過去の記録を確認した内容（必須）').waitFor();
    const oldPayments=(await f.db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[f.inquiryId])).rows;
