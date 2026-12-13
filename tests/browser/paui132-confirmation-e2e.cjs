@@ -63,7 +63,14 @@ async function main(){
    if(process.env.PAUI133_ESTIMATE_UNKNOWN){trace.provider_http_status=503;trace.provider_response_received=true;throw Error('synthetic provider outcome unknown');}
    return {gmail_message_id:'fake_browser_1',gmail_thread_id:'fake_thread_1'};
   }});
-  const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),related_materials:[]}):target[property]});
+  if(process.env.PAUI132_RECOVERY_ACTIVE){
+   const input={case_id:f.inquiryId,recipient:'changed@example.invalid',subject:'確認',body:'合成本文',attachments:[]};
+   const preview=await service.confirmationDraftPreview(input,f.actor);
+   const issued=await service.issueDraftConfirmation({...input,preview_fingerprint:preview.fingerprint,operation_id:require('node:crypto').randomUUID()},f.actor);
+   if(process.env.PAUI132_RECOVERY_ACCEPTED){const token=issued.secret_url_returned_once.split('#')[1],offer=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0];await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'合成確認者',agree:true});}
+
+  }
+  const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),...(process.env.PAUI132_RECOVERY_ACCEPTED?{summary:{inquiry_id:f.inquiryId,accepted_estimate_version:1}}:{}),related_materials:[]}):target[property]});
   const handler=createHandler({service:safeService,admin:async()=>{if(adminDenied)throw Error('not_authorized');return f.actor;},rate:async()=>({allowed:true})});
   const contractHandler=createContractHandler({service:f.contract,admin:async()=>{throw Error('not_authorized');},rate:async()=>({allowed:true})});
   server=http.createServer(async(req,res)=>{try{
@@ -95,7 +102,28 @@ async function main(){
    assert.equal(extras[3].buffer.subarray(0,4).toString('hex'),'504b0304');assert.equal(extras[4].buffer.subarray(0,4).toString('hex'),'504b0304');
   }
   const buttonName=estimateMode?'見積書PDFを送る':'正式受注確認へ進む';
-  await page.goto(base+'/harness.html');await page.getByRole('button',{name:buttonName,exact:true}).click();
+  await page.goto(base+'/harness.html');
+  if(process.env.PAUI132_RECOVERY_CURRENT){
+   const before=(await f.db.query('select current_estimate_revision_id from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0].current_estimate_revision_id;
+   const contractsBefore=(await f.db.query('select * from pa_contracts where inquiry_id=$1 order by id',[f.inquiryId])).rows;
+   const sendsBeforeRecovery=f.state.sendCount;
+   await page.getByRole('button',{name:process.env.PAUI132_RECOVERY_ACCEPTED?'送信済み見積を履歴に登録':'送信済みメールから見積を登録',exact:true}).click({timeout:10000}).catch(async e=>{console.error('desk diagnostic:',await page.locator('#desk').innerText());throw e;});
+   const recovery=page.getByRole('dialog',{name:'送信済みメールから見積を登録'});
+   await recovery.getByRole('combobox',{name:'送信済みPDF'}).waitFor();
+   if(process.env.PAUI132_RECOVERY_ACTIVE){assert.equal(await recovery.getByRole('radio',{name:'現在の見積として登録'}).count(),0);await recovery.getByRole('radio',{name:'過去の見積として取り込む'}).check();}else await recovery.getByRole('radio',{name:'現在の見積として登録'}).check();
+   const manual=recovery.getByLabel('見積金額（円）',{exact:false});
+   await page.waitForFunction(()=>!document.querySelector('.pa-recovery-dialog button[type=submit]')?.disabled||!document.querySelector('.pa-recovery-dialog input[name=amount]')?.disabled);
+   if(await manual.isVisible())await manual.fill('110000');
+   await recovery.getByRole('button',{name:'再送せず登録'}).click();await recovery.waitFor({state:'detached'});
+   const state=(await f.db.query('select current_estimate_revision_id from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0];
+   if(process.env.PAUI132_RECOVERY_ACTIVE)assert.equal(state.current_estimate_revision_id,before);else assert.notEqual(state.current_estimate_revision_id,before);
+   const evidence=(await f.db.query('select registration_mode,gmail_message_id,gmail_attachment_id,estimate_revision_id from pa_estimate_delivery_evidence where inquiry_id=$1',[f.inquiryId])).rows;
+   assert.equal(evidence.length,1);assert.equal(evidence[0].gmail_message_id,'direct_sent_001');assert.equal(evidence[0].gmail_attachment_id,'attachment_1');assert.equal(evidence[0].registration_mode,process.env.PAUI132_RECOVERY_ACTIVE?'historical':'current');if(!process.env.PAUI132_RECOVERY_ACTIVE)assert.equal(evidence[0].estimate_revision_id,state.current_estimate_revision_id);
+   const original=(await f.db.query('select d.content from pa_estimate_revisions e join pa_commercial_documents d on d.id=e.document_id where e.id=$1',[evidence[0].estimate_revision_id])).rows[0];
+   assert.deepEqual(Buffer.from(original.content),f.quote);assert.equal(deliveries,0);assert.equal(f.state.sendCount,sendsBeforeRecovery);assert.deepEqual((await f.db.query('select * from pa_contracts where inquiry_id=$1 order by id',[f.inquiryId])).rows,contractsBefore);assert.deepEqual(errors,[]);
+   console.log('PAUI-132 desk estimate recovery '+(process.env.PAUI132_RECOVERY_ACCEPTED?'accepted':process.env.PAUI132_RECOVERY_ACTIVE?'active':'current')+': PASS');return;
+  }
+  await page.getByRole('button',{name:buttonName,exact:true}).click();
   const dialog=page.getByRole('dialog',{name:estimateMode?'見積メールを作成':'正式受注メールを作成'});
   if(process.env.PAUI132_NEW_ESTIMATE){
    await dialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');
