@@ -93,6 +93,7 @@ async function browserConfig(body, ok){
         inbox_decide:'PA_GMAIL_MANUAL_LINK',
         sync:'PA_GMAIL_SYNC',
         mark_handled:'PA_GMAIL_SYNC',
+        resolve_closed_reply:'PA_GMAIL_SYNC',
         close_for_recontact:'PA_GMAIL_SYNC',
         sync_recontact:'PA_GMAIL_SYNC',
         manual_link:'PA_GMAIL_MANUAL_LINK',
