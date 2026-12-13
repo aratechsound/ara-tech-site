@@ -248,7 +248,11 @@ async function main(){
     assert.equal(await otherDialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
     assert.equal(await otherDialog.locator('[data-files] li').count(),extras.length);
     assert.equal(await otherDialog.locator('[data-missing] li').count(),0);
+    const refreshedPreview=other.waitForRequest(request=>request.url().includes('/api/pa-mail?surface=commercial')&&request.postDataJSON()?.action==='confirmation_draft_preview');
     await otherDialog.getByRole('button',{name:'送信内容を確認'}).click();
+    const restored=(await refreshedPreview).postDataJSON().attachments;
+    assert.deepEqual(restored.map(file=>file.filename),extras.map(file=>file.name));
+    assert.deepEqual(restored.map(file=>Buffer.from(file.data,'base64url')),extras.map(file=>file.buffer),'Restored attachments must preserve actual bytes');
     await otherDialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
     assert.equal(deliveries,1,'Refreshing the preview must not send');
    }
