@@ -21,9 +21,15 @@ async function fetchImpl(url,options){calls.push({url,options});const q=new URL(
  else if(table==='pa_gmail_thread_links')data=[{inquiry_id:mode==='ambiguous'&&q.searchParams.has('gmail_thread_id')?OTHER:C,gmail_thread_id:'thread1'}];
  else if(table==='pa_gmail_message_index'){
   const row={inquiry_id:mode==='index-conflict'?OTHER:C,gmail_message_id:'mail1',gmail_thread_id:'thread1',snippet:'抜粋のみ',attachment_metadata:mode==='no-attachments'?[]:mode==='duplicate-part'?[attachment,{...attachment,id:'other-token'}]:[attachment]};
+  if(mode.startsWith('intake-'))row.direction='outbound';
   if(mode==='old-preview')row.body_text='文'.repeat(50000);
   data=mode==='unindexed'?[]:mode==='duplicate-message'?[row,{...row,inquiry_id:OTHER}]:[row];
   if(mode==='busy-case'&&q.searchParams.has('inquiry_id'))data.push(...Array.from({length:36},(_,i)=>({...row,gmail_message_id:'unrelated'+i})));
+ }
+ else if(table==='pa_email_deliveries'&&mode.startsWith('intake-')){
+  const data=Buffer.from('verified synthetic text');
+  if(mode!=='intake-unverified')return new Response(JSON.stringify([{id:ASSET,inquiry_id:C,gmail_message_id:'mail1',gmail_thread_id:'thread1',attachment_manifest:{files:[{filename:'fixture.txt',mime_type:'text/plain',size:data.length,sha256:createHash('sha256').update(data).digest('hex')}]},attachment_matches:['attachment+=']} ]));
+  return new Response(JSON.stringify([]));
  }
  else if(table==='pa_portals')data=[{id:PORTAL,case_id:C}];
  else if(table==='pa_portal_document_cards')data=[{id:CARD,portal_id:PORTAL,current_version_id:ASSET}];
@@ -129,6 +135,19 @@ async function check(name,fn){mode='';const before=providerCalls;await fn(before
  });
  await check('Corrupt PDF refused',async()=>{mode='bad-file';assert.equal((await read('/data/mail-attachment/'+C+'/mail1/attachment%2B%3D')).statusCode,409);});
  await check('Download route also rejects a corrupt PDF',async()=>{mode='bad-file';assert.equal((await read('/data/mail-attachment-download/'+C+'/mail1/attachment%2B%3D')).statusCode,409);});
+ await check('Verified intake generic download checks case, delivery, MIME, size and hash',async()=>{
+  const saved={...attachment},loader=provider.attachment,data=Buffer.from('verified synthetic text');
+  const target='/data/mail-intake-attachment/'+C+'/'+ASSET+'/0';
+  try{
+   attachment.mime_type='text/plain';attachment.size=data.length;
+   provider.attachment=async()=>{providerCalls++;return {bytes:mode==='intake-tamper'?Buffer.alloc(data.length,65):data,mime:'text/plain'};};
+   mode='intake-valid';const r=await read(target);assert.equal(r.statusCode,200);assert(r.body.equals(data));assert.equal(r.headers['Content-Type'],'application/octet-stream');assert.equal(r.headers['Content-Disposition'],'attachment');
+   assert.equal((await read(target+'/preview')).statusCode,415);
+   mode='intake-tamper';assert.equal((await read(target)).statusCode,409);
+   mode='intake-unverified';const before=providerCalls;assert.equal((await read(target)).statusCode,403);assert.equal(providerCalls,before);
+   mode='intake-valid';assert.equal((await read(target.replace(C,OTHER))).statusCode,403);
+  }finally{Object.assign(attachment,saved);provider.attachment=loader;}
+ });
  await check('Unindexed Gmail SENT estimates included as history only',async()=>{mode='unindexed';const r=await read('/data/sent-estimates/'+C);assert.equal(r.statusCode,200);const s=JSON.parse(r.body).result;assert.equal(s.messages.length,1);assert.equal(s.messages[0].registration,'unverified');assert.equal(s.messages[0].validity,'unknown');assert.equal(s.messages[0].attachment_metadata[0].filename,'見積書 日本語.pdf');});
  await check('Non-SENT mail excluded',async()=>{mode='not-sent';assert.equal(JSON.parse((await read('/data/sent-estimates/'+C)).body).result.messages.length,0);});
  await check('Index conflict stays explicitly unknown',async()=>{mode='index-conflict';const s=JSON.parse((await read('/data/sent-estimates/'+C)).body).result;assert.equal(s.messages.length,0);assert.equal(s.unknown[0].code,'mail_index_conflict');});

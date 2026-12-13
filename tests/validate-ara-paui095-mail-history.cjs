@@ -24,6 +24,8 @@ const record = {
   id:deliveryId,inquiry_id:caseId,status:'sent',message_type:'content_hearing_follow_up',body,
   subject:'初回返信',recipient:'customer@example.invalid',gmail_message_id:'delivery_only',sent_at:'2026-11-14T03:00:00Z'
 };
+const secondDeliveryId='55555555-5555-4555-8555-555555555555', genericBytes=Buffer.from('synthetic verified text');
+const verifiedDelivery={...record,id:secondDeliveryId,gmail_message_id:'provider_original',gmail_thread_id:'thread1',attachment_readback_state:'verified',attachment_matches:['part1'],attachment_manifest:{files:[{filename:'安全資料.txt',size:genericBytes.length,mime_type:'text/plain'}]}};
 const json = result => ({ok:true,result});
 const upstream = [];
 let deliveryMode;
@@ -62,14 +64,16 @@ async function main() {
       const route = url.searchParams.get('path');
       requests.push({route,method:req.method});
       if (route.startsWith('/data/mail-delivery-html/')) return read(req,res);
+      if(route==='/data/mail-intake-attachment/'+caseId+'/'+secondDeliveryId+'/0'){res.setHeader('Content-Type','application/octet-stream');return res.end(genericBytes);}
+      if(route==='/data/mail-intake-attachment/'+caseId+'/'+secondDeliveryId+'/0/preview'){res.statusCode=415;return res.end('{}');}
       let result = [];
       if (route==='/data/cases') result = {
         cases:[{id:caseId,inquiry_number:'PA-FIXTURE-A',status:'new_inquiry',submission_source:'public_form'}],progress:[]
       };
       if (route==='/data/commercial/'+caseId) result = {estimates:[],offers:[],billings:[]};
-      if (route==='/data/case/'+caseId+'/deliveries') result = [record];
+      if (route==='/data/case/'+caseId+'/deliveries') result = [record,verifiedDelivery];
       if (route==='/data/mail/'+caseId) result = [
-        {inquiry_id:caseId,gmail_message_id:'provider_original',direction:'outbound',subject:'Gmail送信履歴',body_text:body},
+        {inquiry_id:caseId,gmail_message_id:'provider_original',gmail_thread_id:'thread1',direction:'outbound',subject:'Gmail送信履歴',body_text:body,attachment_metadata:[{id:'part1',part_id:'1',filename:'安全資料.txt',mime_type:'text/plain',size:genericBytes.length}]},
         {inquiry_id:caseId,gmail_message_id:'customer_inbound',direction:'inbound',subject:'顧客返信',body_text:'顧客側の本文'}
       ];
       if (route==='/data/mail-body/'+caseId+'/provider_original') result = {
@@ -156,6 +160,11 @@ async function main() {
       await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
       await dialog.waitFor({state:'detached'});
     };
+    const card=page.locator('[data-message="provider_original"]');await card.getByRole('button',{name:'安全資料.txt の拡大プレビュー'}).click();
+    const generic=page.getByRole('dialog',{name:'安全資料.txt'});const downloadPromise=page.waitForEvent('download');await generic.getByRole('link',{name:'原本をダウンロード'}).click();
+    const download=await downloadPromise;assert.equal(download.suggestedFilename(),'安全資料.txt');assert.deepEqual(fs.readFileSync(await download.path()),genericBytes);await generic.getByRole('button',{name:'閉じる'}).click();
+    assert(requests.some(x=>x.route==='/data/mail-intake-attachment/'+caseId+'/'+secondDeliveryId+'/0'));assert(!requests.some(x=>x.route==='/data/mail-intake-attachment/'+caseId+'/'+secondDeliveryId+'/0/preview'));
+    console.log('PAUI-132 verified intake attachment gallery uses download route PASS');
     await button.first().waitFor();
     assert.equal(await page.locator('[data-message="customer_inbound"] [data-history-mail-html]').count(),0);
     await open('[data-delivery-id="'+deliveryId+'"]','共通テンプレートで再構成');
