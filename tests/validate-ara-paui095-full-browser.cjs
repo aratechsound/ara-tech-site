@@ -13,6 +13,7 @@ for (const args of [['--paui133'], ['--paui133','--no-separate-invoice'], ['--pa
 }
 for(const extra of [[],['--paui137-missing-date'],['--paui137-missing-venue']])
   execFileSync(process.execPath,[scenario,'--paui133','--paui137-manual-commerce',...extra],{env,stdio:'inherit',timeout:120000});
+execFileSync(process.execPath,[scenario,'--paui133','--paui137-invoice-mime'],{env,stdio:'inherit',timeout:120000});
 for (const test of ['paui133-legacy-close-guard.cjs','paui133-payment-basis.cjs','paui133-existing-payment.cjs','paui134-invoice-dates.cjs'])
   execFileSync(process.execPath,[path.join(__dirname,test)],{env,stdio:'inherit',timeout:120000});
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-ui.cjs')],{env,stdio:'inherit',timeout:120000});

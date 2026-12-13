@@ -192,6 +192,18 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     await dialog.getByLabel('税込総額（円）（必須）').fill('110000');await dialog.getByRole('button',{name:'原本と金額を確認'}).click();
     dialog=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await dialog.getByLabel('原本と総額が一致していることを確認しました（必須）').check();
     await dialog.getByLabel('支払い基準').selectOption('yes');await dialog.getByRole('button',{name:'確認して登録'}).click();
+    if(process.argv.includes('--paui137-invoice-mime')){
+      await page.getByRole('button',{name:'請求書 第1版を送る'}).click();
+      const invoice=page.getByRole('dialog',{name:'請求書メールを作成'}),beforeInvoice=sent.length;
+      await invoice.getByLabel('To',{exact:true}).fill(email);await invoice.getByRole('button',{name:'送信内容を確認'}).click();
+      await invoice.getByText('送信前の確認').waitFor();assert.equal(sent.length,beforeInvoice);
+      await invoice.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();await invoice.getByRole('button',{name:'確認した内容で送信する'}).click();
+      await invoice.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+      assert.equal(sent.length,beforeInvoice+1);assert.equal(sent.at(-1).recipient,email);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
+      const [job]=await rows("select state,provider_message_id,provider_thread_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[caseId]);
+      assert.equal(job.state,'sent');assert.equal(job.provider_message_id,sent.at(-1).id);assert.equal(job.provider_thread_id,sent.at(-1).threadId);
+      await invoice.getByRole('button',{name:'閉じる'}).click();await invoice.waitFor({state:'detached'});
+    }
   }else{
     await page.getByRole('button',{name:'見積 第1版を支払い基準にする'}).click();const dialog=page.getByRole('dialog',{name:'支払い基準を確認'});
     await dialog.getByLabel('原本と総額を確認し、この書類を支払い確認に使います（必須）').check();await dialog.getByRole('button',{name:'この書類を基準にする'}).click();
