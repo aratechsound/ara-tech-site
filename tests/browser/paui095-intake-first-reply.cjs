@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+async function waitForAsync(check,label){const deadline=Date.now()+30000;while(Date.now()<deadline){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}throw Error('Timed out waiting for '+label);}
 const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -261,14 +262,14 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     assert.notEqual((await rows('select status from pa_inquiries where id=$1',[caseId]))[0].status,'closed');
     await page.locator('[data-tab="conversation"]').click();
     await page.getByRole('button',{name:'確認済みにする',exact:true}).click();
-    await page.waitForFunction(async()=>!document.querySelector('[data-action="mark-read"]'));
+    await page.waitForFunction(()=>!document.querySelector('[data-action="mark-read"]'));
     await page.getByRole('button',{name:'請求・入金',exact:true}).click();await page.getByRole('button',{name:'請求・入金の操作',exact:true}).click();
     await page.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
     await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
     const retry=page.waitForResponse(response=>response.url().includes('surface=commercial')&&response.request().postDataJSON()?.action==='close_business_case');
     await dialog.getByRole('button',{name:'確認して案件を完了'}).click();const after=await retry;assert.equal(after.status(),200,await after.text());
   }
-  await page.waitForFunction(async id=>{const r=await fetch('/api/pa-mail?surface=commercial&view=case&case_id='+id,{headers:{authorization:'Bearer fixture-admin'}});return r.ok&&(await r.json()).result.case_status==='closed';},caseId);
+  await waitForAsync(async()=>(await rows('select status from pa_inquiries where id=$1',[caseId]))[0].status==='closed','DB case closed');
   if(delayed){
     const savedPayments=page.locator('.group').filter({has:page.getByRole('heading',{name:'保存済み入金記録',exact:true})});
     await savedPayments.getByText(/2026-12-01/u).waitFor();

@@ -4,6 +4,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright'),{setup}=re
 const {createService}=require('../../api/_pa-commercial.cjs'),{createHandler}=require('../../api/_pa-commercial-handler.cjs');
 const root=path.resolve(__dirname,'../..');
 const read=req=>new Promise((resolve,reject)=>{const a=[];req.on('data',x=>a.push(x));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(a)));}catch(e){reject(e);}});});
+async function waitForAsync(check,label){const deadline=Date.now()+30000;while(Date.now()<deadline){if(await check())return;await new Promise(resolve=>setTimeout(resolve,100));}throw Error('Timed out waiting for '+label);}
 async function main(){let f,server,browser,summaryFail=false;
  global.fetch=async()=>{throw Error('LIVE_NETWORK_FORBIDDEN');};
  try{
@@ -130,7 +131,7 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
     await billing.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
     await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
     await dialog.getByRole('button',{name:'確認して案件を完了'}).click();
-    await page.waitForFunction(async()=>await fetch('/fixture/case-status').then(r=>r.text())==='closed');
+    await waitForAsync(async()=>(await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status==='closed','DB case closed');
     assert.equal((await f.db.query('select settlement_state from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0].settlement_state,'difference_review');
     assert.equal(deliveries,0);assert.deepEqual(errors,[]);console.log('PAUI-133 legacy settlement explicit review in UI: PASS');return;
    }
@@ -241,12 +242,12 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   }
   if(process.env.PAUI133_INVOICE_DELAYED_CLOSE){
    await dialog.getByText('送信結果を確認しています…').waitFor();
-   await page.waitForFunction(async()=>{const r=await fetch('/fixture/delivery-started');return (await r.text())==='yes';});
+   await waitForAsync(()=>page.evaluate(async()=>{const r=await fetch('/fixture/delivery-started');return (await r.text())==='yes';}),'provider started');
    await dialog.getByRole('button',{name:'閉じる'}).click();
    await billing.getByText('請求書 第1版の配送状態を確認してください。確認できるまで送信できません。').waitFor();
    assert.equal(await billing.getByRole('button',{name:'請求書 第1版を送る'}).count(),0,'processing delivery must hide resend while provider is pending');
    await page.evaluate(()=>fetch('/fixture/release-delivery'));
-   await page.waitForFunction(async()=>{const s=await fetch('/fixture/snapshot').then(r=>r.json());return s.outbox.some(job=>job.job_kind==='invoice'&&job.state==='unknown');});
+   await waitForAsync(()=>page.evaluate(async()=>{const s=await fetch('/fixture/snapshot').then(r=>r.json());return s.outbox.some(job=>job.job_kind==='invoice'&&job.state==='unknown');}),'invoice delivery unknown');
    await billing.getByText('請求書 第1版の配送状態を確認してください。確認できるまで送信できません。').waitFor();
    assert.equal(await billing.getByRole('button',{name:'請求書 第1版を送る'}).count(),0);assert.equal(deliveries,1);
    console.log('PAUI-133 closed during unknown invoice send refreshes outcome: PASS');return;
@@ -305,7 +306,7 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
   await billing.getByRole('button',{name:'案件完了を確認'}).click();dialog=page.getByRole('dialog',{name:'案件完了の確認'});
   await dialog.getByLabel('業務が終了したことを確認しました（必須）').check();await dialog.getByLabel('未解決の確認事項がないことを確認しました（必須）').check();
   await dialog.getByRole('button',{name:'確認して案件を完了'}).click();
-  await page.waitForFunction(async()=>{const r=await fetch('/fixture/case-status');return (await r.text())==='closed';});
+  await waitForAsync(async()=>(await f.db.query('select status from pa_inquiries where id=$1',[f.inquiryId])).rows[0].status==='closed','DB case closed');
   const desk=await browser.newPage({viewport:{width:1440,height:900}}),deskErrors=[];desk.on('pageerror',e=>deskErrors.push(e.message));
   const summaryRead=desk.waitForResponse(r=>r.url().includes('desk-commercial-summary')&&r.status()===200);await desk.goto(base+'/pa-admin.html');await summaryRead;
   await desk.waitForFunction(()=>document.querySelector('#case-list')&&!document.querySelector('#case-list .case'));
