@@ -841,7 +841,10 @@ async function main() {
   async function readProjection(route) {
     const [, , surface, id, detail] = route.split('/');
     if (surface === 'cases') {
-      return { cases: await rows('select * from pa_inquiries'), progress: await rows('select * from pa_case_progress') };
+      const dateFields=items=>items.map(row=>Object.fromEntries(Object.entries(row).map(([key,value])=>[
+        key,value instanceof Date&&/(_date|_on)$/u.test(key)?value.toISOString().slice(0,10):value
+      ])));
+      return { cases:dateFields(await rows('select * from pa_inquiries')), progress:dateFields(await rows('select * from pa_case_progress')) };
     }
     if (surface === 'attention') return rows('select * from pa_case_mail_attention');
     if (surface === 'commercial') return commercialService.snapshot(id);
@@ -1052,6 +1055,10 @@ async function main() {
       await page.waitForURL(url=>Boolean(url.searchParams.get('case')));const caseId=new URL(page.url()).searchParams.get('case');
       const [inquiry]=await rows('select id,email,case_type,submission_source from pa_inquiries where id=$1',[caseId]);
       assert.equal(inquiry.email,null);assert.equal(inquiry.case_type,'PA_EVENT');assert.equal(inquiry.submission_source,'manual');
+      if(!process.argv.includes('--paui137-missing-date')){
+        await page.getByLabel('開催日 2027-01-20').waitFor();
+        assert(!(await page.locator('#case-list').innerText()).includes('NaN'));
+      }
       assert.equal((await rows('select count(*)::int n from pa_gmail_thread_links where inquiry_id=$1',[caseId]))[0].n,0);assert.equal(transport.sent.length,0);
       const desk=await commercialService.deskCase(caseId);
       if(process.argv.includes('--paui137-missing-date')||process.argv.includes('--paui137-missing-venue')){
