@@ -64,6 +64,12 @@ const RATE_LIMIT_POLICIES = Object.freeze({
         maxRequests: 30,
         identity: "scope"
     }),
+    PA_GMAIL_REPLY_STATUS: Object.freeze({
+        bucket: "pa-gmail-reply-status",
+        windowMs: 10 * 60 * 1000,
+        maxRequests: 120,
+        identity: "scope"
+    }),
     PA_GMAIL_SEND_REPLY: Object.freeze({
         bucket: "pa-gmail-send-reply",
         windowMs: 10 * 60 * 1000,

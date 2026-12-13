@@ -34,6 +34,19 @@ async function main(){
  for(let i=0;i<20&&state.get().error!=='send_cancelled';i++)await new Promise(r=>setImmediate(r));
  assert.equal(state.get().error,'send_cancelled');assert.equal(state.get().body,'cancel response lost draft');assert.equal(state.blocked(),false);
  sends[2].reject(Error('late cancelled send'));await third;
+ const {RATE_LIMIT_POLICIES}=require('../api/_request-security.cjs');
+ assert.notEqual(RATE_LIMIT_POLICIES.PA_GMAIL_REPLY_STATUS.bucket,RATE_LIMIT_POLICIES.PA_GMAIL_REPLY_PREVIEW.bucket);
+ assert.equal(RATE_LIMIT_POLICIES.PA_GMAIL_REPLY_STATUS.maxRequests,120);
+ const originalTimeout=global.setTimeout,queued=[];global.setTimeout=fn=>{queued.push(fn);return queued.length;};
+ try{
+  mode='unknown';loseCancel=false;state.setCase('case-c');await state.open({...source,inquiry_id:'case-c'});state.edit('body','bounded status polling');await state.preview();state.confirm(true);
+  const fourth=state.send();const before=requests.filter(p=>p.action==='prepared_reply_status').length;
+  for(let i=0;i<6;i++){assert.ok(queued.length,'expected scheduled status poll');queued.shift()();await new Promise(r=>setImmediate(r));}
+  assert.equal(requests.filter(p=>p.action==='prepared_reply_status').length-before,6);
+  assert.equal(queued.length,0,'polling must stop after the bound');
+  assert.equal(state.canCancel(),false,'unknown status must not expose cancellation');
+  sends[3].reject(Error('ambiguous synthetic response'));await fourth;
+ }finally{global.setTimeout=originalTimeout;}
  console.log('PAUI-144 cancellation, draft retention, delayed response and started guard: PASS');
 }
 main().catch(e=>{console.error(e);process.exitCode=1});

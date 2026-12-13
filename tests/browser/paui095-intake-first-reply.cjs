@@ -1011,9 +1011,11 @@ async function main() {
   try {
     // The isolated REST adapter represents the server's service role.
     await installCommercialMigrations(db);
+    if(!process.argv.includes('--paui133'))await db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
     if(process.argv.includes('--paui133'))for(const name of ['20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql','20261211100000_paui132_signed_changes.sql','20261211114000_paui132_estimate_composer_outbox.sql'])
       await db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
     await db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261213100000_paui139_closed_reply_action.sql'),'utf8'));
+    await db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261213121000_paui143_reply_completion_guard.sql'),'utf8'));
     const [acl]=(await db.query(`select
       has_table_privilege('anon','public.paui114_desk_commercial_summary','SELECT') as anon,
       has_table_privilege('authenticated','public.paui114_desk_commercial_summary','SELECT') as authenticated,

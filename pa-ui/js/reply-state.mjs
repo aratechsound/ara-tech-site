@@ -202,7 +202,16 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
       // Lock synchronously before awaiting authentication or starting a POST.
       try{attempts.begin(p.key,c);}catch{state.error='send_lock_unavailable';state.confirmed=false;notify();return;}
       sendingCases.set(c,p.key);state.phase='sending';state.confirmed=false;notify();
-      const poll=()=>{if(auth!==authGeneration||state.caseId!==c||sendingCases.get(c)!==p.key)return;void this.refreshSendStatus().finally(()=>{if(sendingCases.get(c)===p.key)setTimeout(poll,1000);});};
+      let statusPolls=0;
+      const poll=()=>{
+        if(auth!==authGeneration||state.caseId!==c||sendingCases.get(c)!==p.key)return;
+        statusPolls++;
+        void this.refreshSendStatus().finally(()=>{
+          if(auth!==authGeneration||state.caseId!==c||sendingCases.get(c)!==p.key||state.deliveryStatus==='started')return;
+          if(statusPolls<6)setTimeout(poll,1000);
+          else{state.deliveryStatus='unknown';notify();}
+        });
+      };
       setTimeout(poll,250);
       try{const data=await request({action:'send_confirmed_reply',...p.payload,operation_id:p.key,confirmation_token:p.confirmation_token},()=>valid(g,r,c));
         if(!validMailId(data.result?.gmail_message_id)||!validMailId(data.result?.gmail_thread_id)||data.result.gmail_thread_id!==p.gmail_thread_id)throw Error('send_outcome_unknown');

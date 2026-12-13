@@ -18,7 +18,7 @@ export function createReplyComposer({state,readHistory}){
     host.innerHTML=`<div class="notice" data-reply-notice role="status" aria-live="polite" hidden><span data-reply-notice-text></span> <button type="button" class="lightbtn" data-reply-recheck hidden>履歴を読取再確認</button></div><section class="reply-composer" aria-label="メール返信Composer" hidden>
       <div class="reply-heading"><h2>メールに返信</h2><button type="button" class="lightbtn" data-reply-close>閉じる（本文は保持）</button></div>
       <p class="hint">${state.readOnly?'閲覧専用です。プレビューは表示確認用のサンプルです。':'選択したメールと同じスレッドに返信します。プレビュー後、送信内容を確認して最終送信するまで送信されません。'}</p>
-      <p data-reply-source class="reply-source"></p><p data-reply-status role="status" aria-live="polite"></p><button type="button" class="action quiet" data-reply-cancel-send hidden>送信を取り消す</button>
+      <p data-reply-source class="reply-source"></p><p data-reply-status role="status" aria-live="polite"></p><button type="button" class="action quiet" data-reply-cancel-send hidden>送信を取り消す</button><button type="button" class="action quiet" data-reply-refresh-status hidden>送信状況を確認</button>
       <div data-reply-editor><div class="reply-fields"><label>To<input data-reply-to readonly autocomplete="off"></label><label>CC（選択メールの参加者のみ）<input data-reply-cc type="text" autocomplete="off"></label></div>
       <label>件名<input data-reply-subject readonly></label>
       <label>本文<textarea data-reply-body rows="8" maxlength="20000"></textarea></label>
@@ -56,6 +56,7 @@ export function createReplyComposer({state,readHistory}){
     q('[data-reply-confirm]').onchange=e=>state.confirm(e.target.checked);q('[data-reply-send]').onclick=()=>state.send();
     q('[data-reply-history]').onclick=()=>state.history(readHistory);
     q('[data-reply-cancel-send]').onclick=()=>state.cancelSend();
+    q('[data-reply-refresh-status]').onclick=()=>state.refreshSendStatus();
     q('[data-reply-recheck]').onclick=()=>state.retrySent();
     q('[data-reply-edit]').onclick=()=>{state.returnToEdit();q('[data-reply-body]').focus();};
     q('[data-reply-discard]').onclick=()=>{
@@ -71,6 +72,7 @@ export function createReplyComposer({state,readHistory}){
       const sending=state.pending(s.caseId),ctx=s.context;
       q('[data-reply-cancel-send]').hidden=!state.canCancel();
       q('[data-reply-cancel-send]').disabled=Boolean(s.cancelling);
+      q('[data-reply-refresh-status]').hidden=state.readOnly||!state.blocked()||state.canCancel();
       q('[data-reply-source]').textContent=`返信元：${s.source?.subject||'件名未提供'} / スレッド ${s.source?.gmail_thread_id||''} / メール ${s.source?.gmail_message_id||''}`;
       q('[data-reply-to]').value=ctx?.recipient||'返信先を確認中…';q('[data-reply-subject]').value=ctx?.subject||'';
       for(const field of ['body','cc']){const el=q('[data-reply-'+field+']');if(el.value!==s[field])el.value=s[field];el.disabled=sending||state.readOnly;}

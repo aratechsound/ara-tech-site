@@ -7,7 +7,8 @@ const {recordAcceptedMail}=require('../api/_pa-send-once.cjs');
 async function main(){
  const f=await createFixture();
  try{
-  await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations/20261213100000_paui139_closed_reply_action.sql'),'utf8'));
+  for(const name of ['20261210191538_paui133_payment_basis.sql','20261213100000_paui139_closed_reply_action.sql','20261213121000_paui143_reply_completion_guard.sql'])
+   await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',name),'utf8'));
   const id='11111111-1111-4111-8111-111111111111';
   await f.db.query("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'SYNTH-1','Synthetic','customer@example.invalid','PA_EVENT','closed')",[id]);
   await f.db.query("insert into pa_case_progress(inquiry_id,closed_at) values($1,now()-interval '1 hour') on conflict(inquiry_id) do update set closed_at=excluded.closed_at",[id]);

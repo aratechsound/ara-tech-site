@@ -30,7 +30,7 @@ const ACTION_POLICY = Object.freeze({
     send_reply: "PA_GMAIL_SEND_REPLY",
     send_confirmed_reply: "PA_GMAIL_SEND_REPLY",
     cancel_prepared_reply: "PA_GMAIL_SEND_REPLY",
-    prepared_reply_status: "PA_GMAIL_REPLY_PREVIEW",
+    prepared_reply_status: "PA_GMAIL_REPLY_STATUS",
     reconcile_reply: "PA_GMAIL_REPLY_PREVIEW",
     reconcile_estimate_submission: "PA_GMAIL_RECONCILE_ESTIMATE"
 });

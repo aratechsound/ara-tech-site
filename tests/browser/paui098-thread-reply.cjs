@@ -125,7 +125,7 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
   };
   try{
     await editor.locator('[data-reply-send]').click();
-    await editor.getByText(/送信結果UNKNOWN/).waitFor();
+    await editor.getByText(/送信結果不明/).waitFor();
     await page.reload();
     await page.getByText('送信結果を確認できない記録があります。配送履歴を確認してください。',{exact:true}).waitFor();
     assert.equal(await form(page).isDisabled(),true);

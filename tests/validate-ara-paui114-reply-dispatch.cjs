@@ -192,6 +192,9 @@ async function main() {
         releaseBegin();
         assert.equal((await cancelledSend).data.code,'send_outcome_unknown');
         assert.equal(state.sendCount,0,'cancelled operation must never reach provider');
+        const replay=await request({...source,body:'取消の合成本文',action:'send_confirmed_reply',operation_id:cancelOperation,confirmation_token:cancelPreview.data.preview.confirmation_token});
+        assert.equal(replay.data.code,'send_outcome_unknown');
+        assert.equal(state.sendCount,0,'cancelled operation replay must never reach provider');
         assert.equal((await request({action:'prepared_reply_status',inquiry_id:caseId,operation_id:cancelOperation})).data.result.state,'cancelled');
         await db.exec('begin');
         const lostPreview=await request({...source,body:'応答喪失の合成本文',action:'reply_preview',operation_protocol:1});
