@@ -87,7 +87,7 @@ async function main(){
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
   process.env.ALLOWED_ORIGINS=base;process.env.PA_PUBLIC_ORIGIN=base;
   browser=await chromium.launch({headless:!process.env.PAUI132_QUOTE_HEADFUL,...(process.env.PA_CHROME_EXECUTABLE?{executablePath:process.env.PA_CHROME_EXECUTABLE}:{})});
-  const page=await browser.newPage({viewport:{width:1440,height:900}});page.on('pageerror',error=>errors.push(error.message));
+  const browserContext=await browser.newContext({viewport:{width:1440,height:900}}),page=await browserContext.newPage();page.on('pageerror',error=>errors.push(error.message));
   if(process.env.PAUI132_REAL_PDF_IMAGE){
    const {PDFDocument}=require('pdf-lib');assert((await PDFDocument.load(extras[0].buffer)).getPageCount()>0);
    assert.equal(await page.evaluate(data=>new Promise(resolve=>{const image=new Image();image.onload=()=>resolve(image.naturalWidth===1&&image.naturalHeight===1);image.onerror=()=>resolve(false);image.src='data:image/png;base64,'+data;}),extras[1].buffer.toString('base64')),true);
@@ -218,6 +218,28 @@ async function main(){
   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
   if(estimateMode)await dialog.getByText('送信前の確認').waitFor();else await dialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();
   assert.equal(deliveries,0);await dialog.getByRole('checkbox').check();
+  if(process.env.PAUI132_FORMAL_TWO_TABS){
+   const other=await page.context().newPage();other.on('pageerror',error=>errors.push(error.message));await other.goto(base+'/harness.html');
+   await other.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+   const otherDialog=other.getByRole('dialog',{name:'正式受注メールを作成'});
+   await otherDialog.getByLabel('To',{exact:true}).fill('changed@example.invalid');
+   await otherDialog.getByLabel('件名',{exact:true}).fill('変更した件名');await otherDialog.getByLabel('本文',{exact:true}).fill('自由な本文');
+   await otherDialog.locator('input[name=files]').setInputFiles(extras);await otherDialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await otherDialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();await otherDialog.getByRole('checkbox').check();
+   await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+   if(process.env.PAUI132_FORMAL_TWO_TABS_REVOKE){
+    const offer=(await f.db.query('select id from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0];
+    await service.revoke({case_id:f.inquiryId,offer_id:offer.id,operation_id:require('node:crypto').randomUUID(),reason:'合成の条件見直し'},f.actor);
+    assert.equal((await f.db.query('select state from pa_contract_tokens where offer_id=$1',[offer.id])).rows[0].state,'revoked');
+   }
+   const competingResponse=other.waitForResponse(response=>response.url().includes('/api/pa-mail?surface=commercial')&&response.request().postDataJSON()?.action==='issue_draft_confirmation_and_send');
+   await otherDialog.getByRole('button',{name:'確認した内容で送信する'}).click();
+   const rejected=await competingResponse;assert.notEqual(rejected.status(),200);assert.match((await rejected.json()).code,/confirmation_already_active|stale_confirmation_preview/u);
+   assert.equal(deliveries,1);assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
+   assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[f.inquiryId])).rows[0].n,1);
+   assert.deepEqual(errors,[]);await other.close();console.log('PAUI-136 two-tab formal preview prevents duplicate delivery: PASS');return;
+  }
   if(process.env.PAUI132_AUTH_DENIED_SEND)adminDenied=true;
   await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
   if(process.env.PAUI132_AUTH_DENIED_SEND){

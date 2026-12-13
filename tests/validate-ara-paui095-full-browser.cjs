@@ -35,6 +35,10 @@ for(const flag of ['PAUI132_ATTACHMENT_EDIT','PAUI132_REAL_PDF_IMAGE'])
   execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmation-e2e.cjs')],{
     env:{...env,PAUI132_DESK:'1',[flag]:'1'},stdio:'inherit',timeout:120000
   });
+for(const revoked of [false,true])
+  execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmation-e2e.cjs')],{
+    env:{...env,PAUI132_DESK:'1',PAUI132_FORMAL_TWO_TABS:'1',...(revoked?{PAUI132_FORMAL_TWO_TABS_REVOKE:'1'}:{})},stdio:'inherit',timeout:120000
+  });
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui132-confirmation-e2e.cjs')],{
   env:{...env,PAUI132_DESK:'1',PAUI133_ESTIMATE:'1',PAUI133_ESTIMATE_UNKNOWN:'1'},stdio:'inherit',timeout:120000
 });
