@@ -1033,7 +1033,8 @@ async function main() {
       await page.goto(origin+'/pa-admin.html');await page.getByRole('button',{name:'＋ 新規'}).click();
       const manual=page.getByRole('dialog',{name:'問い合わせを手入力'});
       await manual.getByLabel('案件種別').selectOption('PA_EVENT');await manual.getByLabel('お客様名・担当者名').fill('合成の手動依頼');await manual.getByLabel('イベント名').fill('合成の手動案件');
-      await manual.getByLabel('会場',{exact:true}).fill('合成の会場');await manual.getByLabel('依頼概要').fill('合成の音響業務');
+      if(!process.argv.includes('--paui137-missing-venue'))await manual.getByLabel('会場',{exact:true}).fill('合成の会場');
+      await manual.getByLabel('依頼概要').fill('合成の音響業務');
       if(!process.argv.includes('--paui137-missing-date'))await manual.getByLabel('開催希望日').fill('2027-01-20');
       await manual.getByRole('button',{name:'問い合わせを登録'}).click();await manual.waitFor({state:'hidden'});
       await page.waitForURL(url=>Boolean(url.searchParams.get('case')));const caseId=new URL(page.url()).searchParams.get('case');
@@ -1041,11 +1042,23 @@ async function main() {
       assert.equal(inquiry.email,null);assert.equal(inquiry.case_type,'PA_EVENT');assert.equal(inquiry.submission_source,'manual');
       assert.equal((await rows('select count(*)::int n from pa_gmail_thread_links where inquiry_id=$1',[caseId]))[0].n,0);assert.equal(transport.sent.length,0);
       const desk=await commercialService.deskCase(caseId);
-      if(process.argv.includes('--paui137-missing-date')){
-        assert.equal(desk.confirmation_preflight.event_date,null);assert.equal(desk.confirmation_preflight.payment_due_date,null);
+      if(process.argv.includes('--paui137-missing-date')||process.argv.includes('--paui137-missing-venue')){
+        if(process.argv.includes('--paui137-missing-date')){assert.equal(desk.confirmation_preflight.event_date,null);assert.equal(desk.confirmation_preflight.payment_due_date,null);}
         await page.getByRole('button',{name:'正式受注',exact:true}).click();await page.getByRole('button',{name:'正式受注の操作',exact:true}).click();
-        await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).waitFor();assert.equal(transport.sent.length,0);
-        assert.deepEqual(serverErrors,[]);assert.deepEqual(pageErrors,[]);console.log('Manual case with undetermined event date remains readable without fabricated terms: PASS');return;
+        await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
+        const composer=page.getByRole('dialog',{name:'正式受注メールを作成'}),pdf=await PDFDocument.create();pdf.addPage().drawText('Synthetic quote');
+        await composer.getByLabel('見積PDF原本').setInputFiles({name:'合成見積.pdf',mimeType:'application/pdf',buffer:Buffer.from(await pdf.save())});
+        await composer.getByLabel('税込見積金額（円）').fill('110000');await composer.getByLabel('PDF原本と税込金額が一致することを確認しました').check();
+        await composer.getByRole('button',{name:'見積原本を登録'}).click();await composer.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
+        const estimatePreview=await page.evaluate(async({caseId,recipient})=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{authorization:'Bearer fixture-admin','content-type':'application/json'},body:JSON.stringify({action:'estimate_draft_preview',case_id:caseId,recipient,subject:'合成見積',body:'合成内容',attachments:[]})});return {status:r.status,body:await r.json()};},{caseId,recipient:email});
+        assert.equal(estimatePreview.status,200,JSON.stringify(estimatePreview.body));
+        await composer.getByLabel('To',{exact:true}).fill(email);await composer.getByLabel('件名',{exact:true}).fill('合成の確認');
+        await composer.getByRole('button',{name:'送信内容を確認'}).click();
+        await composer.getByText('正式受注確認には、案件名・開催日・会場・依頼概要・担当者の入力が必要です。案件の基本情報を確認してください。').waitFor();
+        assert.equal(await composer.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);assert.equal(transport.sent.length,0);
+        assert.equal((await rows('select count(*)::int n from pa_contract_offers where inquiry_id=$1',[caseId]))[0].n,0);
+        assert.equal((await rows('select count(*)::int n from pa_commercial_outbox where inquiry_id=$1',[caseId]))[0].n,0);
+        assert.deepEqual(serverErrors,[]);assert.deepEqual(pageErrors,[]);console.log('Manual case with incomplete details remains readable and rejects confirmation preview without sending: PASS');return;
       }
       const flow=await runCommerce133({page,browser,origin,inquiry,rows,sent:transport.sent,armDelayedReads,separateInvoice:true});
       assert.deepEqual(serverErrors,[]);assert.deepEqual(pageErrors,[]);console.log(JSON.stringify({manualIntake:true,noEmailAtRegistration:true,commerce:flow,realSends:0,productionWrites:0}));return;

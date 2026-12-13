@@ -11,7 +11,7 @@ const env = process.platform === 'linux' ? { ...process.env, LC_ALL: 'C.UTF-8' }
 for (const args of [['--paui133'], ['--paui133','--no-separate-invoice'], ['--paui133','--legacy-dates'], ['--paui133','--paui134-read-race'], ['--paui133','--paui134-changed-to'], ['--paui133','--paui114-form=390','--paui134-separate-intake']]) {
   execFileSync(process.execPath, [scenario, ...args], { env, stdio: 'inherit', timeout: 120000 });
 }
-for(const extra of [[],['--paui137-missing-date']])
+for(const extra of [[],['--paui137-missing-date'],['--paui137-missing-venue']])
   execFileSync(process.execPath,[scenario,'--paui133','--paui137-manual-commerce',...extra],{env,stdio:'inherit',timeout:120000});
 for (const test of ['paui133-legacy-close-guard.cjs','paui133-payment-basis.cjs','paui133-existing-payment.cjs','paui134-invoice-dates.cjs'])
   execFileSync(process.execPath,[path.join(__dirname,test)],{env,stdio:'inherit',timeout:120000});

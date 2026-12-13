@@ -96,7 +96,7 @@ const SAFE = new Set([
   'legacy_confirmation_reconciliation_required', 'post_contract_change_required',
   'delivery_outcome_unresolved', 'document_identity_mismatch', 'invalid_estimate',
   'estimate_delivery_not_confirmed', 'estimate_not_found', 'confirmation_already_active',
-  'contract_already_accepted', 'invalid_contract', 'invalid_confirmation', 'accepted_contract_immutable',
+  'contract_already_accepted', 'invalid_contract', 'invalid_confirmation', 'accepted_contract_immutable', 'case_details_incomplete',
   'invalid_confirmation_replacement', 'replacement_target_changed', 'confirmation_delivery_in_progress',
   'confirmation_send_owner_approval_required', 'confirmation_send_authority_changed',
   'revoke_reason_required', 'invalid_revision_start', 'outbox_not_found', 'outbox_busy',
@@ -724,6 +724,9 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const caseId = uuid(input.case_id);
     const [current, inquiry] = await Promise.all([snapshot(caseId), mail.getInquiry(caseId, fetchImpl)]);
     requirePaCase(inquiry);
+    if(purpose==='confirmation'&&([inquiry.event_name,inquiry.event_date,inquiry.venue,inquiry.request_summary].some(value=>!String(value||'').trim())
+      ||![inquiry.contact_name,inquiry.customer_name].some(value=>String(value||'').trim())))
+      throw Error('case_details_incomplete');
     if (current.confirmation_readback !== 'complete') throw Error('confirmation_read_unavailable');
     if (current.state.estimate_change_state !== 'ready') throw Error('commercial_state_changed');
     if (current.offers.some(item => item.state === 'accepted')) throw Error('contract_already_accepted');

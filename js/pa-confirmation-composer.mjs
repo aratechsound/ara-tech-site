@@ -110,7 +110,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
       text(dialog.querySelector('[data-body]'),result.body);text(dialog.querySelector('[data-terms]'),formal?`${result.terms.cancellation_terms}\n\n${result.terms.payment_terms}`:'');
       const list=dialog.querySelector('[data-review-files]');list.replaceChildren();result.attachments.forEach(item=>{const li=document.createElement('li');text(li,`${item.filename}（${Math.ceil(item.size/1024)} KB）`);list.append(li);});
       message('');review.querySelector('h3').tabIndex=-1;review.querySelector('h3').focus();
-    }catch(error){message(error.message==='request_too_large'?'添付を含むデータが大きすぎます。添付を減らしてください。':error.message==='reply_attachments_too_large'?`${documentLabel}原本を含む添付の合計が3 MiBを超えています。添付を減らしてください。`:`確認できません：${error.message}`);}
+    }catch(error){message(error.message==='case_details_incomplete'?'正式受注確認には、案件名・開催日・会場・依頼概要・担当者の入力が必要です。案件の基本情報を確認してください。':error.message==='request_too_large'?'添付を含むデータが大きすぎます。添付を減らしてください。':error.message==='reply_attachments_too_large'?`${documentLabel}原本を含む添付の合計が3 MiBを超えています。添付を減らしてください。`:`確認できません：${error.message}`);}
     finally{busy=false;previewButton.disabled=Boolean(missing.length);}
   };
   dialog.querySelector('[data-edit]').onclick=()=>{invalidate();field.body.focus();};
