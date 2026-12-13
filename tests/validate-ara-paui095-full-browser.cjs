@@ -26,9 +26,9 @@ execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2e.cjs')],{env:{...env,PAUI133_LEGACY_HISTORY:'1',PAUI133_LATE_LEGACY_REVIEW:'1',PAUI133_LATE_AFTER_CLOSE:'1'},stdio:'inherit',timeout:120000});
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2e.cjs')],{env:{...env,PAUI133_LEGACY_HISTORY:'1',PAUI133_CLOSED_CANCEL:'1'},stdio:'inherit',timeout:120000});
 execFileSync(process.execPath,[path.join(__dirname,'browser','paui133-payment-e2e.cjs')],{env:{...env,PAUI133_LEGACY_HISTORY:'1',PAUI133_MISMATCHED_LEGACY_HOLD:'1'},stdio:'inherit',timeout:120000});
-for(const unknown of [false,true])
+for(const receiptMode of ['sent','unknown','failed'])
   execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{
-    env:{...env,PAUI132_PROVIDER_TEST:'1',...(unknown?{PAUI132_RECEIPT_UNKNOWN:'1'}:{})},stdio:'inherit',timeout:120000
+    env:{...env,PAUI132_PROVIDER_TEST:'1',...(receiptMode==='unknown'?{PAUI132_RECEIPT_UNKNOWN:'1'}:{}),...(receiptMode==='failed'?{PAUI132_RECEIPT_FAILURE:'1'}:{})},stdio:'inherit',timeout:120000
   });
 for(const flag of ['PAUI132_REVOKE_TEST','PAUI132_EXPIRY_TEST','PAUI132_REISSUE_TEST','PAUI132_CLOSED_PREFLIGHT','PAUI132_ADMIN_REVOKE_PREFLIGHT'])
   execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{

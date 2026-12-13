@@ -223,6 +223,7 @@ async function main() {
       await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:false}));
       assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);
       if (process.env.PAUI132_RECEIPT_UNKNOWN) f.state.transport='uncertain';
+      if (process.env.PAUI132_RECEIPT_FAILURE) f.state.transport='fail';
       const accepted=await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:true});
       assert.equal(accepted.state,'accepted');
       const receiptJob=(await f.db.query("select recipient,state from pa_commercial_outbox where aggregate_id=$1 and job_kind='accept_receipt'",[issued.id])).rows[0];
@@ -240,11 +241,18 @@ async function main() {
         return refs.map(ref=>Buffer.from(decodePDFRawStream(doc.context.lookup(ref)).decode()).toString('hex'));};
       for(let i=0;i<quotePdf.getPageCount();i++)
         assert.deepEqual(contents(receiptPdf,receiptPdf.getPage(i+2)),contents(quotePdf,quotePdf.getPage(i)),'receipt retains quote page content');
-      assert.equal(accepted.email_status,process.env.PAUI132_RECEIPT_UNKNOWN?'unknown':'sent');
+      assert.equal(accepted.email_status,process.env.PAUI132_RECEIPT_UNKNOWN?'unknown':process.env.PAUI132_RECEIPT_FAILURE?'failed':'sent');
       assert.equal(f.state.sendCount,2);
       const repeatedAcceptance=await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:true});
       assert.equal(repeatedAcceptance.already_received,true);
       assert.equal(f.state.sendCount,2);
+      if (process.env.PAUI132_RECEIPT_FAILURE) {
+        assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,1);
+        const jobs=(await f.db.query("select state from pa_commercial_outbox where aggregate_id=$1 and job_kind='accept_receipt'",[issued.id])).rows;
+        assert.equal(jobs.length,1);
+        assert.equal(jobs[0].state,'failed');
+        console.log('PAUI-132 receipt provider failure preserves accepted contract without automatic resend: PASS');
+      }
     } else {
       assert.equal(deliveryCount,1);
       assert.equal(f.state.sendCount,0);
