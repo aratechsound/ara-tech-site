@@ -24,6 +24,6 @@ execFileSync(process.execPath,[scenario],{
 });
 for(const closeFirst of [false,true])
   execFileSync(process.execPath,[path.join(__dirname,'browser','paui145-invoice-auth.cjs')],{
-    env:{...process.env,...(closeFirst?{PAUI145_CLOSE_BEFORE_SIGNOUT:'1'}:{})},stdio:'inherit',timeout:120000
+    env:{...process.env,PAUI145_CLOSE_BEFORE_SIGNOUT:closeFirst?'1':'0'},stdio:'inherit',timeout:120000
   });
 console.log('PAUI-132 formal and estimate draft reload PASS');
