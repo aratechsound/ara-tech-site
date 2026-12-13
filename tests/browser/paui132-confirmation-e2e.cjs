@@ -9,10 +9,10 @@ const root=path.resolve(__dirname,'../..');
 const source=fs.readFileSync(path.join(__dirname,'pa-est-006-preview.cjs'),'utf8');
 const harness=Function('return ('+source.match(/const harness = ([\s\S]*?);\r?\nasync function counts/u)[1]+')')();
 const deskHarness=(id,owner='fixture-owner')=>`<!doctype html><html lang="ja"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"></head><body><main id="desk"></main><script type="module">
-import{renderDeskConfirmationActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};let controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);window.fixtureRefreshes=0;window.fixtureAbort=()=>controller.abort();
+import{renderDeskConfirmationActions,renderDeskBillingActions}from'/js/pa-commercial-admin.js';import{createMailDraftStore}from'/pa-ui/js/mail-drafts.mjs';const current={id:'${id}',event_name:'テスト案件'};let controller=new AbortController();const draftStore=createMailDraftStore(sessionStorage);window.fixtureRefreshes=0;window.fixtureAbort=()=>controller.abort();
 const context={case:current,signal:controller.signal,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openFileSearch:()=>{},confirmationDraft:draftStore.forCase('${owner}',current.id,'confirmation'),estimateDraft:draftStore.forCase('${owner}',current.id,'estimate'),
-readSnapshot:async()=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture-admin'},body:JSON.stringify({action:'snapshot',case_id:current.id})});return (await r.json()).result;},refreshCommercial:async()=>{window.fixtureRefreshes++;controller.abort();}};
-window.fixtureRerender=()=>{controller=new AbortController();context.signal=controller.signal;const desk=document.querySelector('#desk');desk.replaceChildren();renderDeskConfirmationActions(desk,context);};renderDeskConfirmationActions(document.querySelector('#desk'),context);</script></body></html>`;
+privacy:${process.env.PAUI132_CHANGE_UI?' {text:x=>x,money:x=>String(x),frame:(el,k,v)=>el.setAttribute(k,v),releaseFrame:()=>{},setAmount:(el,v)=>{if(v!=null)el.value=v},readAmount:el=>el.value,releaseAmount:()=>{}}':'undefined'},readSnapshot:async()=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer fixture-admin'},body:JSON.stringify({action:'snapshot',case_id:current.id})});return (await r.json()).result;},refreshCommercial:async()=>{window.fixtureRefreshes++;controller.abort();}};
+window.fixtureBilling=()=>{controller=new AbortController();context.signal=controller.signal;context.refreshCommercial=async()=>{window.fixtureRefreshes++;await renderDeskBillingActions(document.querySelector('#desk'),context)};document.querySelector('#desk').replaceChildren();return renderDeskBillingActions(document.querySelector('#desk'),context)};window.fixtureRerender=()=>{controller=new AbortController();context.signal=controller.signal;const desk=document.querySelector('#desk');desk.replaceChildren();renderDeskConfirmationActions(desk,context);};renderDeskConfirmationActions(document.querySelector('#desk'),context);</script></body></html>`;
 const readBody=req=>new Promise((resolve,reject)=>{const chunks=[];req.on('data',b=>chunks.push(b));req.on('end',()=>{try{resolve(JSON.parse(Buffer.concat(chunks)));}catch(e){reject(e);}});});
 const adapt=res=>{res.status=n=>{res.statusCode=n;return res;};res.json=data=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(data));return res;};return res;};
 async function main(){
@@ -28,9 +28,19 @@ async function main(){
    await f.db.query("update pa_inquiries set email=null,submission_source='manual',case_type='PA_EVENT' where id=$1",[f.inquiryId]);
    await f.db.query('delete from pa_gmail_thread_links where inquiry_id=$1',[f.inquiryId]);
   }
+  if(process.env.PAUI132_CHANGE_UI){
+   await f.db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'; alter table public.pa_inquiries add column schedule_result_delivery_id uuid");
+   for(const name of ['20261204041245_paui114_change_agreement_settlement.sql','20261211100000_paui132_signed_changes.sql',...(process.env.PAUI132_AFTER_INVOICE?['20261210191538_paui133_payment_basis.sql','20261210230214_paui134_invoice_payment_dates.sql']:[])])await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
+  }
   if(!process.env.PAUI132_NEW_ESTIMATE)await f.createEstimate();
   const fetchImpl=async(url,options={})=>{
    const u=new URL(url);
+   const table=u.pathname.split('/').at(-1);
+   if(process.env.PAUI132_AFTER_INVOICE && (u.pathname.includes('/rpc/paui133_')||u.pathname.includes('/rpc/paui134_'))){
+    const args=JSON.parse(options.body),keys=Object.keys(args);try{const result=await f.db.query(`select public.${table}(${keys.map((k,i)=>`${k} => $${i+1}`).join(',')}) result`,keys.map(k=>typeof args[k]==='object'&&args[k]!==null?JSON.stringify(args[k]):args[k]));return new Response(JSON.stringify(result.rows[0].result),{status:200});}catch(error){console.error('fixture rpc:',table,error.message);return new Response(JSON.stringify({message:error.message}),{status:400});}}
+   if(process.env.PAUI132_AFTER_INVOICE && ['paui133_payment_basis','paui133_payment_basis_events','paui133_invoice_revisions','paui134_invoice_date_events'].includes(table)){
+    const inquiry=u.searchParams.get('inquiry_id').slice(3),cursor=u.searchParams.get('id');const rows=(await f.db.query(`select * from public.${table} where inquiry_id=$1${cursor?` and id${cursor.startsWith('eq.')?'=':'>'}$2`:''} order by ${table==='paui133_payment_basis'?'revision':'id'} limit 100`,[inquiry,...(cursor?[cursor.slice(3)]:[])])).rows;
+    return new Response(JSON.stringify(rows),{status:200});}
    if(u.pathname.endsWith('/paui132_confirmation_attachments')){
     const rows=(await f.db.query('select position,filename,mime_type,content,sha256 from paui132_confirmation_attachments where outbox_id=$1 and inquiry_id=$2 order by position',[u.searchParams.get('outbox_id').slice(3),u.searchParams.get('inquiry_id').slice(3)])).rows;
     return new Response(JSON.stringify(rows.map(x=>({...x,content:'\\x'+Buffer.from(x.content).toString('hex')}))),{status:200});
@@ -56,7 +66,7 @@ async function main(){
   ];
   let expectedQuote=f.quote;
   const service=createService({fetchImpl,sendTransport:async(job,files,trace)=>{
-   deliveries++;assert.equal(job.recipient,'changed@example.invalid');assert.equal(files.length,extras.length+1);
+   deliveries++;if(process.env.PAUI132_CHANGE_UI){assert.equal(job.job_kind,'change_proposal');assert.equal(files.length,1);assert.deepEqual(Buffer.from(files[0].data,'base64url'),f.quote);return {gmail_message_id:'fake_change_1',gmail_thread_id:'thread_123'};}assert.equal(job.recipient,'changed@example.invalid');assert.equal(files.length,extras.length+1);
    assert.deepEqual(Buffer.from(files[0].data,'base64url'),expectedQuote);
    assert.deepEqual(files.slice(1).map(file=>Buffer.from(file.data,'base64url').toString()),extras.map(file=>file.buffer.toString()));
    assert.deepEqual(files.slice(1).map(file=>file.filename),extras.map(file=>file.name));
@@ -70,7 +80,8 @@ async function main(){
    if(process.env.PAUI132_RECOVERY_ACCEPTED){const token=issued.secret_url_returned_once.split('#')[1],offer=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0];await f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'合成確認者',agree:true});}
 
   }
-  const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),...(process.env.PAUI132_RECOVERY_ACCEPTED?{summary:{inquiry_id:f.inquiryId,accepted_estimate_version:1}}:{}),related_materials:[]}):target[property]});
+  const safeService=new Proxy(service,{get:(target,property)=>property==='snapshot'?async(...args)=>({...await target.snapshot(...args),...(process.env.PAUI132_RECOVERY_ACCEPTED?{summary:{inquiry_id:f.inquiryId,accepted_estimate_version:1}}:{}),related_materials:[],...(process.env.PAUI132_AFTER_INVOICE?{can_reopen_paid_case:true}:{})}):target[property]});
+  if(process.env.PAUI132_AFTER_INVOICE)process.env.PA_MAIL_OWNER_USER_ID=f.actor.id;
   const handler=createHandler({service:safeService,admin:async()=>{if(adminDenied)throw Error('not_authorized');return f.actor;},rate:async()=>({allowed:true})});
   const contractHandler=createContractHandler({service:f.contract,admin:async()=>{throw Error('not_authorized');},rate:async()=>({allowed:true})});
   server=http.createServer(async(req,res)=>{try{
@@ -103,6 +114,51 @@ async function main(){
   }
   const buttonName=estimateMode?'見積書PDFを送る':'正式受注確認へ進む';
   await page.goto(base+'/harness.html');
+  if(process.env.PAUI132_CHANGE_UI){
+   const crypto=require('node:crypto'), {PDFDocument,StandardFonts}=require('pdf-lib');
+   const makeInvoice=async amount=>{const doc=await PDFDocument.create(),font=await doc.embedFont(StandardFonts.Helvetica),page=doc.addPage();page.drawText('INVOICE TOTAL JPY '+amount,{x:50,y:700,size:18,font});return Buffer.from(await doc.save());};
+   const invoice1=await makeInvoice(110000),invoice2=await makeInvoice(120000);
+   const hash=crypto.createHash('sha256').update(invoice1).digest('hex');
+   const invoiceSql='select public.paui133_register_invoice($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) result';
+   let firstInvoice;
+   if(process.env.PAUI132_AFTER_INVOICE){firstInvoice=(await f.db.query(invoiceSql,[f.actor.id,f.inquiryId,0,crypto.randomUUID(),crypto.randomUUID(),crypto.randomUUID(),'請求書1.pdf',invoice1.toString('base64'),hash,110000,true,false])).rows[0].result;}
+   const contractBefore=(await f.db.query('select * from pa_contracts where inquiry_id=$1',[f.inquiryId])).rows;
+   await page.getByRole('button',{name:'受注後の変更提案',exact:true}).click();
+   const proposal=page.getByRole('dialog',{name:'受注後の変更提案'});
+   await proposal.getByLabel('変更差額（円）').fill(process.env.PAUI132_CHANGE_AMOUNT||'10000');await proposal.getByLabel('変更条件').fill('合成の追加機材');
+   await proposal.locator('input[type=file]').setInputFiles({name:'変更.pdf',mimeType:'application/pdf',buffer:f.quote});
+   await proposal.getByRole('button',{name:'送信内容を確認'}).click();
+   const preview=page.getByRole('dialog',{name:'変更提案の送付内容'});
+   await preview.getByText('変更.pdf').waitFor();await preview.getByRole('button',{name:'変更提案を送信する'}).click();
+   await page.waitForFunction(()=>window.fixtureRefreshes>0);await page.reload();
+   await page.getByRole('button',{name:'変更合意を記録',exact:true}).click();
+   const agreement=page.getByRole('dialog',{name:'変更合意を記録'});
+   await agreement.getByLabel('合意根拠').selectOption('customer_email');await agreement.getByLabel('メールID・記録番号').fill('合成の合意');
+   await agreement.getByRole('button',{name:'確認した合意を記録'}).click();await page.waitForFunction(()=>window.fixtureRefreshes>0);
+   const changes=(await f.db.query('select state,agreed_amount_minor from pa_change_orders where inquiry_id=$1',[f.inquiryId])).rows;
+   assert.equal(changes.length,1);assert.equal(changes[0].state,'agreed');assert.equal(Number(changes[0].agreed_amount_minor),Number(process.env.PAUI132_CHANGE_AMOUNT||'10000'));
+   assert.deepEqual((await f.db.query('select * from pa_contracts where inquiry_id=$1',[f.inquiryId])).rows,contractBefore);
+   assert.equal(deliveries,1);assert.deepEqual(errors,[]);
+   if(process.env.PAUI132_AFTER_INVOICE){
+    const basisBefore=(await f.db.query('select * from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];assert.equal(Number(basisBefore.amount_minor),110000);
+    await page.reload();await page.evaluate(()=>window.fixtureBilling());
+    const billing=page.locator('#desk');await billing.getByRole('button',{name:'請求書を登録・改訂'}).click({timeout:10000}).catch(async e=>{console.error('billing diagnostic:',await billing.innerText());throw e;});
+    let invoice=page.getByRole('dialog',{name:'請求書を登録・改訂'});
+    await invoice.getByLabel('請求書PDF原本（必須）').setInputFiles({name:'請求書2.pdf',mimeType:'application/pdf',buffer:invoice2});
+    await invoice.getByLabel('税込総額（円）（必須）').fill('120000');await invoice.getByRole('button',{name:'原本と金額を確認'}).click();
+    invoice=page.getByRole('dialog',{name:'請求書原本と総額の確認'});await invoice.getByLabel('原本と総額が一致していることを確認しました（必須）').check();
+    await invoice.getByLabel('支払い基準').selectOption('yes');await invoice.getByRole('button',{name:'確認して登録'}).click();
+    await page.waitForFunction(()=>window.fixtureRefreshes>0);await billing.getByText(/要確認|未確認/u).first().waitFor();
+    const versions=(await f.db.query('select revision_number,amount_minor from paui133_invoice_revisions where inquiry_id=$1 order by revision_number',[f.inquiryId])).rows;
+    assert.deepEqual(versions.map(v=>[v.revision_number,Number(v.amount_minor)]),[[1,110000],[2,120000]]);
+    const originals=(await f.db.query('select i.revision_number,d.content from paui133_invoice_revisions i join pa_commercial_documents d on d.id=i.document_id where i.inquiry_id=$1 order by i.revision_number',[f.inquiryId])).rows;
+    assert.deepEqual(Buffer.from(originals[0].content),invoice1);assert.deepEqual(Buffer.from(originals[1].content),invoice2);assert.notDeepEqual(invoice1,invoice2);
+    const selected=(await f.db.query('select source_id,amount_minor,status from paui133_payment_basis where inquiry_id=$1',[f.inquiryId])).rows[0];assert.equal(Number(selected.amount_minor),120000);assert.notEqual(selected.source_id,basisBefore.source_id);
+    assert.deepEqual((await f.db.query('select * from pa_contracts where inquiry_id=$1',[f.inquiryId])).rows,contractBefore);
+    console.log('PAUI-132 change after invoice and explicit revised invoice basis PASS');
+   }
+   console.log('PAUI-132 synthetic signed change UI PASS');return;
+  }
   if(process.env.PAUI132_RECOVERY_CURRENT){
    const before=(await f.db.query('select current_estimate_revision_id from pa_case_commercial_state where inquiry_id=$1',[f.inquiryId])).rows[0].current_estimate_revision_id;
    const contractsBefore=(await f.db.query('select * from pa_contracts where inquiry_id=$1 order by id',[f.inquiryId])).rows;
