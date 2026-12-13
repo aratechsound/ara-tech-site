@@ -69,9 +69,12 @@ begin
    or coalesce(btrim(p_recipient),'') !~ '^[^[:space:]@<>(),;:]+@[^[:space:]@<>(),;:]+[.][^[:space:]@<>(),;:]+$'
    or coalesce(p_subject,'')='' or p_subject ~ E'[\r\n]'
    or p_reply_binding->>'delivery_mode' is distinct from 'new_message'
+   or jsonb_typeof(p_reply_binding->'formal_offer_ids') is distinct from 'array'
    or jsonb_typeof(p_reply_binding->'paui132_reference_attachments') is distinct from 'array'
    or (length(p_body)-length(replace(p_body,'{{CONFIRMATION_URL}}',''))) <> length('{{CONFIRMATION_URL}}')
  then raise exception 'invalid_contract'; end if;
+ if p_reply_binding->'formal_offer_ids' is distinct from (select coalesce(jsonb_agg(o.id::text order by o.id::text),'[]'::jsonb)
+   from public.pa_contract_offers o where o.inquiry_id=p_case) then raise exception 'stale_confirmation_preview'; end if;
  if coalesce(char_length(btrim(v_case.event_name)),0)=0 or v_case.event_date is null
    or coalesce(char_length(btrim(v_case.venue)),0)=0
    or coalesce(char_length(btrim(v_case.request_summary)),0)=0

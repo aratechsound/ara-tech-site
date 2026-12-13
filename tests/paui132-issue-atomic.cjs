@@ -20,6 +20,7 @@ async function main() {
       const original = JSON.parse(options.body);
       original.p_recipient = 'changed@example.invalid';
       original.p_reply_binding = {...original.p_reply_binding, thread_id:null, delivery_mode:'new_message',
+        formal_offer_ids:[],
         paui132_reference_attachments:[{filename:item.filename,mime_type:item.mime_type,size:item.size,sha256:item.sha256}]};
       original.p_files = [item];
       const keys = Object.keys(original);

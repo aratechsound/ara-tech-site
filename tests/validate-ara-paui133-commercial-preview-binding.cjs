@@ -13,3 +13,6 @@ for(const parallel of [false,true])
   execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{
     env:{...process.env,PAUI132_COMPETING_FORMAL_PREVIEW:'1',...(parallel?{PAUI132_FORMAL_PARALLEL:'1'}:{})},stdio:'inherit',timeout:120000
   });
+execFileSync(process.execPath,[path.join(__dirname,'paui132-draft-issue.cjs')],{
+  env:{...process.env,PAUI132_COMPETING_FORMAL_PREVIEW:'1',PAUI132_FORMAL_REVOKED_STALE:'1'},stdio:'inherit',timeout:120000
+});

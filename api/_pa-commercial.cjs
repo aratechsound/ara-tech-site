@@ -741,17 +741,18 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const body = mail.normalizeCustomerBody(purpose==='confirmation'?draft.bodyTemplate.replace('{{CONFIRMATION_URL}}', CONFIRMATION_URL_PLACEHOLDER):draft.bodyTemplate);
     const agreement = purpose==='confirmation'?termsForIssue(text(inquiry.event_date, 10)):null;
     const estimateDeliveryIds=purpose==='estimate'?current.outbox.filter(job=>job.job_kind==='estimate'&&job.aggregate_id===estimate.id).map(job=>job.id).sort():null;
+    const formalOfferIds=purpose==='confirmation'?current.offers.map(offer=>offer.id).sort():null;
     const binding = { draft: draft.fingerprint, case_revision: inquiry.updated_at || null,
       state_revision: Number(current.state.revision), estimate_revision_number: Number(estimate.revision_number),
       estimate_amount_minor: Number(estimate.amount_minor), conditions: estimate.conditions_snapshot || {},
-      ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{}),terms: agreement, rendered_body: body };
+      ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{formal_offer_ids:formalOfferIds}),terms: agreement, rendered_body: body };
     const preview = { preview_kind: 'draft_read_only', send_authorized: false,
       fingerprint: pdf.sha(Buffer.from(canonical(binding), 'utf8')), recipient: draft.recipient,
       subject: draft.subject, body, html: mail.buildCustomerHtml(body), attachments: draft.manifest,
       estimate: { id: estimate.id, document_id: estimate.document_id, revision_number: Number(estimate.revision_number),
         amount_minor: Number(estimate.amount_minor), original_filename:original.filename,sha256: draft.manifest[0].sha256 },
       terms:agreement?{cancellation_terms:agreement.cancellation_terms,payment_terms:agreement.payment_terms,payment_due_date:agreement.payment_due_date}:null };
-    return { preview, current, inquiry, estimate, original, draft, agreement, estimateDeliveryIds };
+    return { preview, current, inquiry, estimate, original, draft, agreement, estimateDeliveryIds, formalOfferIds };
   }
   async function confirmationDraftPreview(input) { return (await confirmationDraftAuthority(input)).preview; }
   async function estimateDraftPreview(input) { return (await confirmationDraftAuthority(input,'estimate')).preview; }
@@ -853,7 +854,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }
     const prepared = await confirmationDraftAuthority(input);
     if (prepared.preview.fingerprint !== text(input.preview_fingerprint, 64)) throw Error('stale_confirmation_preview');
-    const { current, inquiry, estimate, original, draft, agreement } = prepared;
+    const { current, inquiry, estimate, original, draft, agreement, formalOfferIds } = prepared;
     const token = crypto.randomBytes(32).toString('hex');
     const origin = String(process.env.PA_PUBLIC_ORIGIN || 'https://ara-tech.cc').replace(/\/+$/u, '');
     const confirmationUrl = origin + '/pa-contract.html#' + token;
@@ -869,7 +870,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         conditions:estimate.conditions_snapshot,...agreement},
       p_recipient:draft.recipient,p_subject:draft.subject,p_body:draft.bodyTemplate,
       p_reply_binding:{confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,delivery_mode:'new_message',thread_id:null,
-        paui132_draft_fingerprint:draft.fingerprint,paui132_reference_attachments:manifest},p_files:files
+        paui132_draft_fingerprint:draft.fingerprint,formal_offer_ids:formalOfferIds,paui132_reference_attachments:manifest},p_files:files
     });
     return {...result,secret_url_returned_once:result.already_committed ? null : confirmationUrl};
   }

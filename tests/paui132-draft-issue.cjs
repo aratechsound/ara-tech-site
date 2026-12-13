@@ -78,10 +78,20 @@ async function main() {
         console.log('PAUI-132 parallel formal previews create one delivery: PASS');return;
       }
       const sent=await service.issueDraftConfirmationAndSend(issue,f.actor);assert.equal(sent.state,'sent');
+      const originalOffer=(await f.db.query('select * from pa_contract_offers where id=$1',[sent.id])).rows[0];
+      if(process.env.PAUI132_FORMAL_REVOKED_STALE)
+        await service.revoke({case_id:f.inquiryId,offer_id:sent.id,operation_id:crypto.randomUUID(),reason:'合成の条件見直し'},f.actor);
       await assert.rejects(service.issueDraftConfirmationAndSend(competing,f.actor),/confirmation_already_active|stale_confirmation_preview/u);
       assert.equal(deliveryCount,1);
       assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0].n,1);
       assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[f.inquiryId])).rows[0].n,1);
+      if(process.env.PAUI132_FORMAL_REVOKED_STALE){
+        const fresh=await service.confirmationDraftPreview(input,f.actor);
+        const reissued=await service.issueDraftConfirmationAndSend({...input,preview_fingerprint:fresh.fingerprint,operation_id:crypto.randomUUID()},f.actor);
+        assert.equal(reissued.state,'sent');assert.notEqual(reissued.id,sent.id);assert.equal(deliveryCount,2);
+        assert.deepEqual((await f.db.query('select * from pa_contract_offers where id=$1',[sent.id])).rows[0],originalOffer);
+        assert.equal((await f.db.query('select state from pa_contract_tokens where offer_id=$1',[sent.id])).rows[0].state,'revoked');
+      }
       console.log('PAUI-132 competing formal preview creates no duplicate: PASS');return;
     }
     if (process.env.PAUI132_SINGLE_CONFIRM) {
@@ -110,6 +120,8 @@ async function main() {
       const token=issued.secret_url_returned_once.split('#')[1];
       const digest=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0].snapshot_sha256;
       await service.revoke({case_id:f.inquiryId,offer_id:issued.id,operation_id:crypto.randomUUID(),reason:'隔離試験の条件変更'},f.actor);
+      await assert.rejects(service.dispatch({case_id:f.inquiryId,offer_id:issued.id,job_id:issued.outbox_id},f.actor),/invalid_contract/u);
+      assert.equal(deliveryCount,0);
       await assert.rejects(f.contract.view(token),/invalid_link|revoked/i);
       await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:digest,confirmer_name:'合成確認者',agree:true}),/invalid_link|revoked/i);
       assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);
