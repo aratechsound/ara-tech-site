@@ -21,7 +21,7 @@ async function request(body) {
     }, response);
 }
 
-function runWorkerRequest(body) {
+function runWorkerRequest(body, {killAt}={}) {
     return new Promise((resolve, reject) => {
         const worker = fork(__filename, ['--isolated-request'], {
             env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -35,14 +35,18 @@ function runWorkerRequest(body) {
                 result = message.response;
                 return;
             }
+            const begin=message.target?.endsWith('/paui144_begin_reply');
+            if(begin&&killAt==='before-start'){worker.kill('SIGKILL');return;}
             try {
                 const response = await global.fetch(message.target, message.options);
+                if(begin&&killAt==='after-start'){worker.kill('SIGKILL');return;}
                 worker.send({ type:'fetch-result', id:message.id, status:response.status, data:await response.json() });
             } catch {
                 worker.send({ type:'fetch-result', id:message.id, failed:true });
             }
         });
-        worker.on('exit', code => {
+        worker.on('exit', (code,signal) => {
+            if(killAt&&signal==='SIGKILL'){resolve({killed:true});return;}
             if (code === 0 && result) resolve(result);
             else reject(Error('Isolated mail request process failed'));
         });
@@ -200,6 +204,18 @@ async function main() {
         assert.equal((await request({action:'prepared_reply_status',inquiry_id:caseId,operation_id:lostOperation})).data.result.state,'started');
         assert.equal((await request({action:'cancel_prepared_reply',inquiry_id:caseId,operation_id:lostOperation})).data.result.state,'unknown');
         await db.exec('rollback');
+        for(const phase of ['before-start','after-start']){
+            await db.exec('begin');
+            const p=await request({...source,body:'プロセス停止の合成本文 '+phase,action:'reply_preview',operation_protocol:1});
+            const operation=p.data.preview.operation_id;
+            assert.deepEqual(await runWorkerRequest({...source,body:'プロセス停止の合成本文 '+phase,action:'send_confirmed_reply',operation_id:operation,confirmation_token:p.data.preview.confirmation_token},{killAt:phase}),{killed:true});
+            assert.equal(state.sendCount,0,'killed process must not reach provider');
+            const current=(await request({action:'prepared_reply_status',inquiry_id:caseId,operation_id:operation})).data.result.state;
+            assert.equal(current,phase==='before-start'?'reserved':'started');
+            const outcome=(await request({action:'cancel_prepared_reply',inquiry_id:caseId,operation_id:operation})).data.result.state;
+            assert.equal(outcome,phase==='before-start'?'cancelled':'unknown');
+            await db.exec('rollback');
+        }
         loseResponse = true;
         const unknown = await request(send);
         assert.deepEqual(unknown,{status:409,data:{ok:false,code:'send_outcome_unknown'}});
