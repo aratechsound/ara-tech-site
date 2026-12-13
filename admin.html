@@ -207,7 +207,7 @@
                             <label for="post-flyer">フライヤー画像</label>
                             <input id="post-flyer" type="file" aria-describedby="flyer-upload-help">
                             <span id="flyer-upload-help" class="help">選択またはドロップ。PNG・JPEG・WebP・GIF・BMP・AVIF、10 MBまで。公開には画像が必要です。</span>
-                            <label for="post-review-image-url">画像URL</label>
+                            <label for="post-review-image-url">画像URL <span class="help">画像だけを差し替える場合は画像ファイルと出典URLを指定してください。</span></label>
                             <input id="post-review-image-url" type="url" maxlength="2000" inputmode="url" placeholder="https://example.com/flyer">
                             <img id="flyer-preview" class="preview hidden" alt="フライヤーのプレビュー">
                         </div>
@@ -228,7 +228,7 @@
                         <div id="publication-mode-field" class="form-field"><label for="post-publication-mode">公開方法 <span class="help">開催日とは別に選択します</span></label><select id="post-publication-mode"><option value="draft" selected>下書きとして保存</option><option value="pending">公開待ち候補として保存</option><option value="now">今すぐ公開</option><option value="scheduled">日時を指定して予約投稿</option></select><span class="help">原稿のまま残す場合は下書き、公開日時を決めている場合は予約を選択してください。</span></div>
                         <div id="publish-at-field" class="form-field hidden"><label for="post-publish-at">公開日時 <span class="help">予約投稿では必須・日本時間</span></label><input id="post-publish-at" type="datetime-local"><span class="help">この時刻まではWORKSページに表示されません。</span></div>
                     </div>
-                    <div class="actions"><button id="save-post" class="button" type="submit">下書き保存</button><button id="cancel-edit" class="button button--secondary hidden" type="button">編集をやめる</button><p id="post-status" class="alert hidden" aria-live="polite"></p></div>
+                    <div class="actions"><button id="save-post" class="button" type="submit">下書き保存</button><button id="replace-published-image" class="button button--secondary hidden" type="button">画像だけ差し替える</button><button id="cancel-edit" class="button button--secondary hidden" type="button">編集をやめる</button><p id="post-status" class="alert hidden" aria-live="polite"></p></div>
                     <div id="candidate-actions" class="actions candidate-actions hidden"><button id="preview-candidate" class="button button--secondary" type="button">プレビュー</button><button id="publish-candidate" class="button" type="button">この公演を正式公開</button><button id="reject-candidate" class="button button--danger" type="button">見送る</button></div>
                 </form>
             </div>
@@ -245,6 +245,6 @@
         <div class="preview-frame-shell"><iframe id="preview-frame" class="preview-frame" title="公開予定ページのプレビュー" sandbox="allow-same-origin"></iframe></div>
     </dialog>
     <script src="js/work-lifecycle.js?v=ara-20260823-001"></script>
-    <script type="module" src="js/admin.js?v=ara-wks017"></script>
+    <script type="module" src="js/admin.js?v=ara-wks028"></script>
 </body>
 </html>

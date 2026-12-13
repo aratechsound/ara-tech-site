@@ -23,7 +23,8 @@ create table work_posts (
     rejected_by uuid, rejected_at timestamptz, flyer_path text not null default '',
     use_image_on_public_page boolean not null default false, image_usage_status text default 'unknown',
     public_image_sha256 text, public_image_source_url text, image_owner_instruction_ref text,
-    image_publication_confirmed_by uuid, image_publication_confirmed_at timestamptz, review_image_url text
+    image_publication_confirmed_by uuid, image_publication_confirmed_at timestamptz, review_image_url text,
+    review_image_acquisition_method text
 );
 create table work_candidate_image_audit (
     work_id bigint, actor_user_id uuid, action text, selected boolean, candidate_hash text,
@@ -59,6 +60,8 @@ create trigger work_posts_audit_image_selection after insert or update on work_p
 for each row execute function audit_work_candidate_image_selection();
 insert into work_posts(title, venue, event_date, is_published, slug)
 values ('Legacy public', 'Hall', '2020-03-01', true, 'legacy');
+insert into work_posts(title, venue, event_date, lifecycle_status, assignment_items, is_published, slug)
+values ('Legacy upcoming', 'LAGOON', '2020-03-01', 'upcoming', null, true, 'legacy-upcoming');
 insert into storage.objects values ('work-flyers','flyers/test.png');
 `;
 
@@ -73,6 +76,16 @@ insert into storage.objects values ('work-flyers','flyers/test.png');
         assert.deepEqual(await row("select to_jsonb(w) as data from work_posts w where slug='legacy'"), before);
         await assert.rejects(row("insert into work_posts(title, event_date, is_published) values ('Guest','2099-01-01',true)"), /verified flyer required/);
         await db.exec("set app.fixture_actor = '00000000-0000-4000-a000-000000000001'");
+        const oldImageRow = await row("select * from work_posts where slug='legacy-upcoming'");
+        const imageOnly = await row(`update work_posts set flyer_path='flyers/test.png', public_image_sha256=$1,
+            public_image_source_url='https://www.instagram.com/lagoon_hiroshima/p/test/', review_image_url=null,
+            review_image_acquisition_method='管理画面でファイル選択', image_usage_status='unknown',
+            use_image_on_public_page=true, image_owner_instruction_ref=null where id=$2 returning *`, [sha, oldImageRow.id]);
+        for (const key of ['title','venue','event_date','lifecycle_status','assignment_items','is_published','slug','publish_at']) {
+            assert.deepEqual(imageOnly[key], oldImageRow[key], `image-only update changed ${key}`);
+        }
+        assert.ok(imageOnly.image_publication_confirmed_at);
+        assert.equal((await row('select count(*)::int as count from work_candidate_image_audit where work_id=$1 and flyer_path=$2 and image_sha256=$3', [imageOnly.id, imageOnly.flyer_path, sha])).count, 1);
         const draft = await row("insert into work_posts(title,event_date) values ('Draft','2099-01-01') returning *");
         assert.equal(draft.is_published, false);
         await assert.rejects(row('update work_posts set is_published=true,publish_at=now() where id=$1', [draft.id]), /verified flyer required/);
@@ -99,6 +112,20 @@ insert into storage.objects values ('work-flyers','flyers/test.png');
         await assert.rejects(row("update work_posts set image_usage_status='unknown',use_image_on_public_page=true where id=$1",[restricted.id]), /recorded flyer restriction/);
         await row("update work_posts set area='Updated area' where slug='legacy'");
         assert.equal((await row("select is_published from work_posts where slug='legacy'")).is_published, true);
+        // Isolated approximation of the production WORKS RLS policies; no live identities.
+        await db.exec(`alter table public.work_posts enable row level security;
+            grant usage on schema public, auth to authenticated;
+            grant select, update on public.work_posts to authenticated;
+            create policy fixture_public_read on public.work_posts for select to authenticated using (is_published = true);
+            create policy fixture_work_admin on public.work_posts for all to authenticated using (public.is_work_admin()) with check (public.is_work_admin());
+            set role authenticated;`);
+        await db.exec("set app.fixture_actor = '00000000-0000-4000-a000-000000000002'");
+        const denied = await db.query("update work_posts set public_image_source_url='https://example.invalid/denied' where id=$1 returning id",[imageOnly.id]);
+        assert.equal(denied.rows.length, 0, 'non-admin was able to update a published record');
+        await db.exec("set app.fixture_actor = '00000000-0000-4000-a000-000000000001'");
+        const allowed = await db.query("update work_posts set public_image_source_url='https://example.invalid/authorized' where id=$1 returning id",[imageOnly.id]);
+        assert.equal(allowed.rows.length, 1, 'admin update was rejected');
+        await db.exec('reset role');
         console.log('WKS-025 migration: historic records, required image, scheduled and pending publication, audit, duplicate and admin gates passed.');
     } finally { await db.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

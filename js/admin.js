@@ -8,6 +8,7 @@ import {
 import { fetchFlyerByUrl, imageSourceUrl, normalizeFlyer } from './work-image-upload.mjs';
 import { createReviewedPublishPanel } from './work-publish-panel.mjs';
 import { readWorksAdministrator, restoreWorksAdministrator } from './work-reviewed-publish.mjs';
+import { replacePublishedImage } from './work-image-only.mjs';
 
 const { getJstDateString, isUpcomingWork } = window.AraTechWorkLifecycle;
 
@@ -27,6 +28,7 @@ const flyerPreview = $('#flyer-preview');
 const cancelEdit = $('#cancel-edit');
 const formTitle = $('#form-title');
 const saveButton = $('#save-post');
+const replaceImageButton = $('#replace-published-image');
 const templateSelect = $('#post-template');
 const titleHistory = $('#title-history');
 const operationArtistsHistory = $('#operation-artists-history');
@@ -309,6 +311,7 @@ const resetPostForm = () => {
     flyerPreview.classList.add('hidden');
     formTitle.textContent = '新しい掲載ページを追加';
     cancelEdit.classList.add('hidden');
+    replaceImageButton.classList.add('hidden');
     clearMessage(postStatus);
     updateSaveButton();
 };
@@ -408,6 +411,7 @@ const copyFromPost = (id) => {
     if (!source) return;
     if (editingPost && !window.confirm('編集中の投稿をやめて、過去の投稿を複製しますか？')) { templateSelect.value = ''; return; }
     editingPost = null;
+    replaceImageButton.classList.add('hidden');
     $('#post-title').value = source.title || '';
     $('#post-date').value = source.event_date || '';
     openTimeInput.value = toTimeInput(source.open_time);
@@ -681,6 +685,7 @@ const beginEdit = (id) => {
         ? '公開待ち候補を編集'
         : editingPost.lifecycle_status === 'upcoming' ? '開催予定を編集' : '実績を編集';
     cancelEdit.classList.remove('hidden');
+    replaceImageButton.classList.toggle('hidden', !editingPost.is_published);
     clearMessage(postStatus);
     updatePublicationControls();
     postForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -900,6 +905,36 @@ if (!isSupabaseConfigured) {
     });
     postForm.addEventListener('change', () => {
         if (isPendingCandidate(editingPost)) candidateFormDirty = true;
+    });
+
+    replaceImageButton.addEventListener('click', async () => {
+        if (replaceImageButton.disabled || saveButton.disabled) return;
+        clearMessage(postStatus);
+        replaceImageButton.disabled = true;
+        saveButton.disabled = true;
+        try {
+            const result = await replacePublishedImage({
+                post: editingPost,
+                file: selectedFlyer,
+                sourceUrl: reviewImageUrlInput.value.trim(),
+                store: storeFlyer,
+                update: async (post, payload) => {
+                    const { data, error } = await supabase.from('work_posts').update(payload)
+                        .eq('id', post.id).eq('updated_at', post.updated_at).eq('is_published', true)
+                        .select('id, slug').maybeSingle();
+                    if (error) throw error;
+                    return data;
+                }
+            });
+            await loadPosts();
+            resetPostForm();
+            setMessage(postStatus, `画像を差し替えました。公開URL：${workUrl(result.slug)}`);
+        } catch (error) {
+            setMessage(postStatus, error.message || '画像を差し替えられませんでした。', 'error');
+        } finally {
+            replaceImageButton.disabled = false;
+            saveButton.disabled = false;
+        }
     });
 
     postForm.addEventListener('submit', async (event) => {
