@@ -41,10 +41,9 @@ const printHelp = () => console.log(`Usage:
   node scripts/add-upcoming-event.mjs init --instruction "2026年8月14日、BURK、Club L2、PA担当。開催予定に追加" [--out-dir work/upcoming-events/example]
   node scripts/add-upcoming-event.mjs prepare --request <request.json> --research <research.json> [--out-dir <dir>]
   node scripts/add-upcoming-event.mjs revise --candidate <candidate.json> --patch <patch.json> [--out-dir <dir>]
-  node scripts/add-upcoming-event.mjs approve --candidate <candidate.json> --approval "OK" [--approved-by representative] [--out <approval.json>]
-  node scripts/add-upcoming-event.mjs export --candidate <candidate.json> --approval-file <approval.json> [--out <publication-payload.json>]
+  node scripts/add-upcoming-event.mjs export --candidate <candidate.json> --owner-instruction "<existing explicit publication instruction>" [--out <publication-payload.json>]
 
-The export command never writes to Supabase or Storage. Use the existing authenticated admin only after approval.`);
+The export command never writes to Supabase or Storage. Reuse the Owner instruction and authenticate in the official WORKS admin.`);
 
 const main = async () => {
     if (!command || ['help', '--help', '-h'].includes(command)) { printHelp(); return; }
@@ -95,7 +94,10 @@ const main = async () => {
     if (command === 'export') {
         const candidatePath = resolve(required('candidate'));
         const candidate = await readJson(candidatePath);
-        const approval = await readJson(required('approval-file'));
+        const instruction = option('owner-instruction');
+        const approval = instruction
+            ? createApproval(candidate, instruction, { existingInstruction: true, now: parseNow() })
+            : await readJson(required('approval-file'));
         const publication = exportPublication(candidate, approval, { now: parseNow() });
         const target = option('out', `${dirname(candidatePath)}/publication-payload.json`);
         console.log(JSON.stringify({ status: publication.status, publication: await writeJson(target, publication), candidate_hash: publication.candidate_hash }, null, 2));

@@ -234,7 +234,7 @@ export const createResearchTemplate = (request) => ({
         acquisition_method: 'none',
         source_url: null,
         local_path: null,
-        usage_permission: 'not_confirmed',
+        usage_permission: 'unknown',
         alt: ''
     },
     research_notes: ''
@@ -259,7 +259,7 @@ export const buildResearchChecklist = (request) => {
         + `## 画像探索\n\n`
         + `img src → srcset → OGP → JSON/JSON-LD → 公開API → DOM → Browser Network → 公開CDN URLの順で確認する。`
         + `認証回避、CAPTCHA突破、アクセス制御回避は行わず、その場合は \`human_action_required\` とする。\n\n`
-        + `画像を技術的に取得できても、利用確認がない場合は公開候補に含めない。\n`;
+        + `利用制限が明示されていない場合は画像を候補に含めます。許諾未確認はunknownとして扱います。\n`;
 };
 
 const sourceConfirms = (sources, field, expected) => sources.some((source) => {
@@ -292,22 +292,22 @@ const buildDescription = (event, assignmentLabel) => {
 const normalizeImage = (image = {}, title = '') => {
     const status = IMAGE_STATUSES.includes(image.status) ? image.status : 'no_image_available';
     const successful = status === 'direct_success' || status === 'structure_analysis_success';
-    const usagePermission = ['confirmed', 'not_confirmed', 'unknown', 'not_permitted'].includes(image.usage_permission)
-        ? image.usage_permission : 'not_confirmed';
+    const usagePermission = ['confirmed', 'not_permitted'].includes(image.usage_permission)
+        ? image.usage_permission : 'unknown';
     const sourceUrl = isHttpsUrl(image.source_url) ? clean(image.source_url) : null;
     const localPath = clean(image.local_path) || null;
     const ownerRef = clean(image.owner_instruction_ref).slice(0, 200);
     const sha256 = clean(image.sha256).toLowerCase();
-    const ownerSelected = Boolean(ownerRef && /^[a-f0-9]{64}$/.test(sha256));
-    const publicationAllowed = successful && Boolean(sourceUrl && localPath)
-        && usagePermission !== 'not_permitted' && (ownerRef ? ownerSelected : usagePermission === 'confirmed');
+    const publicationAllowed = successful && Boolean(localPath || sourceUrl)
+        && usagePermission !== 'not_permitted';
     return {
         status,
         acquisition_method: clean(image.acquisition_method) || (successful ? 'unspecified' : 'none'),
         source_url: sourceUrl,
         local_path: localPath,
         usage_permission: usagePermission,
-        ...(ownerRef ? { owner_instruction_ref: ownerRef, sha256 } : {}),
+        ...(ownerRef ? { owner_instruction_ref: ownerRef } : {}),
+        ...(/^[a-f0-9]{64}$/.test(sha256) ? { sha256 } : {}),
         publication_allowed: publicationAllowed,
         alt: clean(image.alt) || `${title}のフライヤー`,
         note: publicationAllowed ? '掲載候補。公開前に同一画像を検証します。'
@@ -459,7 +459,7 @@ export const renderReview = (candidate) => {
     const event = candidate.event;
     const sources = candidate.official_information.sources
         .map((source) => `- ${source.label}: ${source.url}`).join('\n') || '- なし';
-    const imagePath = candidate.image.publication_allowed ? candidate.image.local_path
+    const imagePath = candidate.image.publication_allowed ? candidate.image.local_path || candidate.image.source_url
         : candidate.image.owner_instruction_ref ? '採用画像の掲載保留' : '公開用画像の指定なし';
     return `# 公開予定内容\n\n`
         + `状態: \`${candidate.status}\`\n`
@@ -475,7 +475,7 @@ export const renderReview = (candidate) => {
         + `- 掲載文章: ${candidate.publication.description}\n`
         + `- 公式URL: ${candidate.official_information.announcement_url || '未確定'}\n`
         + `- 公式情報調査日: ${candidate.official_information.checked_on || '未確定'}\n`
-        + `- 告知解禁確認日（本番登録）: 代表承認日\n`
+        + `- 告知解禁確認日（本番登録）: 正式公開操作日\n`
         + `- 使用予定画像: ${imagePath}\n`
         + `- 画像取得状態: ${candidate.image.status}\n`
         + `- 画像取得方法: ${candidate.image.acquisition_method}\n`
@@ -486,8 +486,8 @@ export const renderReview = (candidate) => {
         + `- meta description: ${candidate.seo.meta_description}\n\n`
         + `## 公式情報元\n\n${sources}\n\n`
         + (candidate.blockers.length ? `## 確認が必要な項目\n\n${candidate.blockers.map((item) => `- ${item}`).join('\n')}\n\n` : '')
-        + `## 公開確認\n\n**この内容で公開してよいか、明示的に確認してください。**\n\n`
-        + `承認されるまで本番DB・Storageには一切反映しません。\n`;
+        + `## 公開確認\n\nOwnerの対象限定の公開指示があれば、正規管理画面から進めます。\n\n`
+        + `公開指示のない内容は下書きとして扱います。\n`;
 };
 
 const mergeSection = (target, patch, key) => {
@@ -500,6 +500,8 @@ export const reviseCandidate = (candidate, patch, { now = new Date() } = {}) => 
     for (const key of ['event', 'ara_assignment', 'official_information', 'image', 'publication', 'seo']) mergeSection(next, patch, key);
     if (patch.image && Object.hasOwn(patch.image, 'source_url') && !Object.hasOwn(patch.image, 'local_path')) {
         next.image.local_path = null;
+        next.image.status = 'no_image_available';
+        next.image.sha256 = null;
     }
     const coreChanged = Boolean(
         patch.event && ['title', 'performer_name', 'event_date', 'open_time', 'start_time', 'close_time', 'venue', 'area', 'venue_address', 'organizer_name', 'ticket_information']
@@ -552,13 +554,13 @@ export const reviseCandidate = (candidate, patch, { now = new Date() } = {}) => 
 };
 
 export const createApproval = (candidate, approvalText, {
-    approvedBy = 'representative', now = new Date()
+    approvedBy = 'representative', now = new Date(), existingInstruction = false
 } = {}) => {
     if (candidate.status !== 'PUBLICATION_PENDING_APPROVAL' || candidate.blockers?.length) {
         throw new Error(`Candidate is not approvable: ${candidate.status}`);
     }
     const text = clean(approvalText);
-    if (!APPROVAL_TEXTS.has(text)) throw new Error('Explicit approval text is required.');
+    if (!text || (!existingInstruction && !APPROVAL_TEXTS.has(text))) throw new Error('Explicit approval text is required.');
     const currentHash = candidateHash(candidate);
     if (candidate.candidate_hash !== currentHash) throw new Error('Candidate hash does not match its content.');
     return {
@@ -577,8 +579,8 @@ export const exportPublication = (candidate, approval, { now = new Date() } = {}
     if (candidate.candidate_hash !== currentHash) throw new Error('Candidate hash does not match its content.');
     if (candidate.status !== 'PUBLICATION_PENDING_APPROVAL') throw new Error('Candidate is not pending approval.');
     if (candidate.blockers?.length) throw new Error('Candidate still has blockers.');
-    if (candidate.image.owner_instruction_ref && !candidate.image.publication_allowed) {
-        throw new Error('The Owner-selected image must remain in scope. Resolve its image blocker before exporting.');
+    if (!candidate.image.publication_allowed) {
+        throw new Error('A verified flyer is required before exporting a publication payload.');
     }
     if (approval?.status !== 'APPROVED' || approval.candidate_hash !== currentHash) {
         throw new Error('A matching approval receipt is required.');
@@ -598,10 +600,8 @@ export const exportPublication = (candidate, approval, { now = new Date() } = {}
             acquisition_method: candidate.image.acquisition_method,
             alt: candidate.image.alt,
             usage_permission: candidate.image.usage_permission,
-            ...(candidate.image.owner_instruction_ref ? {
-                owner_instruction_ref: candidate.image.owner_instruction_ref,
-                sha256: candidate.image.sha256
-            } : {})
+            ...(candidate.image.owner_instruction_ref ? { owner_instruction_ref: candidate.image.owner_instruction_ref } : {}),
+            ...(candidate.image.sha256 ? { sha256: candidate.image.sha256 } : {})
         } : null,
         payload: {
             ...candidate.database_payload,

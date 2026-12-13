@@ -1,20 +1,17 @@
 # ARA-TECH Codex instructions
 
-## 開催予定イベントの半自動登録
+## WORKS登録・公開
 
-ARA-TECHの公演登録・開催予定追加・WORKS正式公開・既存候補の再開では、`.agents/skills/ara-works-publish/SKILL.md` を適用し、`docs/UPCOMING_EVENT_CODEX_WORKFLOW.md` を読むこと。明示呼出しは `$ara-works-publish`。PA案件・Gmail変更には適用しない。
+WORKSの公演登録、既存候補の再開、画像掲載、公開には .agents/skills/ara-works-publish/SKILL.md と docs/UPCOMING_EVENT_CODEX_WORKFLOW.md を適用する。明示呼出しは $ara-works-publish。PA案件とGmailは別の運用とする。
 
-- `scripts/add-upcoming-event.mjs` でローカルの調査ブリーフを作る。
-- 会場・主催者・アーティストの公式情報を優先し、日付、会場、イベント名を照合する。
-- 第三者まとめサイトや検索結果だけを公開根拠にしない。
-- 画像のOwner採用指示、第三者の転載許諾、技術検証を別々に記録する。同一画像の採用再確認は不要。明示的な利用禁止・アクセス制限があれば画像掲載を止め、別画像や画像なしへ自動変更しない。
-- 候補データと `review.md` を作り、最新内容・画像・候補ハッシュを確認する。既存候補は再利用し、重複登録しない。
-- 最初の依頼文に含まれる一般的な「追加して」は、確認画面表示後の公開承認として扱わない。
-- Ownerが対象公演またはIDを指定して正式公開を明示指示した場合、その対象限定で正規管理者認証済みAPIから公開まで自律継続できる。既存の明示指示に一致する内容について二度目のGOやブラウザOK操作を要求しない。一般的な追加依頼だけの場合は公開前承認を得る。承認対象外の変更・公式情報との不一致はHOLDする。
-- 既存管理者セッション・getUser・work_admins/RLS・既存Storage・publish_work_candidate RPCを使用する。画像確認、承認者/日時、最新candidate_hash照合、公開監査を維持する。Ownerの対象限定の正式公開指示があり、正規PCブラウザ操作と既存管理者セッションを確認できたら、Codexは5ステップ公開画面を操作できる。is_published直接更新、postgres/service_role承認代行、認証回避、ブラウザ秘密情報の抽出は禁止。利用可能な認証済み実行経路がなければ具体的な不足条件を記録する。
-- 公開後は詳細ページ、画像、title、canonical、OGP、Event構造化データ、sitemap、公式リンク、モバイル表示を確認する。
-- AraOS / ARA AI Company OSには変更を加えない。
-- 成果と公開のPASS/HOLD、Bridge保存、クラウド読戻し、許可された元会話へのブラウザReturn、正式ACKを独立判定する。公開HOLDでも安全に実施可能なReturnは同じ実行ターンで行う。
+- 対象が特定されたOwnerの公開指示で、既存の認証済みWORKS管理画面または正規APIから公開まで行う。同じ承認を繰り返し求めない。公開指示のない原稿は下書きにする。
+- 公式告知と開催日・会場・公演名を照合し、既存候補を再利用する。分かる時刻だけを入力する。
+- 画像の第三者許諾について追加質問しない。未確認は内部で unknown と記録する。明示的な利用制限は尊重する。画像の取得・検証に失敗した投稿は下書きで保持し、ほかの投稿は続行する。
+- 管理者認証・work_admins・RLS・Storageの制御を維持する。画像SHA-256、候補ハッシュ、操作担当者・日時と監査はシステムから記録する。既存の正式経路を使い、秘密情報抽出、直接SQLによる投稿操作や認証代行は行わない。
+- 公開後は本番DB、詳細と一覧、画像、title、canonical、OGP、Event JSON-LD、sitemap、実表示を確認する。応答が不明なら同じ行を読み戻す。
+- AraOS / ARA AI Company OS、CASE DESK、PA案件管理、Gmailは変更しない。
+- 成果物は既存の保存経路へ置き、指定された元会話に一度返す。送信、本文表示、受領、正式ACKを記録する。
 
 ## WORKS API公開ランタイム
-まず既存WORKSサイトの管理者セッションを確認し、有効ならログインを省略する。未認証・期限切れの場合だけ正式なadmin.htmlログイン画面を開いてOwner本人の操作を待ち、本人・work_admins権限を再確認して同じ作業を継続する。Supabase DashboardのGitHub OAuthとサイトのSupabase Authを混同しない。既存管理画面を優先し、利用できなければ同じ認証済みセッション内の正規APIを使う。publish_work_candidateの画像・候補ハッシュ・承認者/日時・監査を維持する。PowerShellパスワード入力・新たなDPAPIログイン保存を標準にしない。ブラウザtoken抽出、新規認証基盤、直接SQLで代替しない。セッションは存在しても利用可能な正規API実行面がなければ、その不足を認証不足と区別して報告する。
+
+既存のWORKS管理者セッションを再利用する。未認証または失効時だけ正式な管理画面でOwner本人の操作を依頼し、同じ作業を再開する。Supabase DashboardとWORKS管理者セッションは別の権限。認証済み経路の技術的な不足は調査し、実際に本人操作が必要な場合を特定する。
