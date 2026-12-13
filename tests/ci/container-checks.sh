@@ -79,4 +79,6 @@ bash tests/ci/test-git-checkout.sh > /workspace/outputs/GIT_INITIALIZATION_TESTS
 cat /workspace/outputs/GIT_INITIALIZATION_TESTS.log
 node tests/ci/validate-security-checks.cjs
 node tests/browser/works-reviewed-publication.cjs
-PA_EST_006_OUTPUT_DIR=/workspace/outputs/pa-est-006-preview node tests/browser/pa-est-006-preview.cjs
+# PAUI-138 preserves the old suite and requires its applicable preview plus
+# the current-workflow security validators from this exact CI candidate.
+node tests/ci/paui138-ci-gate.cjs
