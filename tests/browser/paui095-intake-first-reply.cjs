@@ -129,7 +129,11 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await composer.getByLabel('To',{exact:true}).fill(destination);
   await composer.getByLabel('件名',{exact:true}).fill('隔離正式受注');
   await composer.getByLabel('本文',{exact:true}).fill('隔離試験の正式受注内容');
-  await composer.locator('input[name=files]').setInputFiles({name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('fixture reference')});
+  await composer.locator('input[name=files]').setInputFiles(process.argv.includes('--paui132-history-check')?[{name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('fixture reference')},{name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('second distinct content')},
+    {name:'試験表.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.xlsx'))},
+    {name:'試験文書.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.docx'))},
+    {name:'試験表.csv',mimeType:'text/csv',buffer:Buffer.from('a,b\r\n1,2\r\n')},
+    {name:'試験画像.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC','base64')}]:{name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('fixture reference')});
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await composer.getByText('確認リンクは発行時に自動で入ります。').waitFor();
   if(process.argv.includes('--paui134-changed-to')){
@@ -145,7 +149,10 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     const [job]=await rows("select id,provider_message_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
     const indexed=await rows('select inquiry_id,gmail_message_id,gmail_thread_id,to_addresses,attachment_metadata from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[caseId,job.provider_message_id]);
     assert.equal(indexed.length,1,'formal delivery indexed');assert.equal(indexed[0].inquiry_id,caseId);assert.equal(indexed[0].gmail_message_id,sent.at(-1).id);assert.equal(indexed[0].gmail_thread_id,sent.at(-1).threadId);
-    assert(indexed[0].to_addresses.includes(destination));assert.deepEqual(indexed[0].attachment_metadata.map(a=>a.original_filename),['隔離見積書 日本語.pdf','追加資料.txt']);
+    assert(indexed[0].to_addresses.includes(destination));assert.deepEqual(indexed[0].attachment_metadata.map(a=>a.original_filename),['隔離見積書 日本語.pdf','追加資料.txt','追加資料.txt','試験表.xlsx','試験文書.docx','試験表.csv','試験画像.png']);
+    const foreignCase=randomUUID();await rows("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-FOREIGN-HISTORY','隔離別案件',$2,'PA_EVENT','new_inquiry')",[foreignCase,email]);
+    const foreignPath='/data/mail-attachment-download/'+foreignCase+'/'+job.provider_message_id+'/'+encodeURIComponent(indexed[0].attachment_metadata[1].id);
+    const foreign=await page.request.get(origin+'/api/pa-workspace-read?path='+encodeURIComponent(foreignPath),{headers:{authorization:'Bearer '+readonlyToken}});assert.equal(foreign.status(),403);
     await composer.getByRole('button',{name:'閉じる'}).click();await page.reload();
     await page.locator('.tabs [data-tab=conversation]').click();
     const historyCard=page.locator('[data-message="'+job.provider_message_id+'"]');await historyCard.waitFor({timeout:10000});
@@ -157,12 +164,18 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     const pdfDownloadPromise=page.waitForEvent('download');await pdfDialog.getByRole('link',{name:'原本をダウンロード'}).click();
     const pdfDownload=await pdfDownloadPromise;assert.equal(pdfDownload.suggestedFilename(),'隔離見積書 日本語.pdf');assert.deepEqual(fs.readFileSync(await pdfDownload.path()),quote);
     await pdfDialog.getByRole('button',{name:'閉じる',exact:true}).click();
-    await historyCard.getByRole('button',{name:'追加資料.txt の拡大プレビュー'}).click();
-    const attachmentDialog=page.getByRole('dialog');
-    await attachmentDialog.getByRole('link',{name:'原本をダウンロード'}).waitFor({timeout:6000}).catch(async e=>{console.error('attachment diagnostic:',await attachmentDialog.innerText());throw e;});
-    const downloadPromise=page.waitForEvent('download');await attachmentDialog.getByRole('link',{name:'原本をダウンロード'}).click();
-    const downloaded=await downloadPromise;assert.equal(downloaded.suggestedFilename(),'追加資料.txt');assert.deepEqual(fs.readFileSync(await downloaded.path()),Buffer.from('fixture reference'));
-    await attachmentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
+    for(const [i,expected] of ['fixture reference','second distinct content'].entries()){
+      await historyCard.getByRole('button',{name:'追加資料.txt の拡大プレビュー'}).nth(i).click();
+      const dialog=page.getByRole('dialog');await dialog.getByRole('link',{name:'原本をダウンロード'}).waitFor();
+      const downloadPromise=page.waitForEvent('download');await dialog.getByRole('link',{name:'原本をダウンロード'}).click();
+      const downloaded=await downloadPromise;assert.equal(downloaded.suggestedFilename(),'追加資料.txt');assert.deepEqual(fs.readFileSync(await downloaded.path()),Buffer.from(expected));
+      await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
+    }
+    for(const [name,expected] of [['試験表.xlsx',fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.xlsx'))],['試験文書.docx',fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.docx'))],['試験表.csv',Buffer.from('a,b\r\n1,2\r\n')],['試験画像.png',Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC','base64')]]){
+      await historyCard.getByRole('button',{name:name+' の拡大プレビュー'}).click();const dialog=page.getByRole('dialog');
+      const downloading=page.waitForEvent('download');await dialog.getByRole('link',{name:'原本をダウンロード'}).click();const file=await downloading;
+      assert.equal(file.suggestedFilename(),name);assert.deepEqual(fs.readFileSync(await file.path()),expected);await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
+    }
     console.log('PAUI-132 synthetic formal sent history index and reload card PASS');
   }
   const [outbox]=await rows("select secret_envelope from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
@@ -1029,7 +1042,7 @@ async function main() {
       body: `
         import {manualIntakeRequest} from './manual-intake.mjs';
         const readonly=${Boolean(intakeReplyWidth)}&&new URL(location.href).searchParams.get('mail-view')==='readonly';
-        const session={user:{id:${JSON.stringify(actor)}},access_token:readonly||${Boolean(intakeHistoryWidth)}?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
+        const session={user:{id:${JSON.stringify(actor)}},access_token:readonly?'${readonlyToken}':'fixture-admin',expires_at:9999999999};
         let signedIn=true;
         export const workspaceAuth={restore:async()=>signedIn?session:null,current:async()=>signedIn?session:null,
           login:async()=>{signedIn=true;return session;},
@@ -1474,6 +1487,11 @@ async function main() {
       const pdfDialog=page.locator('dialog').filter({hasText:pdfName});
       await pdfDialog.locator('canvas[aria-label="PDF 1ページ"]').waitFor();
       await pdfDialog.getByRole('button',{name:'閉じる'}).click();
+      await card.getByRole('button',{name:'補足.txt の拡大プレビュー'}).click();
+      const genericDialog=page.getByRole('dialog',{name:'補足.txt'});const attachmentDownload=page.waitForEvent('download');
+      await genericDialog.getByRole('link',{name:'原本をダウンロード'}).click();const obtained=await attachmentDownload;
+      assert.equal(obtained.suggestedFilename(),'補足.txt');assert.deepEqual(fs.readFileSync(await obtained.path()),secondBytes);
+      await genericDialog.getByRole('button',{name:'閉じる'}).click();
       failAttachmentRead=true;
       await card.getByRole('button',{name:'補足.txtを保存',exact:true}).click();
       await page.locator('#modal-content .read-error').waitFor();

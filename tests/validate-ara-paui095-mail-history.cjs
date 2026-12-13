@@ -1,3 +1,5 @@
+// Keep Chromium download filenames UTF-8 even when CI uses C for sorting.
+if(process.platform==='linux')process.env.LC_ALL='C.UTF-8';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
