@@ -22,4 +22,8 @@ execFileSync(process.execPath,[scenario],{
 execFileSync(process.execPath,[scenario],{
   env:{...process.env,PAUI132_DESK:'1',PAUI132_AUTH_DENIED_SEND:'1'},stdio:'inherit',timeout:120000
 });
+for(const closeFirst of [false,true])
+  execFileSync(process.execPath,[path.join(__dirname,'browser','paui145-invoice-auth.cjs')],{
+    env:{...process.env,...(closeFirst?{PAUI145_CLOSE_BEFORE_SIGNOUT:'1'}:{})},stdio:'inherit',timeout:120000
+  });
 console.log('PAUI-132 formal and estimate draft reload PASS');

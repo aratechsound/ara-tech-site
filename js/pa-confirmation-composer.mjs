@@ -129,7 +129,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   };
   dialog.querySelector('[data-close]').onclick=()=>dialog.close();
   const abort=()=>{if(dialog.open)dialog.close();};context.signal?.addEventListener('abort',abort,{once:true});
-  dialog.addEventListener('close',()=>{context.signal?.removeEventListener('abort',abort);if(quoteUrl)URL.revokeObjectURL(quoteUrl);if(!locked)store();dialog.remove();if((refreshOnClose||registeredHere&&!locked)&&!context.signal?.aborted&&context.getCurrentCase()?.id===caseId){const result=context.refreshCommercial();if(sending)pendingRefresh=Promise.resolve(result).catch(()=>{});}},{once:true});
+  dialog.addEventListener('close',()=>{context.signal?.removeEventListener('abort',abort);if(quoteUrl)URL.revokeObjectURL(quoteUrl);if(!locked&&!context.signal?.aborted)store();dialog.remove();if((refreshOnClose||registeredHere&&!locked)&&!context.signal?.aborted&&context.getCurrentCase()?.id===caseId){const result=context.refreshCommercial();if(sending)pendingRefresh=Promise.resolve(result).catch(()=>{});}},{once:true});
   renderFiles();if(missing.length)store();dialog.showModal();return dialog;
 }
 
