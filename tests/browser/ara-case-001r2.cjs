@@ -44,5 +44,19 @@ const audit=path.resolve(__dirname,'../../../..','outputs/ARA-CASE-001R2-audit')
  await open(A);await hold('sync',()=>page.locator('#sync-gmail').click(),()=>page.locator('#new-case').click(),async()=>assert.equal(await page.locator('#case-id').inputValue(),''));checks.push('sync response after new input discarded');
  await open(A);await page.locator('#gmail-reply-body').fill('fixture approved normal reply');await page.locator('#preview-gmail-reply').click();await page.locator('#send-gmail-reply').waitFor({state:'visible'});await page.waitForFunction(()=>!document.getElementById('send-gmail-reply').disabled);
  await hold('send_reply',()=>page.locator('#send-gmail-reply').click(),async()=>{await page.locator('#case-list tr').filter({hasText:B.number}).locator('button.case-link').click();await page.waitForFunction(id=>document.getElementById('case-id').value===id,B.id);},async()=>assert.equal(await page.locator('#case-id').inputValue(),B.id));checks.push('fake A send UNKNOWN result -> B no old rendering/progress');
+ // The PA seed belongs solely to this isolated PostgreSQL fixture.
+ await page.request.post('http://127.0.0.1:8872/fixture-control',{data:{resetRate:true}});
+ await page.goto('http://127.0.0.1:8872/pa-admin-legacy.html?case='+info.PA);
+ await page.waitForFunction(id=>document.getElementById('case-id').value===id,info.PA);
+ const trashNumber=(await page.locator('#detail-number').innerText()).split(' ／ ')[0];
+ await page.locator('#move-case-to-trash').click();
+ await page.locator('#trash-reason').selectOption('test_case');
+ await page.locator('#confirm-trash-case').click();
+ const trashed=page.locator('#trash-list tr').filter({hasText:trashNumber});
+ await trashed.waitFor();await trashed.getByRole('button',{name:'復元',exact:true}).click();
+ await page.locator('#confirm-restore-case').click();
+ await page.locator('#case-list tr').filter({hasText:trashNumber}).waitFor();
+ assert.equal(await page.locator('#restore-case-dialog').isVisible(),false);
+ checks.push('synthetic case trash and restore through management UI and real isolated API');
  assert.equal(errors.length,0,JSON.stringify(errors));fs.writeFileSync(path.join(audit,'BROWSER_TEST.json'),JSON.stringify({checks,errors,evidence:'actual Edge UI + real API/PostgREST/independent PostgreSQL; external Gmail/login fake; withheld actual API responses for browser races',real_send:0,production_mutation:0},null,2));await browser.close();console.log('R2 browser checks',checks.length,'PASS');
 })().catch(e=>{console.error(e);process.exit(1);});

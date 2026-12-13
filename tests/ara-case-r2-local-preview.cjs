@@ -13,7 +13,7 @@ for(const name of ['A','B']){
 const formMessage=f.raw('r2_form_'+Date.now());formMessage.payload.headers.find(h=>h.name==='From').value='form@example.invalid';formMessage.payload.headers.find(h=>h.name==='Subject').value='R2 フォーム顧客の返信会話';f.state.messages.set(formMessage.id,formMessage);
 const candidate=f.raw('r2_review_'+Date.now());candidate.payload.headers.find(h=>h.name==='Subject').value='R2 案件化前レビュー';f.state.messages.set(candidate.id,candidate);
 const excludedCandidate=f.raw('r2_exclude_'+Date.now());excludedCandidate.payload.headers.find(h=>h.name==='Subject').value='R2 対象外検証';f.state.messages.set(excludedCandidate.id,excludedCandidate);
-const handlers={'/api/pa-gmail':require('../api/pa-gmail.js'),'/api/pa-inquiry':require('../api/pa-inquiry.js')};
+const handlers={'/api/pa-gmail':require('../api/pa-gmail.js'),'/api/pa-inquiry':require('../api/pa-inquiry.js'),'/api/pa-case-trash':require('../api/pa-case-trash.js')};
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml'};
 const live=fetch; // fixture fetch already captured network implementation before assignment
 const server=http.createServer(async(req,res)=>{
