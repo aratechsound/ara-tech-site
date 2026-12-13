@@ -1,4 +1,4 @@
-const { closeForRecontact, getAttachmentBinary, manualLink, markMailHandled, resolveClosedReply, portalDocuments, reconcileEstimateSubmission, reconcileReply, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, syncRecontactCases, validGmailId } = require("./_pa-gmail.cjs");
+const { cancelPreparedReply, preparedReplyStatus, closeForRecontact, getAttachmentBinary, manualLink, markMailHandled, resolveClosedReply, portalDocuments, reconcileEstimateSubmission, reconcileReply, replyContext, replyPreview, sendReply, streamAttachmentResponse, syncCase, syncRecontactCases, validGmailId } = require("./_pa-gmail.cjs");
 const { listUnlinkedMail, syncUnlinkedMail, decideUnlinkedMail, reviewUnlinkedMail } = require("./_ara-unlinked-mail.cjs");
 const { verifyAdmin } = require("./_pa-mail.cjs");
 const { linkIntakeFollowUp, mailboxProfile } = require("./_pa-gmail.cjs");
@@ -29,6 +29,8 @@ const ACTION_POLICY = Object.freeze({
     reply_preview: "PA_GMAIL_REPLY_PREVIEW",
     send_reply: "PA_GMAIL_SEND_REPLY",
     send_confirmed_reply: "PA_GMAIL_SEND_REPLY",
+    cancel_prepared_reply: "PA_GMAIL_SEND_REPLY",
+    prepared_reply_status: "PA_GMAIL_REPLY_PREVIEW",
     reconcile_reply: "PA_GMAIL_REPLY_PREVIEW",
     reconcile_estimate_submission: "PA_GMAIL_RECONCILE_ESTIMATE"
 });
@@ -144,6 +146,14 @@ module.exports = async (request, response) => {
         if (input.action === "reconcile_reply") {
             const result = await reconcileReply({ inquiryId: input.inquiry_id, actorId: user.id, lookupKey: input.lookup_key });
             return sendJson(response, 200, { ok: true, result });
+        }
+        if (input.action === "cancel_prepared_reply") {
+            const result = await cancelPreparedReply({ inquiryId:input.inquiry_id, actorId:user.id, operationKey:input.operation_id });
+            return sendJson(response, 200, { ok:true, result });
+        }
+        if (input.action === "prepared_reply_status") {
+            const result = await preparedReplyStatus({ inquiryId:input.inquiry_id, actorId:user.id, operationKey:input.operation_id });
+            return sendJson(response, 200, { ok:true, result });
         }
         const result = await sendReply({
             inquiryId: input.inquiry_id,

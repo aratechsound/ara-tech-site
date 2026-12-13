@@ -10,13 +10,15 @@ export const parseCc=value=>[...new Set(String(value||'').split(/[;,\n]/).map(v=
 // Only hashes, case/message/thread IDs, outcomes and timestamps survive a reload. No body,
 // recipient, attachment bytes, Auth token or confirmation_token is stored.
 export function createAttemptStore(storage, storageKey=keyFor){
-  function read(){const rows=JSON.parse(storage.getItem(storageKey)||'[]');if(!Array.isArray(rows)||rows.some(r=>typeof r.key!=='string'||!r.key||typeof r.caseId!=='string'||!r.caseId||!['pending','sent','unknown'].includes(r.status)||r.receipt&&(r.receipt.caseId!==r.caseId||!validMailId(r.receipt.messageId)||!validMailId(r.receipt.threadId))))throw Error('send_lock_unavailable');return rows;}
+  function read(){const rows=JSON.parse(storage.getItem(storageKey)||'[]');if(!Array.isArray(rows)||rows.some(r=>typeof r.key!=='string'||!r.key||typeof r.caseId!=='string'||!r.caseId||!['pending','sent','unknown','cancelled'].includes(r.status)||r.receipt&&(r.receipt.caseId!==r.caseId||!validMailId(r.receipt.messageId)||!validMailId(r.receipt.threadId))))throw Error('send_lock_unavailable');return rows;}
   function write(rows){storage.setItem(storageKey,JSON.stringify(rows));}
   return {
     blocked:id=>read().some(r=>r.caseId===id&&['pending','unknown'].includes(r.status)),
     unresolved:id=>read().find(r=>r.caseId===id&&['pending','unknown'].includes(r.status))?.key,
     has:key=>read().some(r=>r.key===key),
-    begin(key,caseId){const rows=read();if(rows.some(r=>r.key===key||r.caseId===caseId&&r.status!=='sent'))throw Error('send_already_attempted');rows.push({key,caseId,status:'pending',at:new Date().toISOString()});write(rows);},
+    begin(key,caseId){const rows=read();if(rows.some(r=>r.key===key||r.caseId===caseId&&['pending','unknown'].includes(r.status)))throw Error('send_already_attempted');rows.push({key,caseId,status:'pending',at:new Date().toISOString()});write(rows);},
+    cancelled:key=>read().some(r=>r.key===key&&r.status==='cancelled'),
+    cancel(key){const rows=read(),row=rows.find(r=>r.key===key);if(!row||!['pending','unknown','cancelled'].includes(row.status))throw Error('send_lock_unavailable');row.status='cancelled';write(rows);},
     release(key){write(read().filter(r=>r.key!==key||r.status!=='pending'));},
     finish(key,status,receipt){const rows=read(),row=rows.find(r=>r.key===key);if(!row)throw Error('send_lock_unavailable');row.status=status;if(receipt){if(receipt.caseId!==row.caseId||!validMailId(receipt.messageId)||!validMailId(receipt.threadId))throw Error('invalid_reply_binding');row.receipt={caseId:row.caseId,messageId:receipt.messageId,threadId:receipt.threadId,...(receipt.repairPending===true&&{repairPending:true})};row.verified=false;}write(rows);},
     receipts:caseId=>read().filter(r=>r.caseId===caseId&&r.status==='sent'&&r.receipt&&!r.verified).map(r=>({key:r.key,...r.receipt})),
@@ -54,10 +56,10 @@ export function verifiedSentMail(receipt,value){
 export function createReplyState({request,attempts,draftFor,readSent=async()=>{throw Error('sent_readback_unavailable');},applySent=()=>{},changed=()=>{},now=Date.now,readOnly=false}){
   const memoryDrafts=createMailDraftStore();
   const caseDraft=draftFor||((id)=>memoryDrafts.forCase('local',id,'reply'));
-  const sentJobs=new Map(),sendingCases=new Set();
+  const sentJobs=new Map(),sendingCases=new Map();
   let generation=0,revision=0,authGeneration=0,listener=()=>{},activeDraft=null;
   const editor=()=>({body:'',cc:'',attachments:[],missingAttachments:[],persisted:null});
-  let state={caseId:null,open:false,phase:'idle',...editor(),context:null,source:null,preview:null,confirmed:false,error:null,history:null};
+  let state={caseId:null,open:false,phase:'idle',...editor(),context:null,source:null,preview:null,confirmed:false,error:null,history:null,deliveryStatus:'unknown'};
   const notify=()=>{changed(state);listener(state);};
   function invalidate(){revision++;state.preview=null;state.confirmed=false;}
   function stash(){
@@ -111,8 +113,9 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
       }}catch{}
       const job=sentJobs.get(caseId),draft=job?null:activeDraft?.read();
       state={caseId,open:false,phase:job?.phase||(sendingCases.has(caseId)?'sending':'idle'),...editor(),...draft,
-        source:null,context:null,preview:null,confirmed:false,error:null,history:null,receipt:job?.receipt||null};
+        source:null,context:null,preview:null,confirmed:false,error:null,history:null,receipt:job?.receipt||null,deliveryStatus:'unknown'};
       notify();
+      if(caseId&&!readOnly&&blocked())void this.refreshSendStatus();
     },
     clearAuth(){generation++;revision++;authGeneration++;memoryDrafts.forgetFiles();activeDraft=null;sentJobs.clear();state={caseId:null,open:false,phase:'idle',...editor(),source:null,context:null,preview:null,confirmed:false,error:null,history:null,receipt:null};notify();},
     pending:id=>pending(id)||sendingCases.has(id),
@@ -157,6 +160,19 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
     confirm(value){state.confirmed=!readOnly&&Boolean(value)&&state.phase==='ready';notify();},
     canSend(){return !readOnly&&state.phase==='ready'&&state.confirmed&&state.preview&&Date.parse(state.preview.expires_at)>now()&&!blocked();},
     blocked,
+    canCancel(){try{return !readOnly&&state.deliveryStatus==='reserved'&&Boolean(attempts.unresolved(state.caseId));}catch{return false;}},
+    async refreshSendStatus(){
+      if(readOnly||!state.caseId)return;
+      const c=state.caseId,auth=authGeneration;let key;
+      try{key=attempts.unresolved(c);}catch{state.deliveryStatus='unknown';notify();return;}
+      if(!key)return;
+      try{const {result}=await request({action:'prepared_reply_status',inquiry_id:c,operation_id:key},()=>auth===authGeneration&&state.caseId===c);
+        if(auth!==authGeneration||state.caseId!==c||attempts.unresolved(c)!==key)return;
+        state.deliveryStatus=['reserved','started','cancelled'].includes(result?.state)?result.state:'unknown';
+        if(state.deliveryStatus==='cancelled'){attempts.cancel(key);if(sendingCases.get(c)===key)sendingCases.delete(c);invalidate();state.phase='editing';state.error='send_cancelled';stash();}
+      }catch{if(auth===authGeneration&&state.caseId===c)state.deliveryStatus='unknown';}
+      if(auth===authGeneration&&state.caseId===c)notify();
+    },
     invalidateAuth(){if(state.preview){invalidate();state.phase='editing';state.error='login_required';notify();}},
     expire(){if(state.preview&&Date.parse(state.preview.expires_at)<=now()){invalidate();state.phase='editing';state.error='preview_expired';notify();}},
     async preview(){
@@ -185,7 +201,9 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
       if(attempts.has(p.key)){state.error='send_already_attempted';state.confirmed=false;notify();return;}
       // Lock synchronously before awaiting authentication or starting a POST.
       try{attempts.begin(p.key,c);}catch{state.error='send_lock_unavailable';state.confirmed=false;notify();return;}
-      sendingCases.add(c);state.phase='sending';state.confirmed=false;notify();
+      sendingCases.set(c,p.key);state.phase='sending';state.confirmed=false;notify();
+      const poll=()=>{if(auth!==authGeneration||state.caseId!==c||sendingCases.get(c)!==p.key)return;void this.refreshSendStatus().finally(()=>{if(sendingCases.get(c)===p.key)setTimeout(poll,1000);});};
+      setTimeout(poll,250);
       try{const data=await request({action:'send_confirmed_reply',...p.payload,operation_id:p.key,confirmation_token:p.confirmation_token},()=>valid(g,r,c));
         if(!validMailId(data.result?.gmail_message_id)||!validMailId(data.result?.gmail_thread_id)||data.result.gmail_thread_id!==p.gmail_thread_id)throw Error('send_outcome_unknown');
         const receipt={caseId:c,messageId:data.result.gmail_message_id,threadId:data.result.gmail_thread_id,repairPending:data.result.readback_pending===true};
@@ -194,15 +212,31 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
         if(authGeneration!==auth)return;
         const job={key:p.key,receipt,phase:'sent-refreshing',promise:null};sentJobs.set(c,job);reflect(job);notify();await refreshSent(c);
       }catch(error){
+        if(attempts.cancelled?.(p.key))return;
         let beforeDispatch=error.beforeDispatch===true;
         try{if(beforeDispatch)attempts.release(p.key);else attempts.finish(p.key,'unknown');}catch{beforeDispatch=false;}
         if(auth!==authGeneration||state.caseId!==c)return;
         invalidate();
         state.phase=beforeDispatch?'editing':'unknown';
         state.error=beforeDispatch?error.message:'send_outcome_unknown';
+        if(!beforeDispatch)void this.refreshSendStatus();
       }
-      finally{sendingCases.delete(c);}
+      finally{if(sendingCases.get(c)===p.key)sendingCases.delete(c);}
       notify();
+    },
+    async cancelSend(){
+      if(readOnly||!state.caseId||state.cancelling)return;
+      const c=state.caseId,auth=authGeneration;let key;
+      try{key=attempts.unresolved(c);}catch{state.error='send_lock_unavailable';notify();return;}
+      if(!key)return;
+      state.cancelling=true;notify();
+      try{
+        const {result}=await request({action:'cancel_prepared_reply',inquiry_id:c,operation_id:key},()=>auth===authGeneration&&state.caseId===c);
+        if(auth!==authGeneration||state.caseId!==c)return;
+        if(result?.state!=='cancelled'){state.error='send_outcome_unknown';return;}
+        attempts.cancel(key);if(sendingCases.get(c)===key)sendingCases.delete(c);invalidate();state.phase='editing';state.error='send_cancelled';state.deliveryStatus='cancelled';stash();
+      }catch{if(auth===authGeneration&&state.caseId===c){state.error='send_outcome_unknown';void this.refreshSendStatus();}}
+      finally{if(auth===authGeneration&&state.caseId===c){state.cancelling=false;notify();}}
     },
     async history(read){
       const c=state.caseId,g=generation,auth=authGeneration;if(!c||state.history?.loading)return;

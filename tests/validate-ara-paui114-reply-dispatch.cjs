@@ -1,5 +1,7 @@
 const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 const { createFixture } = require('./helpers/ara-case-fixture.cjs');
 const { syncCase } = require('../api/_pa-gmail.cjs');
 const mail = require('../api/pa-gmail.js');
@@ -72,6 +74,8 @@ function receiveWorkerRequest() {
 async function main() {
     const fixture = await createFixture();
     const { db, actor, state, fetchImpl } = fixture;
+    for(const name of ['20261210191538_paui133_payment_basis.sql','20261213100000_paui139_closed_reply_action.sql','20261213121000_paui143_reply_completion_guard.sql'])
+        await db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',name),'utf8'));
     const originalFetch = global.fetch;
     let authChecks = 0;
     let denyDispatchActor = false;
@@ -80,6 +84,7 @@ async function main() {
     let failAudit = false;
     let failIndex = false;
     let failReceipt = false;
+    let holdBegin = false, releaseBegin = null, loseBeginResponse = false;
     let providerSent = null;
     let messageIdHeader;
     const json = (body, status = 200) => ({ok:status < 400, status, json:async () => body});
@@ -92,6 +97,14 @@ async function main() {
         if (url.pathname.endsWith('/paui114_record_reply_audit') && failAudit) return json({},503);
         if (url.pathname.endsWith('/pa_gmail_message_index') && options.method === 'POST' && failIndex) return json({},503);
         if (url.pathname.endsWith('/pa_mail_send_results') && options.method === 'POST' && failReceipt) return json({},503);
+        if (url.pathname.endsWith('/paui144_begin_reply') && holdBegin) {
+            await new Promise(resolve=>{releaseBegin=resolve;});
+            holdBegin=false;
+        }
+        if (url.pathname.endsWith('/paui144_begin_reply') && loseBeginResponse) {
+            await fetchImpl(target,options);
+            throw Error('isolated lost begin response');
+        }
         if (url.hostname === 'gmail.googleapis.com' && url.pathname.endsWith('/messages/send')) {
             state.sendCount++;
             const mime = Buffer.from(JSON.parse(options.body).raw,'base64url').toString();
@@ -162,6 +175,31 @@ async function main() {
         allowRate = false;
         await priorToDispatch('rate_limited',429);
         allowRate = true;
+        const cancelPreview=await request({...source,body:'取消の合成本文',action:'reply_preview',operation_protocol:1});
+        const cancelOperation=cancelPreview.data.preview.operation_id;
+        holdBegin=true;
+        const cancelledSend=request({...source,body:'取消の合成本文',action:'send_confirmed_reply',operation_id:cancelOperation,confirmation_token:cancelPreview.data.preview.confirmation_token});
+        for(let i=0;i<200&&!releaseBegin;i++)await new Promise(resolve=>setTimeout(resolve,5));
+        assert.ok(releaseBegin,'send must reach the pre-provider start boundary');
+        const status=await request({action:'prepared_reply_status',inquiry_id:caseId,operation_id:cancelOperation});
+        assert.equal(status.data.result.state,'reserved');
+        const cancelled=await request({action:'cancel_prepared_reply',inquiry_id:caseId,operation_id:cancelOperation});
+        assert.equal(cancelled.data.result.state,'cancelled');
+        releaseBegin();
+        assert.equal((await cancelledSend).data.code,'send_outcome_unknown');
+        assert.equal(state.sendCount,0,'cancelled operation must never reach provider');
+        assert.equal((await request({action:'prepared_reply_status',inquiry_id:caseId,operation_id:cancelOperation})).data.result.state,'cancelled');
+        await db.exec('begin');
+        const lostPreview=await request({...source,body:'応答喪失の合成本文',action:'reply_preview',operation_protocol:1});
+        const lostOperation=lostPreview.data.preview.operation_id;
+        loseBeginResponse=true;
+        const lost=await request({...source,body:'応答喪失の合成本文',action:'send_confirmed_reply',operation_id:lostOperation,confirmation_token:lostPreview.data.preview.confirmation_token});
+        loseBeginResponse=false;
+        assert.equal(lost.data.code,'send_outcome_unknown');
+        assert.equal(state.sendCount,0,'lost start response must not reach provider');
+        assert.equal((await request({action:'prepared_reply_status',inquiry_id:caseId,operation_id:lostOperation})).data.result.state,'started');
+        assert.equal((await request({action:'cancel_prepared_reply',inquiry_id:caseId,operation_id:lostOperation})).data.result.state,'unknown');
+        await db.exec('rollback');
         loseResponse = true;
         const unknown = await request(send);
         assert.deepEqual(unknown,{status:409,data:{ok:false,code:'send_outcome_unknown'}});

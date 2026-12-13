@@ -10,6 +10,7 @@ Object.assign(errors,{
   case_reply_unresolved:'この案件で結果を確認できていない送信があります。送信履歴を確認してください。',
   reply_protocol_unavailable:'送信に必要な確認を取得できませんでした。画面を更新してからプレビューしてください。'
 });
+errors.send_cancelled='送信取消済み（未送信）。内容を編集し、再度プレビューできます。';
 export function createReplyComposer({state,readHistory}){
   let detach=()=>{};
   function mount(host){
@@ -17,7 +18,7 @@ export function createReplyComposer({state,readHistory}){
     host.innerHTML=`<div class="notice" data-reply-notice role="status" aria-live="polite" hidden><span data-reply-notice-text></span> <button type="button" class="lightbtn" data-reply-recheck hidden>履歴を読取再確認</button></div><section class="reply-composer" aria-label="メール返信Composer" hidden>
       <div class="reply-heading"><h2>メールに返信</h2><button type="button" class="lightbtn" data-reply-close>閉じる（本文は保持）</button></div>
       <p class="hint">${state.readOnly?'閲覧専用です。プレビューは表示確認用のサンプルです。':'選択したメールと同じスレッドに返信します。プレビュー後、送信内容を確認して最終送信するまで送信されません。'}</p>
-      <p data-reply-source class="reply-source"></p><p data-reply-status role="status" aria-live="polite"></p>
+      <p data-reply-source class="reply-source"></p><p data-reply-status role="status" aria-live="polite"></p><button type="button" class="action quiet" data-reply-cancel-send hidden>送信を取り消す</button>
       <div data-reply-editor><div class="reply-fields"><label>To<input data-reply-to readonly autocomplete="off"></label><label>CC（選択メールの参加者のみ）<input data-reply-cc type="text" autocomplete="off"></label></div>
       <label>件名<input data-reply-subject readonly></label>
       <label>本文<textarea data-reply-body rows="8" maxlength="20000"></textarea></label>
@@ -54,6 +55,7 @@ export function createReplyComposer({state,readHistory}){
     q('[data-reply-preview]').onclick=()=>state.preview();q('[data-reply-close]').onclick=()=>state.close();
     q('[data-reply-confirm]').onchange=e=>state.confirm(e.target.checked);q('[data-reply-send]').onclick=()=>state.send();
     q('[data-reply-history]').onclick=()=>state.history(readHistory);
+    q('[data-reply-cancel-send]').onclick=()=>state.cancelSend();
     q('[data-reply-recheck]').onclick=()=>state.retrySent();
     q('[data-reply-edit]').onclick=()=>{state.returnToEdit();q('[data-reply-body]').focus();};
     q('[data-reply-discard]').onclick=()=>{
@@ -67,6 +69,8 @@ export function createReplyComposer({state,readHistory}){
       panel.hidden=!s.open;
       if(!s.open){q('[data-reply-body]').value=s.body;q('[data-reply-cc]').value=s.cc;q('[data-reply-to]').value='';q('[data-reply-subject]').value='';q('[data-reply-files]').value='';q('[data-reply-files-list]').innerHTML='';q('[data-reply-missing-files]').innerHTML='';q('[data-reply-preview-box]').hidden=true;review.clear();q('[data-reply-confirm]').checked=false;q('[data-reply-send]').disabled=true;renderedToken=null;return;}
       const sending=state.pending(s.caseId),ctx=s.context;
+      q('[data-reply-cancel-send]').hidden=!state.canCancel();
+      q('[data-reply-cancel-send]').disabled=Boolean(s.cancelling);
       q('[data-reply-source]').textContent=`返信元：${s.source?.subject||'件名未提供'} / スレッド ${s.source?.gmail_thread_id||''} / メール ${s.source?.gmail_message_id||''}`;
       q('[data-reply-to]').value=ctx?.recipient||'返信先を確認中…';q('[data-reply-subject]').value=ctx?.subject||'';
       for(const field of ['body','cc']){const el=q('[data-reply-'+field+']');if(el.value!==s[field])el.value=s[field];el.disabled=sending||state.readOnly;}
@@ -86,7 +90,7 @@ export function createReplyComposer({state,readHistory}){
       q('[data-reply-discard]').hidden=state.readOnly||s.persisted===null;
       q('[data-reply-discard]').disabled=sending;
       q('[data-reply-preview]').disabled=!ctx||(!state.readOnly&&!s.body.trim())||Boolean(s.missingAttachments.length)||sending||['preview-loading','context-loading'].includes(s.phase)||(!state.readOnly&&state.blocked());
-      const message=unverified?'送信済み・履歴更新未確認。再送せず、履歴を読取再確認してください。':refreshing?'送信済みです。履歴を確認中…':s.phase==='context-loading'?'返信先・スレッドの紐付けを確認中…':s.phase==='preview-loading'?'プレビューを確認中…':s.phase==='sending'?'送信中です。操作せず結果をお待ちください。':sent?'送信しました':!state.readOnly&&state.blocked()?'送信結果UNKNOWNまたは処理中の記録があります。再送せず送信履歴を確認してください。':s.error?(errors[s.error]||'返信先・認証・通信状態を確認できません。送信していません。'):state.readOnly?'登録済みの宛先と件名を確認できます。':s.phase==='ready'?'プレビューと添付を確認し、チェックを入れてから最終送信してください。':'本文を編集してプレビューしてください。返信元を変えても本文は保持されます。';
+      const message=unverified?'送信済み・履歴更新未確認。再送せず、履歴を読取再確認してください。':refreshing?'送信済みです。履歴を確認中…':s.phase==='context-loading'?'返信先・スレッドの紐付けを確認中…':s.phase==='preview-loading'?'プレビューを確認中…':s.phase==='sending'?(s.deliveryStatus==='reserved'?'送信準備中':'送信結果を確認中'):sent?'送信しました':!state.readOnly&&state.blocked()?'送信結果不明。配送結果を確認してください。':s.error?(errors[s.error]||'返信先・認証・通信状態を確認できません。送信していません。'):state.readOnly?'登録済みの宛先と件名を確認できます。':s.phase==='ready'?'プレビューと添付を確認し、チェックを入れてから最終送信してください。':'本文を編集してプレビューしてください。返信元を変えても本文は保持されます。';
       q('[data-reply-status]').textContent=message;
       q('[data-reply-preview-box]').hidden=!s.preview;
       q('[data-reply-editor]').hidden=Boolean(s.preview);

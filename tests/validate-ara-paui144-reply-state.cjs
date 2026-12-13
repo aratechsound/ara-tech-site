@@ -1,0 +1,39 @@
+'use strict';
+const assert=require('node:assert/strict');
+async function main(){
+ const {createReplyState,createAttemptStore}=await import('../pa-ui/js/reply-state.mjs');
+ const memory=new Map(),storage={getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)};
+ const attempts=createAttemptStore(storage),requests=[],sends=[];
+ const source={inquiry_id:'case-a',gmail_message_id:'source',gmail_thread_id:'thread',direction:'inbound'};
+ const context=p=>({inquiry_id:p.inquiry_id,gmail_thread_id:p.reply_source_thread_id,reply_source_message_id:p.reply_source_message_id,reply_source_explicit:true,reply_source_authority_hash:'synthetic',recipient:'customer@example.invalid',subject:'Re: synthetic',cc_addresses:[]});
+ let previews=0,mode='reserved',loseCancel=false;
+ const request=async(p,valid)=>{
+  assert(valid());requests.push(p);
+  if(p.action==='reply_context')return {context:context(p)};
+  if(p.action==='reply_preview')return {preview:{...context(p),cc_addresses:p.cc_addresses,mode:'normal',html:'<p>fixture</p>',attachments:[],operation_id:(++previews).toString(16).padStart(64,'0'),confirmation_token:'fixture',expires_at:'2099-01-01T00:00:00Z'}};
+  if(p.action==='prepared_reply_status')return {result:{state:mode}};
+  if(p.action==='cancel_prepared_reply'){
+   if(loseCancel&&mode==='reserved'){mode='cancelled';throw Error('lost cancellation response');}
+   return {result:{state:mode==='reserved'?'cancelled':'unknown'}};
+  }
+  if(p.action==='send_confirmed_reply')return new Promise((resolve,reject)=>sends.push({resolve,reject}));
+  throw Error('unexpected request');
+ };
+ const state=createReplyState({request,attempts});state.setCase('case-a');await state.open(source);state.edit('body','retain synthetic body');state.edit('cc','team@example.invalid');
+ await state.preview();state.confirm(true);const old=state.send();
+ await state.refreshSendStatus();assert.equal(state.canCancel(),true);
+ await state.cancelSend();assert.equal(state.get().error,'send_cancelled');assert.equal(state.get().body,'retain synthetic body');assert.equal(state.get().cc,'team@example.invalid');assert.equal(state.blocked(),false);
+ await state.preview();state.confirm(true);const current=state.send();assert.equal(state.pending('case-a'),true);
+ sends[0].reject(Error('late old request failure'));await old;assert.equal(state.pending('case-a'),true,'old finally must not release the new operation');
+ mode='started';await state.refreshSendStatus();assert.equal(state.canCancel(),false);
+ await state.cancelSend();assert.equal(state.blocked(),true,'started operation must remain unresolved');
+ sends[1].reject(Error('ambiguous provider response'));await current;assert.equal(state.blocked(),true);
+ assert.equal(requests.filter(p=>p.action==='send_confirmed_reply').length,2);
+ mode='reserved';loseCancel=true;state.setCase('case-b');await state.open({...source,inquiry_id:'case-b'});state.edit('body','cancel response lost draft');await state.preview();state.confirm(true);
+ const third=state.send();await state.refreshSendStatus();await state.cancelSend();
+ for(let i=0;i<20&&state.get().error!=='send_cancelled';i++)await new Promise(r=>setImmediate(r));
+ assert.equal(state.get().error,'send_cancelled');assert.equal(state.get().body,'cancel response lost draft');assert.equal(state.blocked(),false);
+ sends[2].reject(Error('late cancelled send'));await third;
+ console.log('PAUI-144 cancellation, draft retention, delayed response and started guard: PASS');
+}
+main().catch(e=>{console.error(e);process.exitCode=1});

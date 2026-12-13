@@ -4,18 +4,21 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {chromium}=require('playwright'),{createFixture}=require('../helpers/ara-case-fixture.cjs');
 const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-111111111111',B='22222222-2222-4222-8222-222222222222';
 (async()=>{
- const f=await createFixture(),{syncCase,replyContext,replyPreview,sendReply,normalizeMessage}=require('../../api/_pa-gmail.cjs');
+ const f=await createFixture(),{syncCase,replyContext,replyPreview,sendReply,normalizeMessage,preparedReplyStatus,cancelPreparedReply}=require('../../api/_pa-gmail.cjs');
+ for(const name of ['20261210191538_paui133_payment_basis.sql','20261213100000_paui139_closed_reply_action.sql','20261213121000_paui143_reply_completion_guard.sql'])
+  await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
  const {values,pdf}=await import('../paui027-fixture.mjs');
  await f.db.query("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-FIXTURE-A','Fixture A','customer@example.invalid','AV_INSTALL','new_inquiry'),($2,'PA-FIXTURE-B','Fixture B','other@example.invalid','AV_INSTALL','new_inquiry')",[A,B]);
  await f.db.query("insert into pa_gmail_thread_links(inquiry_id,gmail_thread_id,link_source,conversation_role) values($1,'thread_1','manual','primary_conversation')",[A]);
  await f.db.query("update pa_inquiries set submission_source='public_form', submission_key=id, venue='Fixture Park', request_summary='PA timeline fixture' where id=$1",[B]);
  const inbound=f.raw('source','thread_1');f.state.messages.set(inbound.id,inbound);f.state.threadMessages.set('thread_1',[inbound]);
- let outgoingBody='',latestSent=null,failRead=false,duplicateRead=false,loseReply=false,holdSend=false,releaseSend,holdSync=false,releaseSync;
+ let outgoingBody='',latestSent=null,failRead=false,duplicateRead=false,loseReply=false,holdSend=false,releaseSend,holdSync=false,releaseSync,holdBegin=false,releaseBegin;
  let rejectNextLiveRead;
  const posts=[],intakePosts=[],provider=[],checks=[];
  let followUpDelivery, failFollowUpRead=false, unknownFollowUp=false, indexFollowUp=false;
  const transport=async(url,opts={})=>{
   const u=new URL(url);provider.push({host:u.host,path:u.pathname,method:opts.method||'GET'});
+  if(u.pathname.endsWith('/paui144_begin_reply')&&holdBegin){await new Promise(r=>{releaseBegin=r;});holdBegin=false;}
   if(u.host==='gmail.googleapis.com'&&u.pathname.endsWith('/messages/send')){
    assert.equal(opts.method,'POST');const data=JSON.parse(opts.body);assert.equal(data.threadId,'thread_1');f.state.sendCount++;
    const raw=f.raw('sent_'+f.state.sendCount,'thread_1','aratechsound@gmail.com',outgoingBody);raw.labelIds=['SENT'];raw.internalDate=String(Date.now()+f.state.sendCount*1000);raw.payload.headers.find(h=>h.name==='To').value='customer@example.invalid';
@@ -56,6 +59,8 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    if(p.action==='reply_context')return json({ok:true,context:await replyContext(args,transport)});
    if(p.action==='reply_preview')return json({ok:true,preview:await replyPreview({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,operationProtocol:p.operation_protocol===1},transport)});
    if(p.action==='reconcile_reply')return json({ok:true,result:{state:'unknown'}});
+   if(p.action==='prepared_reply_status')return json({ok:true,result:await preparedReplyStatus({inquiryId:p.inquiry_id,actorId:f.actor,operationKey:p.operation_id},transport)});
+   if(p.action==='cancel_prepared_reply')return json({ok:true,result:await cancelPreparedReply({inquiryId:p.inquiry_id,actorId:f.actor,operationKey:p.operation_id},transport)});
    if(p.action==='send_confirmed_reply'){
     outgoingBody=p.body;const result=await sendReply({...args,body:p.body,ccAddresses:p.cc_addresses,attachments:p.attachments,mode:p.mode,confirmationToken:p.confirmation_token,deliveryOperation:{operationId:p.operation_id,requireOperationId:true}},transport);
     if(holdSend)await new Promise(r=>{releaseSend=r;});if(loseReply)return json({ok:false,code:'send_outcome_unknown'},502);return json({ok:true,result});
@@ -118,6 +123,26 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
  async function approve(page){await page.locator('[data-reply-preview]').click();await page.locator('[data-reply-preview-box]').waitFor({state:'visible'});await page.locator('[data-reply-confirm]').check();}
  async function waitForRelease(kind){for(let i=0;i<200;i++){if(kind==='send'?releaseSend:releaseSync)return;await new Promise(r=>setTimeout(r,10));}throw Error('Fixture did not reach held '+kind);}
  try{
+  {
+   const page=await pageAt({width:390,height:844});await draft(page,'取消後も残す合成本文');
+   await page.locator('[data-reply-files]').setInputFiles({name:'synthetic.txt',mimeType:'text/plain',buffer:Buffer.from('fixture')});
+   await page.locator('[data-reply-files-list]').getByText('synthetic.txt',{exact:false}).waitFor();await approve(page);
+   const before=f.state.sendCount;holdBegin=true;releaseBegin=null;await page.locator('[data-reply-send]').click();
+   for(let i=0;i<200&&!releaseBegin;i++)await new Promise(r=>setTimeout(r,10));
+   assert.ok(releaseBegin,'must reach the start boundary');
+   await page.getByRole('button',{name:'送信を取り消す'}).waitFor({state:'visible'});
+   await page.getByRole('button',{name:'送信を取り消す'}).click();
+   await page.getByText('送信取消済み（未送信）。内容を編集し、再度プレビューできます。',{exact:true}).waitFor();
+   assert.equal(await page.locator('[data-reply-body]').inputValue(),'取消後も残す合成本文');
+   assert.equal(await page.locator('[data-reply-files-list]').getByText('synthetic.txt',{exact:false}).count(),1);
+   assert.equal(f.state.sendCount,before);
+   releaseBegin();
+   await page.waitForTimeout(200);
+   assert.equal(f.state.sendCount,before);
+   assert.equal(await page.locator('[data-reply-body]').inputValue(),'取消後も残す合成本文');
+   assert.deepEqual(page.errors,[]);checks.push({cancel_before_provider_keeps_draft:true,provider_sends:0,mobile:true});
+   await page.close();
+  }
   for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
    const page=await pageAt(viewport);await draft(page,'Unsent draft '+viewport.width);await page.locator('[data-reply-close]').click();await page.locator('[data-reply-message="source"]').click();assert.equal(await page.locator('[data-reply-body]').inputValue(),'Unsent draft '+viewport.width);
    await page.locator('[data-reply-files]').setInputFiles({name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('abc')});await page.waitForFunction(()=>document.querySelector('[data-reply-files-list]').textContent.includes('fixture.txt'));await approve(page);
@@ -296,7 +321,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    }finally{holdSend=false;releaseSend();await page.close();}
   }
   {
-   const page=await pageAt({width:390,height:844});await draft(page,'Lost send response');await approve(page);loseReply=true;const before=sendCount();await page.locator('[data-reply-send]').click();await page.waitForFunction(()=>document.querySelector('[data-reply-status]').textContent.includes('UNKNOWN'));assert.equal(await page.locator('.reply-composer').isVisible(),true);assert.equal(await page.locator('[data-reply-notice]').isHidden(),true);await page.locator('[data-reply-history]').click();assert.equal(sendCount(),before+1);loseReply=false;await page.reload();await page.locator('[data-mail-sync-state="success"]').waitFor();await draft(page,'Do not resend after reload');assert.equal(await page.locator('[data-reply-preview]').isDisabled(),true);assert.equal(sendCount(),before+1);assert.deepEqual(page.errors,[]);checks.push({unknown_stays_open:true,unknown_reload_no_resend:true});await page.close();
+   const page=await pageAt({width:390,height:844});await draft(page,'Lost send response');await approve(page);loseReply=true;const before=sendCount();await page.locator('[data-reply-send]').click();await page.waitForFunction(()=>document.querySelector('[data-reply-status]').textContent.includes('送信結果不明'));assert.equal(await page.locator('.reply-composer').isVisible(),true);assert.equal(await page.locator('[data-reply-notice]').isHidden(),true);await page.locator('[data-reply-history]').click();assert.equal(sendCount(),before+1);loseReply=false;await page.reload();await page.locator('[data-mail-sync-state="success"]').waitFor();await draft(page,'Do not resend after reload');assert.equal(await page.locator('[data-reply-preview]').isDisabled(),true);assert.equal(sendCount(),before+1);assert.deepEqual(page.errors,[]);checks.push({unknown_stays_open:true,unknown_reload_no_resend:true});await page.close();
   }
   {
    const page=await pageAt({width:1440,height:1000});await draft(page,'Reload while send response is held');await approve(page);holdSend=true;releaseSend=null;const before=sendCount();await page.locator('[data-reply-send]').click();await waitForRelease('send');await page.reload();holdSend=false;releaseSend();await page.locator('[data-mail-sync-state="success"]').waitFor();await draft(page,'Never replay after interrupted send');assert.equal(await page.locator('[data-reply-preview]').isDisabled(),true);assert.equal(sendCount(),before+1);assert.deepEqual(page.errors,[]);checks.push({send_in_flight_reload_lock_survives:true,no_automatic_resend:true});await page.close();

@@ -1578,6 +1578,7 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     });
     if (attempt) {
         attempt.reply_audit_details = auditDetails;
+        attempt.paui144_protocol = 1;
         updateDeliveryTrace(deliveryTrace, { operation_reserved_or_pending: true });
         let reservation;
         if(latestInquiry.status==='closed'){
@@ -1594,6 +1595,11 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
             if (!result) throw Error("mail_outcome_unknown");
             return finishAcceptedReply(reservation.row, result, fetchImpl);
         }
+        // A lost or negative start response must never reach the provider.
+        const started = await supabaseRequest('/rest/v1/rpc/paui144_begin_reply', {
+            method:'POST', body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_operation:attempt.operation_key})
+        }, fetchImpl);
+        if (started !== 'started') throw Error('mail_outcome_unknown');
     }
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_api_request", provider_request_started: true });
     const response = await fetchImpl("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
@@ -1628,6 +1634,22 @@ const releaseClosedReplyAfterReceipt = async (attempt,fetchImpl) => {
         method:'POST',body:JSON.stringify({p_actor:attempt.actor_id,p_case:attempt.inquiry_id,p_operation:attempt.operation_key})
     },fetchImpl);
 };
+const cancelPreparedReply = async ({ inquiryId, actorId, operationKey }, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !isUuid(actorId) || !/^[a-f0-9]{64}$/u.test(operationKey || '')) throw Error('invalid_mail_attempt');
+    const state=await supabaseRequest('/rest/v1/rpc/paui144_cancel_reply', {
+        method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_operation:operationKey})
+    },fetchImpl);
+    if (!['cancelled','unknown'].includes(state)) throw Error('mail_outcome_unknown');
+    return {state};
+};
+const preparedReplyStatus = async ({ inquiryId, actorId, operationKey }, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !isUuid(actorId) || !/^[a-f0-9]{64}$/u.test(operationKey || '')) throw Error('invalid_mail_attempt');
+    const state=await supabaseRequest('/rest/v1/rpc/paui144_reply_status', {
+        method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_operation:operationKey})
+    },fetchImpl);
+    if (!['reserved','started','cancelled','unknown'].includes(state)) throw Error('mail_outcome_unknown');
+    return {state};
+};
 const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fetch) => {
     const inquiry=await getInquiry(inquiryId, fetchImpl);
     const attempt = await readMailAttempt({ inquiryId, actorId, lookupKey }, fetchImpl);
@@ -1659,6 +1681,8 @@ module.exports.verifyReplyPreview = verifyReplyPreview;
 module.exports.replyPreviewToken = replyPreviewToken;
 module.exports.verifyPreviewToken = verifyPreviewToken;
 module.exports.reconcileReply = reconcileReply;
+module.exports.cancelPreparedReply = cancelPreparedReply;
+module.exports.preparedReplyStatus = preparedReplyStatus;
 module.exports.sendNewCommercial = sendNewCommercial;
 module.exports.projectNewCommercialDelivery = projectNewCommercialDelivery;
 module.exports.reconcileIntakeFollowUp = reconcileIntakeFollowUp;
