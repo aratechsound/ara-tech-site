@@ -122,6 +122,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
   await backgroundSyncStarted;
   try{
    await page.locator('[data-tab="estimate"]').click();
+   await page.getByText('見積・正式受注の履歴',{exact:true}).click();
    await page.getByRole('button',{name:'見積書_Gmail.pdf の拡大プレビュー',exact:true}).click();
    const preview=page.locator('dialog[open].pa-material-preview-dialog');
    await preview.getByRole('button',{name:'次のページ',exact:true}).click();
