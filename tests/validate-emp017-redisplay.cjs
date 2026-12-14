@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {createStaffFixture}=require('./helpers/emp001-staff-fixture.cjs');
+const {seal,unseal}=require('../api/_pa-staff-link-envelope.cjs');
 const hash=s=>crypto.createHash('sha256').update(s).digest('hex'),secret=()=>crypto.randomBytes(32).toString('hex');
 const checks=[];
 async function main(){const{db,actor,outsider,caseA,caseB,q}=await createStaffFixture();try{
@@ -46,6 +47,64 @@ async function main(){const{db,actor,outsider,caseA,caseB,q}=await createStaffFi
  assert.equal((await q('select pa_portal_staff_exchange($1,$2) result',[hash(closing),hash(secret())])).ok,false);assert.equal((await q('select pa_portal_staff_read($1) result',[hash(closeSession)])).ok,false);
  assert.equal(await q('select count(*) result from pa_portal_staff_links l join pa_portals p on p.id=l.portal_id where p.case_id=$1 and l.revoked_at is null',[caseA]),0);
  await assert.rejects(admin('create',secret()),/portal_not_found/);assert.equal((await token(caseB,'TECHNICAL')).token_plaintext,adminRaw);checks.push('CASE close revokes target staff URL/session; exchange/read/redisplay/create DENY; other case retained');
+ const upgrade=fs.readFileSync(path.resolve(__dirname,'../supabase/migrations/20261214100000_paui150_staff_link_encryption.sql'),'utf8');
+ await assert.rejects(db.exec(upgrade),/paui150_unrevoked_staff_link_requires_encrypted_backfill/);
+ await db.exec('rollback');
+ assert.equal((await token(caseB,'TECHNICAL')).token_plaintext,adminRaw,'guard leaves active links usable');
+ await admin('revoke',null,caseB,'TECHNICAL');
+ const legacyActive=secret(),legacySession=secret();
+ // Seed a hash-only link using the prior internal routine, as historically issued.
+ await q("select pa_portal_staff_manage_link($1,'GENERAL','create',$2,null,null,null) result",[caseB,hash(legacyActive)]);
+ assert.equal((await q('select pa_portal_staff_exchange($1,$2) result',[hash(legacyActive),hash(legacySession)])).ok,true);
+ const rowsBefore=(await db.query('select to_jsonb(l)-\'token_plaintext\' row from public.pa_portal_staff_links l order by id')).rows;
+ const sessionsBefore=(await db.query('select * from public.pa_portal_staff_sessions order by id')).rows;
+ await db.exec(upgrade);
+ assert.deepEqual((await db.query('select to_jsonb(l)-\'token_envelope\' row from public.pa_portal_staff_links l order by id')).rows,rowsBefore);
+ assert.deepEqual((await db.query('select * from public.pa_portal_staff_sessions order by id')).rows,sessionsBefore);
+ assert.equal((await q('select pa_portal_staff_read($1) result',[hash(legacySession)])).ok,true);
+ assert.equal((await q('select pa_portal_staff_exchange($1,$2) result',[hash(legacyActive),hash(secret())])).ok,true);
+ assert.equal(await q("select to_regprocedure('public.pa_portal_staff_link_token(uuid,text,uuid,text)') result"),null);
+ assert.equal(await q("select to_regprocedure('public.pa_portal_organizer_staff_manage_link(text,text,text,uuid,text,text,text,uuid,text)') result"),null);
+ assert.equal(await q("select to_regprocedure('public.pa_portal_staff_manage_link_v2(uuid,text,text,text,timestamptz,text,timestamptz,text)') result"),null);
+ process.env.PA_STAFF_LINK_KEYRING_JSON=JSON.stringify({test:secret()});
+ process.env.PA_STAFF_LINK_ACTIVE_KEY_ID='test';
+ const encryptedRaw=secret(),ciphertext=seal(encryptedRaw,caseB,'TECHNICAL',hash(encryptedRaw));
+ const adminV3=(action,tokenHash=null,envelope=null)=>q("select pa_portal_staff_manage_link_v3($1,'TECHNICAL',$2,$3,null,null,null,$4) result",[caseB,action,tokenHash,envelope]);
+ await assert.rejects(adminV3('create',hash(encryptedRaw),encryptedRaw),/invalid_token/);
+ assert.equal((await adminV3('create',hash(encryptedRaw),ciphertext)).active,true);
+ const opened=await q("select pa_portal_staff_link_envelope($1,'TECHNICAL',null,null) result",[caseB]);
+ assert.equal(unseal(opened.token_envelope,caseB,'TECHNICAL',opened.token_hash),encryptedRaw);
+ await q("select pa_portal_staff_link_envelope($1,'TECHNICAL',$2,$3) result",[caseB,opened.link_id,opened.token_hash]);
+ const audit=await q("select detail result from pa_portal_collaboration_audit where action='staff_link_redisplay' and actor_kind='ara_tech'");
+ assert.deepEqual(audit,{grade:'TECHNICAL',staff_link_id:opened.link_id});
+ assert(!JSON.stringify((await db.query('select * from pa_portal_staff_links')).rows).includes(encryptedRaw));
+ assert(!JSON.stringify(await adminV3('status')).includes(ciphertext));
+ const organizerToken=secret(),organizerSession=secret(),teamRaw=secret();
+ await q("select pa_portal_manage_link($1,'create',$2,null) result",[caseB,hash(organizerToken)]);
+ await q("select pa_portal_exchange($1,$2,now()+interval '12 hours') result",[hash(organizerToken),hash(organizerSession)]);
+ const orgV2=(action,caseId=caseB,tokenHash=null,envelope=null,link=null,expectedHash=null)=>
+  q("select pa_portal_organizer_staff_manage_link_v2($1,'GENERAL',$2,$3,null,$4,$5,$6,$7) result",
+   [hash(organizerSession),action,caseId,tokenHash,envelope,link,expectedHash]);
+ assert.equal((await orgV2('stored_token',caseA)).ok,false);
+ const teamEnvelope=seal(teamRaw,caseB,'GENERAL',hash(teamRaw));
+ assert.equal((await orgV2('rotate',caseB,hash(teamRaw),teamEnvelope)).active,true);
+ const team=await orgV2('stored_token');
+ assert.equal(unseal(team.token_envelope,caseB,'GENERAL',team.token_hash),teamRaw);
+ assert.equal((await orgV2('stored_token',caseB,null,null,team.link_id,team.token_hash)).ok,true);
+ assert.equal((await q('select pa_portal_staff_read($1) result',[hash(legacySession)])).ok,false,'rotation still revokes the old grade session');
+ await orgV2('revoke');
+ assert.equal((await orgV2('stored_token')).ok,false);
+ assert.equal((await q('select pa_portal_staff_exchange($1,$2) result',[hash(teamRaw),hash(secret())])).ok,false);
+ const orgAudit=await q("select detail result from pa_portal_collaboration_audit where action='staff_link_redisplay' and actor_kind='organizer'");
+ assert.deepEqual(orgAudit,{grade:'GENERAL',staff_link_id:team.link_id});
+ assert(!JSON.stringify((await db.query('select * from pa_portal_collaboration_audit')).rows).includes(teamEnvelope));
+ for(const role of ['anon','authenticated']){
+  assert.equal(await q("select has_function_privilege($1,'pa_portal_organizer_staff_manage_link_v2(text,text,text,uuid,text,text,text,uuid,text)','execute') result",[role]),false);
+  await db.exec('set role '+role);
+  await assert.rejects(db.query('select token_envelope from pa_portal_staff_links'),/permission denied/);
+  await db.exec('reset role');
+ }
+ checks.push('PAUI-150 guard preserves active recoverable links; successful cutover retains existing URL and session identities; encrypted shape, permissions and audit');
  console.log(JSON.stringify({pass:true,checks,production_requests:0},null,2));
-}finally{await db.close();}}
+}finally{delete process.env.PA_STAFF_LINK_KEYRING_JSON;delete process.env.PA_STAFF_LINK_ACTIVE_KEY_ID;await db.close();}}
 main().catch(e=>{console.error(JSON.stringify({failed:true,completed:checks,location:e.stack?.split('\n').slice(1,3)}));process.exitCode=1;});

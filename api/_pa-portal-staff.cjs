@@ -2,14 +2,16 @@ const crypto = require('node:crypto');
 const portal = require('./_pa-portal.cjs');
 const { getAttachmentBinary } = require('./_pa-gmail.cjs');
 const { randomSecret, sha256, SECRET, SESSION_SECONDS } = require('./_pa-portal-organizer.cjs');
+const { seal, unseal } = require('./_pa-staff-link-envelope.cjs');
 const requireSecret = value => { if (!SECRET.test(String(value || ''))) throw new Error('link_unavailable'); return String(value); };
 const serviceRpc = (name, input, fetchImpl) => portal.rpc(portal.bearerConfig().key, name, input, fetchImpl);
 const ACTIONS = ['status','redisplay','create','rotate','revoke','expiry','settings'];
 async function redisplay(rpc, caseId, grade) {
   const record = await rpc('stored_token', {});
-  if (!record?.ok || !record.token_plaintext) return { url_redisplay: false };
+  if (!record?.ok) throw new Error('staff_url_unavailable');
+  if (!record.token_envelope) return { url_redisplay: false };
   if (record.case_id !== caseId || record.grade !== grade) throw new Error('link_unavailable');
-  const secret = requireSecret(record.token_plaintext);
+  const secret = requireSecret(unseal(record.token_envelope, caseId, grade, record.token_hash));
   if (sha256(secret) !== record.token_hash) throw new Error('link_unavailable');
   // Reauthorize the same ACTIVE identity after reading its stored token.
   const checked = await rpc('stored_token', { expectedLinkId: record.link_id, expectedTokenHash: record.token_hash });
@@ -20,12 +22,12 @@ async function manageLink({ accessToken, caseId, grade, action, expiresAt, timez
   caseId = String(caseId || '').toLowerCase();
   if (!['GENERAL','TECHNICAL'].includes(grade) || !ACTIONS.includes(action)) throw new Error('invalid_staff_action');
   const rpc = (operation, extra) => operation === 'stored_token'
-    ? portal.rpc(accessToken, 'pa_portal_staff_link_token', { p_case_id: caseId, p_grade: grade, p_expected_link_id: extra.expectedLinkId || null, p_expected_token_hash: extra.expectedTokenHash || null }, fetchImpl)
-    : portal.rpc(accessToken, 'pa_portal_staff_manage_link_v2', { p_case_id: caseId, p_grade: grade, p_action: operation, p_token_hash: extra.hash || null, p_expires_at: expiresAt || null, p_timezone: timezone || null, p_event_end_at: eventEndAt || null, p_plain_token: extra.secret || null }, fetchImpl);
+    ? portal.rpc(accessToken, 'pa_portal_staff_link_envelope', { p_case_id: caseId, p_grade: grade, p_expected_link_id: extra.expectedLinkId || null, p_expected_token_hash: extra.expectedTokenHash || null }, fetchImpl)
+    : portal.rpc(accessToken, 'pa_portal_staff_manage_link_v3', { p_case_id: caseId, p_grade: grade, p_action: operation, p_token_hash: extra.hash || null, p_expires_at: expiresAt || null, p_timezone: timezone || null, p_event_end_at: eventEndAt || null, p_envelope: extra.envelope || null }, fetchImpl);
   if (action === 'redisplay') return redisplay(rpc, caseId, grade);
   const secret = ['create','rotate'].includes(action) ? randomSecret() : null;
   const hash = secret ? sha256(secret) : null;
-  const result = await rpc(action, { hash, secret });
+  const result = await rpc(action, { hash, envelope: secret ? seal(secret, caseId, grade, hash) : null });
   if (secret) return { ...result, url_redisplay: true, share_url: '/staff-portal#' + secret };
   if (action === 'status' && result.active) {
     try { return { ...result, ...await redisplay(rpc, caseId, grade) }; }
@@ -35,10 +37,12 @@ async function manageLink({ accessToken, caseId, grade, action, expiresAt, timez
 }
 async function manageOrganizerLink({ session, grade, action, caseId, portalRef }, fetchImpl = fetch) {
   if (!['GENERAL','TECHNICAL'].includes(grade) || !['status','redisplay','create','rotate','revoke'].includes(action)) throw new Error('invalid_staff_action');
-  const rpc = (operation, extra = {}) => serviceRpc('pa_portal_organizer_staff_manage_link', { p_session_hash: sha256(requireSecret(session)), p_grade: grade, p_action: operation, p_case_id: caseId || null, p_portal_ref: portalRef || null, p_token_hash: extra.hash || null, p_plain_token: extra.secret || null, p_expected_link_id: extra.expectedLinkId || null, p_expected_token_hash: extra.expectedTokenHash || null }, fetchImpl);
+  let boundCaseId = caseId || null;
+  const rpc = (operation, extra = {}) => serviceRpc('pa_portal_organizer_staff_manage_link_v2', { p_session_hash: sha256(requireSecret(session)), p_grade: grade, p_action: operation, p_case_id: boundCaseId, p_portal_ref: portalRef || null, p_token_hash: extra.hash || null, p_envelope: extra.envelope || null, p_expected_link_id: extra.expectedLinkId || null, p_expected_token_hash: extra.expectedTokenHash || null }, fetchImpl);
   const status = await rpc('status');
   if (!status?.ok) throw new Error('link_unavailable');
   const eventCase = status.case_id;
+  boundCaseId = eventCase;
   if (action === 'redisplay') return redisplay(rpc, eventCase, grade);
   if (action === 'status') {
     if (!status.active) return status;
@@ -47,7 +51,7 @@ async function manageOrganizerLink({ session, grade, action, caseId, portalRef }
   }
   const secret = ['create','rotate'].includes(action) ? randomSecret() : null;
   const hash = secret ? sha256(secret) : null;
-  const result = await rpc(action, { hash, secret });
+  const result = await rpc(action, { hash, envelope: secret ? seal(secret, eventCase, grade, hash) : null });
   if (!result?.ok) throw new Error('link_unavailable');
   return secret ? { ...result, url_redisplay: true, share_url: '/staff-portal#' + secret } : result;
 }
