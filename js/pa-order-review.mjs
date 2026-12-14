@@ -1,20 +1,37 @@
 import {renderPdfPages} from './pa-material-preview.js';
 
-export function showOrderPdf(root, blob, title, signal, {compact=true, zoomLabel='原本を拡大'}={}) {
+export function showOrderPdf(root, blob, title, signal, {confirmation=false}={}) {
   const pages=document.createElement('div');
   pages.className='pa-order-pages';
   pages.textContent='PDFを読み込んでいます…';
   root.replaceChildren(pages);
-  const heightRatio=window.matchMedia('(max-width: 760px)').matches ? 0.30 : 0.40;
-  const height=compact?Math.min(400,Math.max(150,Math.round(window.innerHeight*heightRatio))):undefined;
-  const render=()=>renderPdfPages(pages,blob,{signal,label:title,maxHeight:height}).catch(()=>{
-    if(!signal?.aborted)pages.textContent='PDFを表示できません。';
-  });
+  const narrow=window.matchMedia('(max-width: 760px)').matches;
+  const originalHeight=Math.min(540,Math.max(150,Math.round(window.innerHeight*(narrow?0.33:0.50))));
+  const render=async()=>{
+    try{
+      pages.textContent='PDFを読み込んでいます…';
+      await renderPdfPages(pages,blob,{
+        signal,label:title,
+        maxWidth:confirmation?720:undefined,
+        maxHeight:confirmation?undefined:originalHeight,
+        requiredContentPages:confirmation?2:0
+      });
+    }catch{
+      if(signal?.aborted)return;
+      const retry=document.createElement('button');
+      retry.type='button';
+      retry.className='action quiet';
+      retry.textContent='PDFの表示を再試行';
+      retry.addEventListener('click',()=>void render(),{once:true});
+      pages.replaceChildren('PDFを表示できません。',retry);
+    }
+  };
   void render();
+  if(confirmation)return;
   const zoom=document.createElement('button');
   zoom.type='button';
   zoom.className='action quiet';
-  zoom.textContent=zoomLabel;
+  zoom.textContent='原本を拡大';
   zoom.onclick=()=>{
     const dialog=document.createElement('dialog'), close=document.createElement('button');
     const large=document.createElement('div');
@@ -87,7 +104,7 @@ export function mountOrderReview(root, {model, receipt, signal, kind='email'}) {
     frame.hidden=view!=='customer';
     pages.hidden=view!=='receipt';
     if(view==='receipt'&&!pages.hasChildNodes())
-      showOrderPdf(pages,receipt,'正式受注確認書（確認用）',signal,{zoomLabel:'確認書を拡大'});
+      showOrderPdf(pages,receipt,'正式受注確認書（確認用）',signal,{confirmation:true});
   };
   const ready=event=>{
     if(event.origin===location.origin&&event.source===frame.contentWindow&&event.data?.type==='pa-contract-preview-ready')

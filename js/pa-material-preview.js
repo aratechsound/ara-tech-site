@@ -37,7 +37,23 @@ const renderPdfPage = async (pdf, pageNumber, canvas, maxCssWidth, maxCssHeight 
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
 };
 
-export async function renderPdfPages(root, blob, {signal, label = "PDF", maxHeight} = {}) {
+// The generated conditions contain printed content. Quote originals can have blank pages.
+const hasPrintedContent = (canvas) => {
+    const sample = document.createElement("canvas");
+    sample.width = 32;
+    sample.height = 32;
+    const context = sample.getContext("2d", {willReadFrequently: true});
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, sample.width, sample.height);
+    context.drawImage(canvas, 0, 0, sample.width, sample.height);
+    const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+    for (let pixel = 0; pixel < pixels.length; pixel += 4) {
+        if (Math.min(pixels[pixel], pixels[pixel + 1], pixels[pixel + 2]) < 235) return true;
+    }
+    return false;
+};
+
+export async function renderPdfPages(root, blob, {signal, label = "PDF", maxHeight, maxWidth = Infinity, requiredContentPages = 0} = {}) {
     const pdfjs = await loadPdfJs();
     if (signal?.aborted) return;
     const task = pdfjs.getDocument({data: await blob.arrayBuffer(), isEvalSupported: false});
@@ -45,14 +61,16 @@ export async function renderPdfPages(root, blob, {signal, label = "PDF", maxHeig
         const pdf = await task.promise;
         if (signal?.aborted) return;
         root.replaceChildren();
-        const width = Math.max(1, root.clientWidth - 4);
+        const width = Math.min(Math.max(1, root.clientWidth - 4), maxWidth);
         for (let number = 1; number <= pdf.numPages; number++) {
             if (signal?.aborted) return;
             const canvas = element("canvas", "pa-order-page");
             canvas.setAttribute("aria-label", `${label} ${number}ページ目`);
-            root.append(canvas);
             await renderPdfPage(pdf, number, canvas, width, maxHeight);
-            canvas.dataset.rendered='true';
+            if (signal?.aborted) return;
+            if (number <= requiredContentPages && !hasPrintedContent(canvas)) throw Error("confirmation_page_blank");
+            canvas.dataset.rendered = "true";
+            root.append(canvas);
         }
     } finally {
         await task.destroy();

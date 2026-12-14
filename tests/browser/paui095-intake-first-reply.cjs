@@ -115,6 +115,12 @@ function sentPdf(mime) {
 
 async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInvoice,armDelayedReads}){
   const caseId=inquiry.id,pdf=await PDFDocument.create();pdf.addPage().drawText('Synthetic quote JPY 110,000');
+  const evidenceDir=process.env.PAUI163_EVIDENCE_DIR;
+  const capture=async(name,locator)=>{
+    if(!evidenceDir)return;
+    if(locator)await locator.scrollIntoViewIfNeeded();
+    await page.screenshot({path:path.join(evidenceDir,name+'.png')});
+  };
   const destination=process.argv.includes('--paui134-changed-to')?'alternate-customer@example.invalid':email;
   const quote=Buffer.from(await pdf.save()),before=sent.length;
   await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
@@ -126,6 +132,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await composer.getByRole('button',{name:'見積原本を登録'}).click();
   await composer.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
   await page.locator('.pa-order-original canvas').waitFor();
+  await capture('isolated-order-normal',page.getByRole('button',{name:'正式受注確認書を確認',exact:true}));
   const zoom=page.locator('.pa-order-original').getByRole('button',{name:'原本を拡大'});
   await zoom.click();
   const enlarged=page.getByRole('dialog',{name:'今回の見積原本'});
@@ -136,10 +143,38 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   const documentDialog=page.getByRole('dialog',{name:'正式受注確認書（確認用）'});
   await direct.click();
   await documentDialog.locator('[data-order-receipt] canvas').nth(2).waitFor();
-  assert.equal(await documentDialog.locator('[data-order-receipt] canvas').count(),3);
+  const receiptPages=await documentDialog.locator('[data-order-receipt] canvas').all();
+  assert.equal(receiptPages.length,3);
+  const widthOfReceipt=(await receiptPages[0].boundingBox()).width;
+  if(page.viewportSize().width>=1200)assert(widthOfReceipt>=600,'conditions readable directly on desktop');
+  for(const receiptPage of receiptPages.slice(0,2)){
+    assert(await receiptPage.evaluate(canvas=>{
+      const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+      return pixels.some((value,index)=>index%4!==3&&value<160);
+    }),'the conditions page contains visible printed content');
+  }
   assert.equal(await composer.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
   await documentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
   assert.equal(await direct.evaluate(node=>document.activeElement===node),true);
+  if(process.argv.includes('--paui132-history-check')){
+    const blankPdf=await PDFDocument.create();
+    blankPdf.addPage();
+    blankPdf.addPage();
+    blankPdf.addPage().drawText('Synthetic estimate');
+    const blank=Buffer.from(await blankPdf.save());
+    await page.route('**/api/pa-mail?**',async route=>{
+      if(new URL(route.request().url()).searchParams.get('view')==='draft-receipt')
+        await route.fulfill({contentType:'application/pdf',body:blank});
+      else await route.fallback();
+    });
+    await direct.click();
+    const retry=documentDialog.getByRole('button',{name:'PDFの表示を再試行'});
+    await retry.waitFor();
+    assert.equal(await documentDialog.locator('[data-order-receipt] canvas').count(),0);
+    await capture('isolated-blank-result',retry);
+    await page.unroute('**/api/pa-mail?**');
+    await documentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
+  }
   const width=page.viewportSize().width;
   assert.equal(await composer.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,`editor at ${width}px`);
   if(process.argv.includes('--paui132-history-check')){
@@ -191,6 +226,13 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     {name:'試験文書.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:fs.readFileSync(path.join(root,'tests/fixtures/paui134/fixture.docx'))},
     {name:'試験表.csv',mimeType:'text/csv',buffer:Buffer.from('a,b\r\n1,2\r\n')},
     {name:'試験画像.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC','base64')}]:{name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('fixture reference')});
+  const attachmentList=composer.locator('[data-files]');
+  const extraName='監査用の追加資料.txt';
+  await composer.locator('input[name=files]').setInputFiles({name:extraName,mimeType:'text/plain',buffer:Buffer.from('remove this extra attachment')});
+  const extraFile=attachmentList.locator('li').filter({hasText:extraName});
+  await extraFile.getByRole('button',{name:extraName+'を削除'}).click();
+  assert.equal(await extraFile.count(),0);
+  await capture('isolated-mail-attachments',composer.getByRole('button',{name:'送信内容を確認'}));
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await composer.getByLabel(/原本を確認し、登録済みの税込/u).check();
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
@@ -207,6 +249,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   assert.equal(await composer.locator('[data-files] li').count(),process.argv.includes('--paui132-history-check')?6:1);
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await composer.getByRole('button',{name:'確認した内容で送信する'}).waitFor();
+  await capture('isolated-mail-send-review',composer.getByRole('button',{name:'確認した内容で送信する'}));
   if(process.argv.includes('--paui134-changed-to')){
     assert.match(await composer.innerText(),/alternate-customer@example\.invalid/u);
     assert.match(await composer.innerText(),/隔離正式受注/u);
