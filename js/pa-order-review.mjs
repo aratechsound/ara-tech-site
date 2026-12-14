@@ -5,7 +5,8 @@ export function showOrderPdf(root, blob, title, signal, {compact=true, zoomLabel
   pages.className='pa-order-pages';
   pages.textContent='PDFを読み込んでいます…';
   root.replaceChildren(pages);
-  const height=compact?Math.min(400,Math.max(160,Math.round(window.innerHeight*.40))):undefined;
+  const heightRatio=window.matchMedia('(max-width: 760px)').matches ? 0.30 : 0.40;
+  const height=compact?Math.min(400,Math.max(150,Math.round(window.innerHeight*heightRatio))):undefined;
   const render=()=>renderPdfPages(pages,blob,{signal,label:title,maxHeight:height}).catch(()=>{
     if(!signal?.aborted)pages.textContent='PDFを表示できません。';
   });

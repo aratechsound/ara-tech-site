@@ -1448,6 +1448,7 @@ async function selectCase(id,{restoreTab=false}={}){
   tab=CASE_TABS.has(priorTab)?priorTab:'overview';
   persistCaseView();const epoch=selectionEpoch;
   renderList();render();
+  if(tab==='estimate')showMobileOrderWorkspace();
   if(current().case_type==='PA_EVENT'&&['estimate','formal','invoice'].includes(tab)){
     void loadDeskCommercial(id,epoch).catch(()=>{});
   }
@@ -1564,6 +1565,10 @@ async function refresh({openCaseId,skipRecontact=false,startupTiming}={}){
   }catch(error){if(epoch!==listEpoch)return;if(!listLoading){$('manual-intake-status').textContent='同期後の再取得に失敗しました。保存済みの一覧を表示しています。更新して再確認してください。';return;}listLoading=false;cases=[];listError=error;renderList();render();}
   finally{if(epoch===listEpoch)$('refresh-cases').disabled=false;}
 }
+function showMobileOrderWorkspace(){
+  if(matchMedia('(max-width: 760px)').matches)
+    $('detail-card').scrollIntoView({block:'start'});
+}
 function setTab(name){
   if(name==='formal')name='estimate';
   if(!CASE_TABS.has(name)||!current())return;
@@ -1574,6 +1579,7 @@ function setTab(name){
   const loadCommercial=changed&&current().case_type==='PA_EVENT'&&['estimate','invoice'].includes(name);
   if(loadCommercial&&detail.deskCommercial?.state!=='loading')delete detail.deskCommercial;
   resetPrivacy();tab=name;persistCaseView();render();central.scrollTop=0;
+  if(changed&&name==='estimate')showMobileOrderWorkspace();
   if(loadCommercial)void loadDeskCommercial(selected,selectionEpoch).catch(()=>{});
   if(name==='conversation'&&changed)void syncSelectedMail();
   if(name==='conversation'&&!detail.mailCandidates)discoverMail();

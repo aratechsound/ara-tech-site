@@ -52,6 +52,7 @@ export async function renderPdfPages(root, blob, {signal, label = "PDF", maxHeig
             canvas.setAttribute("aria-label", `${label} ${number}ページ目`);
             root.append(canvas);
             await renderPdfPage(pdf, number, canvas, width, maxHeight);
+            canvas.dataset.rendered='true';
         }
     } finally {
         await task.destroy();

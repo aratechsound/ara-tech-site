@@ -153,6 +153,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     await documentDialog.locator('[data-order-receipt] canvas').nth(2).waitFor();
     const readOnly=await page.context().newPage();
     try{
+      await readOnly.setViewportSize({width:390,height:844});
       const commercialWrites=[];
       readOnly.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/api/'))commercialWrites.push(request.url());});
       await readOnly.goto(origin+'/pa-admin.html?case='+caseId+'&tab=formal&mail-view=readonly&order-review=1');
@@ -162,6 +163,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       assert(!/110,000|税込/u.test(await originalCard.innerText()));
       const thumbnail=await originalCard.locator('canvas').boundingBox();
       assert(thumbnail.height<=400);
+      assert(thumbnail.y>=0&&thumbnail.y+thumbnail.height<=readOnly.viewportSize().height,'whole original in initial mobile order view');
       const atTop=await readOnly.getByRole('button',{name:'正式受注確認書を確認',exact:true}).boundingBox();
       assert(atTop.y>=0&&atTop.y+atTop.height<=readOnly.viewportSize().height);
       const readback=readOnly.waitForResponse(response=>response.url().includes('view=draft-document')&&response.ok());

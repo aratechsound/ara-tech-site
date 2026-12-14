@@ -206,6 +206,17 @@ body:has(#detail-card) .pa-commercial-mail-review iframe {
     background: #fff;
 }
 .pa-order-editor [data-editor] button, .pa-order-editor [data-review] button { margin-block: .45rem; }
+.pa-order-editor [data-order-view] {
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 10px;
+    background: var(--pane2);
+    color: var(--fg);
+}
+.pa-order-editor [data-order-view][aria-pressed="true"] {
+    border-color: var(--blue);
+    box-shadow: inset 0 -2px var(--blue);
+}
 .pa-order-editor iframe, .pa-order-document iframe {
     box-sizing: border-box;
     width: 100%;
