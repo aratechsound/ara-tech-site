@@ -196,12 +196,12 @@ function updateFilters(){
 function visibleCases(){return sortCases(filterCases(cases,{term:$('search').value,review:$('filter').value,type:$('type-filter').value,status:$('status-filter').value,year:$('year-filter').value,step:$('step-filter').value}),$('order').value);}
 function renderList(){
   if(listLoading){caseCalendar.close();renderCounts();document.querySelector('.asidebottom').textContent='読み込み中';$('case-list').innerHTML='<div class="load-state" role="status">案件一覧を取得中…</div>';return;}
-  if(session&&!listError)caseCalendar.open(cases,appointments);
+  const list=visibleCases(),today=jstDate(),listAppointments=$('filter').value==='active'?appointments.filter(row=>!row.appointment_date||row.appointment_date>=today):appointments;
+  if(session&&!listError)caseCalendar.open(list,listAppointments);
   else caseCalendar.close();
   $('new-case').disabled=passiveMail||!session;
   renderCounts();updateFilterSummary();if(listError){document.querySelector('.asidebottom').textContent='一覧取得失敗';$('case-list').innerHTML=errorBlock(listError,'案件一覧');return;}
-  const list=visibleCases();let month='',html=appointmentError?'<div class="read-error" role="status">関連予定を取得できませんでした。案件一覧は不完全です。更新して再確認してください。</div>':'';
-  const today=jstDate(),listAppointments=$('filter').value==='active'?appointments.filter(row=>!row.appointment_date||row.appointment_date>=today):appointments;
+  let month='',html=appointmentError?'<div class="read-error" role="status">関連予定を取得できませんでした。案件一覧は不完全です。更新して再確認してください。</div>':'';
   const rows=caseListGroups(list,listAppointments);
   const byDate=$('order').value==='event';
   let precedingDate;
@@ -394,7 +394,7 @@ function persistCaseView(){
   url.searchParams.set('case',selected);
   if(tab==='overview')url.searchParams.delete('tab');
   else url.searchParams.set('tab',tab);
-  window.history.replaceState(null,'',url);
+  window.history.replaceState({...window.history.state,caseDeskRestoredSelection:true},'',url);
 }
 function conversation(c){
   const live=detail.liveMail,candidates=detail.mailCandidates;
@@ -1452,7 +1452,6 @@ async function refresh({openCaseId,skipRecontact=false}={}){
   const ownerId=session?.user?.id;
   if(!appointmentBusy)appointmentLocked=false;
   const appointmentRead=integration.readAppointments?.(ownerId).then(rows=>({rows}),()=>({error:true}))||Promise.resolve({error:true});
-  let uncheckedClosed=new Set();
   try{
     let [list,att,followups]=await Promise.allSettled([api('/data/cases'),api('/data/attention'),api('/data/closed-followups')]);
     if(epoch!==listEpoch)return;
@@ -1462,31 +1461,35 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     appointmentError=appointmentResult.error||null;
     appointments=appointmentResult.rows||[];
     const ownList=()=>epoch===listEpoch;
-    const closedIds=list.value.cases.filter(c=>c.recontact_closed_at&&c.status==='closed').map(c=>c.id);
+    const {byId,failed:summaryFailed}=await summaries;
+    if(!ownList())return;
+    const projection=(snapshot,attentionRows,followupRows)=>{
+      const progress=new Map(snapshot.progress.map(p=>[p.inquiry_id,p]));
+      const savedAttention=new Map(attentionRows.status==='fulfilled'?attentionRows.value.map(a=>[a.inquiry_id,a]):[]);
+      const savedFollowups=new Map(followupRows.status==='fulfilled'&&Array.isArray(followupRows.value)?followupRows.value.map(a=>[a.inquiry_id,a]):[]);
+      return snapshot.cases.map(c=>({...c,progress:progress.get(c.id)||null,attention:savedAttention.get(c.id)||null,
+        attentionLoaded:attentionRows.status==='fulfilled',closedFollowup:savedFollowups.get(c.id)||null,
+        commercialSummary:byId.get(c.id)||null,paymentSummaryFailed:summaryFailed||(c.case_type==='PA_EVENT'&&!byId.has(c.id))}));
+    };
+    attentionError=att.status==='rejected'?att.reason:null;
     const caseNotice=$('manual-intake-status');
+    if(followups.status!=='fulfilled'||!Array.isArray(followups.value))caseNotice.textContent='完了後の顧客対応を取得できませんでした。更新して再確認してください。';
+    cases=projection(list.value,att,followups);
+    listLoading=false;updateFilters();renderList();render();
+    const initialRequested=openCaseId||new URL(location.href).searchParams.get('case');
+    const restored=window.history.state?.caseDeskRestoredSelection||performance.getEntriesByType('navigation')[0]?.type==='reload';
+    if(initialRequested&&cases.some(c=>c.id===initialRequested)&&
+      (openCaseId||!restored||visibleCases().some(c=>c.id===initialRequested)))void selectCase(initialRequested,{restoreTab:!openCaseId});
+    const closedIds=list.value.cases.filter(c=>c.recontact_closed_at&&c.status==='closed').map(c=>c.id);
     if(!passiveMail&&!skipRecontact&&closedIds.length){
-      // Closed cases can be reopened by the pending mail check. Do not show
-      // them as settled until that check and a fresh read have completed.
-      caseNotice.textContent='終了案件の再連絡を確認中です。一覧・カレンダーは確認後に更新されます。';
-      // A direct link to a non-pending case remains usable while the complete
-      // list is loading. Keep the list, calendar and counts in loading state.
-      const requested=openCaseId||new URL(location.href).searchParams.get('case');
-      if(requested&&!closedIds.includes(requested)&&list.value.cases.some(c=>c.id===requested)){
-        const progress=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
-        const savedAttention=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
-        const savedFollowups=new Map(followups.status==='fulfilled'&&Array.isArray(followups.value)?followups.value.map(a=>[a.inquiry_id,a]):[]);
-        cases=list.value.cases.filter(c=>!closedIds.includes(c.id)).map(c=>({...c,progress:progress.get(c.id)||null,paymentSummaryFailed:true,
-          attention:savedAttention.get(c.id)||null,attentionLoaded:att.status==='fulfilled',closedFollowup:savedFollowups.get(c.id)||null}));
-        void selectCase(requested,{restoreTab:!openCaseId});
-      }
+      caseNotice.textContent+=(caseNotice.textContent?' ':'')+'終了案件の再連絡を確認中です。確認後に一覧を更新します。';
       let failed=false;
       for(let offset=0;offset<closedIds.length&&ownList();offset+=4){
         try{
           const {result}=await authenticatedMailRequest({action:'sync_recontact',case_ids:closedIds.slice(offset,offset+4)},ownList,
             {timeout:65000,caseBound:false,track:listSyncRequests});
           failed ||= !Array.isArray(result?.failed)||result.failed.length>0;
-          for(const id of Array.isArray(result?.failed)?result.failed:closedIds.slice(offset,offset+4))uncheckedClosed.add(id);
-        }catch{failed=true;for(const id of closedIds.slice(offset))uncheckedClosed.add(id);break;}
+        }catch{failed=true;break;}
       }
       if(!ownList())return;
       [list,att,followups]=await Promise.allSettled([api('/data/cases',{track:listSyncRequests}),api('/data/attention',{track:listSyncRequests}),api('/data/closed-followups',{track:listSyncRequests})]);
@@ -1501,7 +1504,7 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     const followupMap=new Map(followups.status==='fulfilled'&&Array.isArray(followups.value)?followups.value.map(a=>[a.inquiry_id,a]):[]);
     if(followups.status!=='fulfilled'||!Array.isArray(followups.value))caseNotice.textContent+=(caseNotice.textContent?' ':'')+'完了後の顧客対応を取得できませんでした。更新して再確認してください。';
     let selectedBeforeUpdate=current(),autoSelect=null;
-    const latestSelected=selectedBeforeUpdate&&list.value.cases.find(c=>c.id===selectedBeforeUpdate.id&&!uncheckedClosed.has(c.id));
+    const latestSelected=selectedBeforeUpdate&&list.value.cases.find(c=>c.id===selectedBeforeUpdate.id);
     if(selectedBeforeUpdate&&(!latestSelected||latestSelected.revision!==selectedBeforeUpdate.revision
       ||JSON.stringify(map.get(selectedBeforeUpdate.id)||null)!==JSON.stringify(selectedBeforeUpdate.progress||null))){
       const editing=Boolean(document.querySelector('dialog[open]')||appointmentEditor||detail.intakeComposer||replyState?.get().open||
@@ -1521,16 +1524,15 @@ async function refresh({openCaseId,skipRecontact=false}={}){
         }
       }
     }
-    cases=list.value.cases.filter(c=>!uncheckedClosed.has(c.id)).map(c=>selectedBeforeUpdate?.id===c.id?{...selectedBeforeUpdate,attention:attentionMap.get(c.id)||null,attentionLoaded:att.status==='fulfilled',closedFollowup:followupMap.get(c.id)||null}:({...c,progress:map.get(c.id)||null,paymentSummaryFailed:true,attention:attentionMap.get(c.id)||null,
-      attentionLoaded:att.status==='fulfilled',closedFollowup:followupMap.get(c.id)||null}));
+    cases=projection(list.value,att,followups).map(row=>selectedBeforeUpdate?.id===row.id
+      ? {...row,...selectedBeforeUpdate,attention:row.attention,attentionLoaded:row.attentionLoaded,closedFollowup:row.closedFollowup}
+      : row);
     if(selectedBeforeUpdate&&!cases.some(c=>c.id===selectedBeforeUpdate.id))cases.push(selectedBeforeUpdate);
-    const {byId,failed}=await summaries;
-    if(epoch!==listEpoch)return;
     cases=cases.map(row=>row.id===selected&&detail.deskCommercial
-      ? {...row,commercialSummary:detail.deskCommercial.value?.summary||null,paymentSummaryFailed:failed&&!detail.deskCommercial.value?.summary}
-      : {...row,commercialSummary:byId.get(row.id)||null,paymentSummaryFailed:failed||(row.case_type==='PA_EVENT'&&!byId.has(row.id))});
-    listLoading=false;updateFilters();renderList();if(!selected)render();const requested=autoSelect||openCaseId||new URL(location.href).searchParams.get('case');if(!selected&&requested&&cases.some(c=>c.id===requested))await selectCase(requested,{restoreTab:!openCaseId});
-  }catch(error){if(epoch!==listEpoch)return;listLoading=false;cases=[];listError=error;renderList();render();}
+      ? {...row,commercialSummary:detail.deskCommercial.value?.summary||row.commercialSummary,paymentSummaryFailed:row.paymentSummaryFailed&&!detail.deskCommercial.value?.summary}
+      : row);
+    listLoading=false;updateFilters();renderList();if(!selected)render();const requested=autoSelect||openCaseId;if(!selected&&requested&&cases.some(c=>c.id===requested))await selectCase(requested,{restoreTab:!openCaseId});
+  }catch(error){if(epoch!==listEpoch)return;if(!listLoading){$('manual-intake-status').textContent='同期後の再取得に失敗しました。保存済みの一覧を表示しています。更新して再確認してください。';return;}listLoading=false;cases=[];listError=error;renderList();render();}
   finally{if(epoch===listEpoch)$('refresh-cases').disabled=false;}
 }
 function setTab(name){

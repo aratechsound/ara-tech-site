@@ -120,7 +120,7 @@ export function filterCases(items,{term='',review='active',type='',status='',yea
   const q=term.toLocaleLowerCase('ja').trim();
   return items.filter(c=>(!q||[c.event_name,c.organization_name,c.customer_name,c.contact_name,c.venue,c.inquiry_number,c.case_type].join(' ').toLocaleLowerCase('ja').includes(q))
     &&(c.desk_schedule_only!==true||review==='all')
-    &&(review!=='active'||!isClosedCase(c)||paymentAttention(c).needsReview)
+    &&(review!=='active'||!isClosedCase(c)||paymentAttention(c).needsReview||closedFollowup(c)||attention(c).needsReview===true)
     &&(review!=='completed'||isClosedCase(c))
     &&(review!=='unread'||attention(c).needsReview===true)
     &&(review!=='action'||paymentAttention(c).needsReview||closedFollowup(c)||!isClosedCase(c)&&(attention(c).needsReview===true||['needs_confirmation','on_hold','follow_up_pending'].includes(c.status)||c.progress?.is_on_hold))
