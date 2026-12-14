@@ -28,6 +28,7 @@ async function benchmarkDesk(f,a,b){
    if(u.pathname==='/fixture-read'){
     const route=u.searchParams.get('path');counts[route]=(counts[route]||0)+1;
     if(route==='/data/cases') return json({ok:true,result:{cases:(await f.db.query('select * from pa_inquiries where id=any($1::uuid[])',[[a,b,active]])).rows,progress:[]}});
+    if(route==='/data/desk-commercial-summary')return json({ok:true,result:[a,b,active].map(inquiry_id=>({inquiry_id,payment_status:'paid'}))});
     if(route==='/data/desk-commercial-case/'+active)return json({ok:true,result:{state:{inquiry_id:active,revision:1},summary:{inquiry_id:active},case_status:'new_inquiry',estimates:[],offers:[],outbox:[],billings:[],confirmation_readback:'complete',confirmation_preflight:{delivery_outcome_unresolved:false}}});
     if(route==='/data/mail/'+active)return json({ok:true,result:[{inquiry_id:active,gmail_message_id:'fixture-message',gmail_thread_id:'fixture-thread',direction:'inbound',from_address:'fixture@example.invalid',subject:'Fixture',received_at:'2026-12-01T00:00:00Z',body_text:'Fixture',attachment_metadata:[]}]});
     return json({ok:true,result:[]});
@@ -49,8 +50,9 @@ async function benchmarkDesk(f,a,b){
    const notice=await page.locator('#manual-intake-status').innerText();
    if(!notice.includes('確認中'))throw Error('pending notice missing');
    if(syncDurations.length)throw Error('direct case waited for synchronization');
-   if(await page.locator('#case-list [data-case]').count())throw Error('provisional list was visible');
-   if((await page.locator('#case-summary').innerText())!=='読み込み中')throw Error('provisional count was visible');
+   if(await page.locator('#case-list [data-case="'+active+'"]').count()!==1)throw Error('saved active case was not available during sync');
+   for(const id of [a,b])if(await page.locator('#case-list [data-case="'+id+'"]').count())throw Error('closed case without saved attention flashed during sync');
+   if((await page.locator('#case-summary').innerText())==='読み込み中')throw Error('correct saved list remained blocked by sync');
    const selectedBefore=1;
    await page.locator('#refresh-cases:not([disabled])').waitFor({timeout:30000});
    const calMs=Date.now()-t;const clickable=await page.locator('#case-list [data-case]').first().isEnabled();
@@ -65,10 +67,11 @@ async function benchmarkDesk(f,a,b){
   forceFailure=true;
   await page.reload();
   await page.locator('#refresh-cases:not([disabled])').waitFor({timeout:30000});
-  await page.locator('#toggle-filters').click();
-  await page.locator('#filter').selectOption('all');
   if(await page.locator('#case-list [data-case="'+a+'"]').count())throw Error('unchecked closed case was presented as current');
   if(!(await page.locator('#manual-intake-status').innerText()).includes('確認できませんでした'))throw Error('failed sync notice missing');
+  await page.locator('#toggle-filters').click();
+  await page.locator('#filter').selectOption('all');
+  if(await page.locator('#case-list [data-case="'+a+'"]').count()!==1)throw Error('history was lost after sync failure');
   forceFailure=false;
   await page.goto(`http://127.0.0.1:${server.address().port}/pa-admin.html?case=${active}`);
   await page.locator('[data-action="case-basics"]').waitFor({timeout:30000});
