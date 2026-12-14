@@ -158,6 +158,11 @@ body:has(#detail-card) .pa-commercial-mail-review iframe {
 .pa-order-original h3, .pa-order-filename { margin: 0 0 6px; }
 .pa-order-filename { color: var(--muted); }
 .pa-order-original-pages > button { margin-bottom: 8px; }
+@media (min-width: 761px) {
+    .pa-order-original { position: relative; }
+    .pa-order-original h3, .pa-order-original .pa-order-filename { padding-right: 8rem; }
+    .pa-order-original-pages > button:first-child { position: absolute; top: 12px; right: 12px; margin: 0; }
+}
 .pa-order-document {
     box-sizing: border-box;
     width: min(94vw, 960px);
