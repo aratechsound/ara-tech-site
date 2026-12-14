@@ -109,6 +109,7 @@ const root=path.resolve(__dirname,'..');
   });
   await page.reload();await page.locator('[data-case="'+C+'"]').click();
   await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
+  await page.getByText('見積・正式受注の履歴',{exact:true}).click();
   await page.getByText('Fixture sent estimate',{exact:true}).waitFor();
   assert((await page.locator('#detail-card').innerText()).includes('宛先 fixture@example.invalid'));
   assert.deepEqual(errors,[]);
