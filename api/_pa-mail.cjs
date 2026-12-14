@@ -169,9 +169,25 @@ const buildCustomerHtml = (body) => {
         ? LINE_GUIDE_WITH_REFERENCE
         : LINE_GUIDE_WITHOUT_REFERENCE;
     const content = stripTrailingBlock(normalized, footerText);
+    const formatLine = (line) => {
+        const marker = /^確認ページ：(.+)$/u.exec(line)?.[1];
+        if (!marker) return linkifyHtmlLine(line);
+        let href;
+        if (marker === "発行時に正式URLが入ります") href = "#formal-order-customer-preview";
+        else {
+            try {
+                const origin = new URL(process.env.PA_PUBLIC_ORIGIN || SITE_URL).origin;
+                const url = new URL(marker);
+                if (url.origin === origin && url.protocol === "https:" && url.pathname === "/pa-contract.html"
+                    && !url.search && /^#[a-f0-9]{64}$/u.test(url.hash)) href = url.href;
+            } catch { /* Keep the existing text presentation for any other URL. */ }
+        }
+        if (!href) return linkifyHtmlLine(line);
+        return `<a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 18px;border-radius:8px;background:#006fd6;color:#fff;font-weight:700;text-decoration:none;">正式受注の内容を確認する</a>`;
+    };
     const contentHtml = content
         .split(/\n{2,}/gu)
-        .map((paragraph) => `<p style="margin:0 0 18px;line-height:1.8;">${paragraph.split("\n").map(linkifyHtmlLine).join("<br>")}</p>`)
+        .map((paragraph) => `<p style="margin:0 0 18px;line-height:1.8;">${paragraph.split("\n").map(formatLine).join("<br>")}</p>`)
         .join("");
 
     return `<!doctype html>

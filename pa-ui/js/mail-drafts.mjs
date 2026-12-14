@@ -38,7 +38,8 @@ export function createMailDraftStore(storage) {
               || !stored.files.every(validInfo)) return null;
             return {
               recipient: draftText(stored.recipient, 320), subject: draftText(stored.subject, 240), body: draftText(stored.body, 20000),
-              cc: draftText(stored.cc, 10000), attachments: [], missingAttachments: stored.files, persisted: true
+              cc: draftText(stored.cc, 10000), documentFingerprint: draftText(stored.documentFingerprint, 64),
+              attachments: [], missingAttachments: stored.files, persisted: true
             };
           } catch {
             return null;
@@ -48,7 +49,7 @@ export function createMailDraftStore(storage) {
           const files = [...draft.attachments.map(attachmentInfo), ...draft.missingAttachments];
           const saved = {
             recipient:draftText(draft.recipient, 320), subject:draftText(draft.subject, 240), body:draftText(draft.body, 20000),
-            cc:draftText(draft.cc, 10000), files
+            cc:draftText(draft.cc, 10000), documentFingerprint: draftText(draft.documentFingerprint, 64), files
           };
           let persisted = false;
           try {

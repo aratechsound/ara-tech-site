@@ -37,6 +37,27 @@ const renderPdfPage = async (pdf, pageNumber, canvas, maxCssWidth, maxCssHeight 
     await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
 };
 
+export async function renderPdfPages(root, blob, {signal, label = "PDF"} = {}) {
+    const pdfjs = await loadPdfJs();
+    if (signal?.aborted) return;
+    const task = pdfjs.getDocument({data: await blob.arrayBuffer(), isEvalSupported: false});
+    try {
+        const pdf = await task.promise;
+        if (signal?.aborted) return;
+        root.replaceChildren();
+        const width = Math.max(200, root.clientWidth - 4);
+        for (let number = 1; number <= pdf.numPages; number++) {
+            if (signal?.aborted) return;
+            const canvas = element("canvas", "pa-order-page");
+            canvas.setAttribute("aria-label", `${label} ${number}ページ目`);
+            root.append(canvas);
+            await renderPdfPage(pdf, number, canvas, width);
+        }
+    } finally {
+        await task.destroy();
+    }
+}
+
 const decodeImage = async (blob) => {
     if (typeof createImageBitmap === "function") {
         try { return await createImageBitmap(blob); } catch { /* Fall through to the data URL decoder for browser-specific formats. */ }

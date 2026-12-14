@@ -138,3 +138,41 @@ body:has(#detail-card) .pa-commercial-mail-review iframe {
     .pa-confirmation-preview__email { height: 520px; }
     .pa-confirmation-final-dialog__actions { flex-direction: column-reverse; }
 }
+.pa-order-editor, .pa-order-original, .pa-order-composer-host, .pa-order-readonly {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+.pa-order-editor form, .pa-order-editor .field, .pa-order-editor fieldset {
+    min-width: 0;
+    max-width: 100%;
+}
+.pa-order-editor input:not([type="checkbox"]), .pa-order-editor textarea {
+    box-sizing: border-box;
+    max-width: 100%;
+    width: 100%;
+}
+.pa-order-editor textarea { resize: vertical; }
+.pa-order-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pa-order-pages { display: grid; justify-items: center; min-width: 0; gap: 1rem; }
+.pa-order-pages canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    background: #fff;
+}
+.pa-order-editor [data-editor] button, .pa-order-editor [data-review] button { margin-block: .45rem; }
+.pa-order-editor iframe, .pa-order-readonly iframe {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 65vh;
+    border: 1px solid var(--line, #55657c);
+    background: white;
+}
+.pa-order-zoom {
+    box-sizing: border-box;
+    width: min(96vw, 1100px);
+    max-height: 90vh;
+    overflow: auto;
+}
+.pa-order-zoom > button { position: sticky; top: 0; z-index: 1; }

@@ -1,5 +1,6 @@
 import { createMaterialPreview } from "./pa-material-preview.js";
 import { openCommercialComposer, openConfirmationComposer } from "./pa-confirmation-composer.mjs";
+import { mountOrderReview, showOrderPdf } from "./pa-order-review.mjs";
 import { PAYMENT_METHOD_LABELS, billingPayments } from "./pa-payment-display.mjs";
 import {
     DELIVERY_SCOPE,
@@ -665,21 +666,42 @@ const openConfirmationPreview = async (context, issuedConfirmation = null, repla
 
 export const openConfirmationPreviewForCurrentCase = () => openConfirmationPreview(activeWorkspaceContext);
 
-const openFormalComposer = (context,data,current) => openConfirmationComposer({
+const readOrder = async (context,view,fields={},binary=false) => {
+    const {caseId,token}=await caseAccess(context);
+    const query=new URLSearchParams({surface:'commercial',view,case_id:caseId,...fields});
+    const response=await fetch('/api/pa-mail?'+query,{headers:{Authorization:`Bearer ${token}`},
+        cache:'no-store',signal:context.signal});
+    if(binary&&response.ok)return response.blob();
+    const payload=await response.json();
+    if(!response.ok||!payload.ok)throw Error(payload.code||'commercial_request_failed');
+    return payload.result;
+};
+
+const orderReads=context=>({
+    document:()=>readOrder(context,'draft-document'),
+    receipt:fingerprint=>readOrder(context,'draft-receipt',{document_fingerprint:fingerprint},true)
+});
+
+const openFormalComposer = (context,data,current,host,onRegistered,registerOnly=false) => openConfirmationComposer({
     context:{...context,case:{...context.case,email:data.confirmation_preflight?.recipient || context.case.email}},
     estimate:current ? {...current,original_filename:data.documents.find(item=>item.id===current.document_id)?.original_filename} : null,
-    registerEstimate:async({file,amount})=>{
+    registerEstimate:async({file,amount,verifyAmount})=>{
         const payload=await filePayload(file);
         if(context.signal?.aborted||context.getCurrentCase()?.id!==context.case.id)throw Error('case_changed');
         const result=await api(context,'issue_estimate',{
-            ...payload,filename:file.name,expected_revision:data.state.revision,expected_current:null,
+            ...payload,filename:file.name,expected_revision:data.state.revision,expected_current:data.state.current_estimate_revision_id||null,
             operation_id:crypto.randomUUID(),document_id:crypto.randomUUID(),amount_minor:amount,currency:'JPY',tax_basis:'tax_included',
+            ...(verifyAmount&&{verify_original_amount:true}),
             conditions:{source:'owner_direct_confirmation_preparation'},source_kind:'managed_send',source_sent_at:null,
             confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,body:'正式受注確認で提示する見積書原本です。',cc_addresses:[]
         });
         if(result.outbox_id)throw Error('unexpected_estimate_delivery');
-        return result;
+        return {...result,amount_minor:amount,currency:'JPY'};
     },
+    order:host?{host,...orderReads(context),extract:async file=>api(context,'estimate_amount_preview',await filePayload(file)),
+        materials:(data.related_materials||[]).filter(item=>item.mime_type==='application/pdf'&&item.open_capability),
+        material:item=>materialBlob(context,item),
+        onRegistered,registerOnly}:null,
     preview:payload=>api(context,'confirmation_draft_preview',payload),
     send:payload=>api(context,'issue_draft_confirmation_and_send',payload)
 });
@@ -768,8 +790,44 @@ export async function renderDeskConfirmationActions(root, context) {
         const current = data.estimates.find(estimate => estimate.id === data.state.current_estimate_revision_id);
         const unresolved = data.confirmation_preflight?.delivery_outcome_unresolved;
         status.textContent = confirmationDisplayState(confirmation).label;
+        const showOriginal=(estimate,filename,blob)=>{
+            if(!context.inlineOrder)return;
+            root.querySelector('.pa-order-original')?.remove();
+            const original=element('section','pa-order-original');
+            const title=element('h3','',`今回の見積 第${estimate.revision_number}版`);
+            const pdfRoot=element('div','pa-order-original-pages','見積原本を読み込んでいます…');
+            original.append(title,element('p','',`${filename||'原本名未取得'} ／ ${(context.privacy?.money||money)(estimate.amount_minor,estimate.currency)}（税込）`),pdfRoot);
+            status.after(original);
+            if(blob)showOrderPdf(pdfRoot,blob,'今回の見積原本',context.signal);
+            else if(filename)void context.readOrderOriginal(estimate.document_id).then(bytes=>{
+                if(!context.signal.aborted)showOrderPdf(pdfRoot,bytes,'今回の見積原本',context.signal);
+            }).catch(()=>{pdfRoot.textContent='見積原本を取得できません。';});
+            else pdfRoot.textContent='原本との紐付けを取得できません。';
+        };
+        if(current)showOriginal(current,data.documents.find(row=>row.id===current.document_id)?.original_filename);
+        if(context.readOnly){
+            if(current&&readback==='complete'&&!accepted&&!active&&unresolved===false){
+                const previewHost=element('div','pa-order-readonly');
+                let reviewController;
+                context.signal.addEventListener('abort',()=>reviewController?.abort(),{once:true});
+                const open=button('正式受注確認書（確認用）を開く',async()=>{
+                    open.disabled=true;
+                    try{
+                        const reads=orderReads(context),model=await reads.document(),receipt=await reads.receipt(model.fingerprint);
+                        if(context.signal.aborted)return;
+                        previewHost.innerHTML='<div class="inlinebtns"><button type="button" data-order-view="customer">顧客の確認画面</button><button type="button" data-order-view="receipt">確認書PDF</button></div><div data-order-email-panel hidden><iframe data-order-email sandbox=""></iframe><button type="button" data-open-order-customer>顧客の確認画面</button></div><iframe data-order-customer title="顧客の確認画面"></iframe><div data-order-receipt></div>';
+                        reviewController?.abort();
+                        reviewController=new AbortController();
+                        mountOrderReview(previewHost,{model,receipt,signal:reviewController.signal,kind:'receipt'});
+                    }catch{if(!context.signal.aborted)previewHost.textContent='確認用の書類を準備できません。案件の情報と見積の状態をご確認ください。';}
+                    finally{open.disabled=false;}
+                },'action quiet');
+                root.append(open,previewHost);
+            }
+            return;
+        }
         if (accepted) renderReceiptDelivery(root, context, receiptDelivery);
-        if (["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
+        if (context.editingRestricted||["closed", "cancelled", "declined", "schedule_unavailable", "on_hold"].includes(data.case_status)) {
             status.textContent = "終了・保留中の案件では正式受注確認を操作できません。";
             return;
         }
@@ -795,6 +853,17 @@ export async function renderDeskConfirmationActions(root, context) {
         }
         const actions = element("div", "inlinebtns");
         const action = (label, run) => actions.append(button(label, run, "action blue"));
+        const inlineHost=context.inlineOrder?element('div','pa-order-composer-host'):null;
+        const draftEstimate=data.state.estimate_change_state==='ready'?current:null;
+        const editOrder=(registerOnly=false)=>{
+            if(inlineHost?.firstElementChild){inlineHost.scrollIntoView({block:'nearest'});return;}
+            openFormalComposer(context,data,registerOnly?null:draftEstimate,inlineHost,async(estimate,file)=>{
+                showOriginal(estimate,file.name,file);
+                status.textContent='見積原本登録済み';
+                await context.refreshOrderReadback();
+            },registerOnly);
+            inlineHost?.scrollIntoView({block:'nearest'});
+        };
         actions.append(button("送信済みメールから見積を登録",recover,"action quiet"));
         let estimateBusy = false;
         const estimateAction = registerOnly => async () => {
@@ -815,19 +884,25 @@ export async function renderDeskConfirmationActions(root, context) {
         };
         if (!active && (!current?.delivery || ["sent", "cancelled"].includes(current.delivery.state))) {
             action("見積書PDFを送る", () => openEstimateComposer(context,data,current));
-            action("見積原本を登録（送信しない）", estimateAction(true));
+            if(!context.inlineOrder||current)action("見積原本を登録（送信しない）",
+                context.inlineOrder?()=>editOrder(true):estimateAction(true));
         }
         if (!current) {
             status.textContent = "正規見積が未登録です。";
-            if (!active) action("正式受注確認へ進む", () => openFormalComposer(context,data,null));
+            if (!active) action(context.inlineOrder?'見積を選ぶ':"正式受注確認へ進む",()=>editOrder());
             root.append(actions);
+            if(inlineHost)root.append(inlineHost);
             return;
         }
         if (current.delivery?.state === "sent") status.textContent += " / 見積書送信済み";
         if (!active) {
-            action("正式受注確認へ進む", () => openFormalComposer(context,data,current));
+            action(context.inlineOrder&&!draftEstimate?'改訂見積を選ぶ':"正式受注確認へ進む",()=>editOrder());
             if (current.delivery?.state === "sent") {
-                action("正式受注確認を発行準備", () => openConfirmationPreview(context));
+                if(context.inlineOrder){
+                    const recovery=element('details','group'),label=element('summary','','発行済み・旧手順の確認');
+                    recovery.append(label,button('正式受注確認を発行準備',()=>openConfirmationPreview(context),'action quiet'));
+                    root.append(recovery);
+                }else action("正式受注確認を発行準備", () => openConfirmationPreview(context));
             }
         } else if (active.estimate_revision_id === current.id) {
             if (delivery?.state === "queued" && Date.parse(active.expires_at) > Date.now()) {
@@ -856,6 +931,7 @@ export async function renderDeskConfirmationActions(root, context) {
             }
         }
         if (actions.childElementCount) root.append(actions);
+        if(inlineHost)root.append(inlineHost);
     } catch {
         if (!context.signal.aborted) status.textContent = "正式受注確認の状態を取得できません。状態を再取得してください。";
     }

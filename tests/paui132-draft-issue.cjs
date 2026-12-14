@@ -46,6 +46,22 @@ async function main() {
     const service=createService({fetchImpl,...(providerTest ? {} : {sendTransport})});
     const input={case_id:f.inquiryId,recipient:'changed@example.invalid',subject:'変更件名',body:'自由本文',
       attachments:[{filename:'資料.txt',mime_type:'text/plain',data:Buffer.from('reference').toString('base64url')}]};
+    if(process.env.PAUI162_DOCUMENT_PREVIEW){
+      const model=await service.confirmationDraftDocument(input);
+      const quote=await PDFDocument.load(f.quote);
+      const receipt=await service.confirmationDraftReceipt({...input,document_fingerprint:model.fingerprint});
+      assert.equal((await PDFDocument.load(receipt.bytes)).getPageCount(),quote.getPageCount()+2);
+      assert.deepEqual(model.customer_snapshot.related_documents,[]);
+      assert.equal(model.estimate.sha256,crypto.createHash('sha256').update(f.quote).digest('hex'));
+      const again=await service.confirmationDraftDocument(input);
+      assert.equal(again.fingerprint,model.fingerprint);
+      await assert.rejects(service.confirmationDraftReceipt({...input,document_fingerprint:'0'.repeat(64)}),/stale_confirmation_preview/u);
+      if(model.amount_extraction.status==='HIGH_CONFIDENCE')
+        assert.equal(model.amount_extraction.amount_minor,model.estimate.amount_minor);
+      else await assert.rejects(service.confirmationDraftPreview({...input,document_fingerprint:model.fingerprint}),/estimate_amount_review_required/u);
+      input.document_fingerprint=model.fingerprint;
+      input.amount_confirmed=true;
+    }
     const preview=await service.confirmationDraftPreview(input,f.actor);
     const op=crypto.randomUUID(), issue={...input,preview_fingerprint:preview.fingerprint,operation_id:op};
     for (const change of [{recipient:'other@example.invalid'},{subject:'変更後'},{body:'変更後'}, {attachments:[]},

@@ -117,15 +117,51 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   const caseId=inquiry.id,pdf=await PDFDocument.create();pdf.addPage().drawText('Synthetic quote JPY 110,000');
   const destination=process.argv.includes('--paui134-changed-to')?'alternate-customer@example.invalid':email;
   const quote=Buffer.from(await pdf.save()),before=sent.length;
-  await page.getByRole('button',{name:'正式受注',exact:true}).click();
-  await page.getByRole('button',{name:'正式受注の操作',exact:true}).click();
-  await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
-  const composer=page.getByRole('dialog',{name:'正式受注メールを作成'});
+  await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
+  await page.getByRole('button',{name:'見積を選ぶ',exact:true}).click();
+  const composer=page.locator('.pa-order-editor');
   await composer.getByLabel('見積PDF原本').setInputFiles({name:'隔離見積書 日本語.pdf',mimeType:'application/pdf',buffer:quote});
+  await composer.locator('[data-amount-status]').getByText(/金額を一つに特定できません/u).waitFor();
   await composer.getByLabel('税込見積金額（円）').fill('110000');
-  await composer.getByLabel('PDF原本と税込金額が一致することを確認しました').check();
   await composer.getByRole('button',{name:'見積原本を登録'}).click();
   await composer.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
+  await page.locator('.pa-order-original canvas').waitFor();
+  const zoom=page.locator('.pa-order-original').getByRole('button',{name:'原本を拡大'});
+  await zoom.click();
+  const enlarged=page.getByRole('dialog',{name:'今回の見積原本'});
+  await enlarged.locator('canvas').waitFor();
+  await enlarged.getByRole('button',{name:'閉じる'}).click();
+  assert.equal(await zoom.evaluate(node=>node===document.activeElement),true);
+  await composer.getByRole('button',{name:'正式受注確認書（確認用）を開く'}).click();
+  await composer.locator('[data-order-receipt] canvas').nth(2).waitFor();
+  assert.equal(await composer.locator('[data-order-receipt] canvas').count(),3);
+  assert.equal(await composer.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
+  await composer.getByRole('button',{name:'編集に戻る'}).click();
+  const width=page.viewportSize().width;
+  assert.equal(await composer.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,`editor at ${width}px`);
+  if(process.argv.includes('--paui132-history-check')){
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await composer.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,'editor at 390px');
+    await page.locator('.pa-order-original canvas').scrollIntoViewIfNeeded();
+    assert.equal(await page.locator('.pa-order-original canvas').evaluate(node=>node.getBoundingClientRect().width<=innerWidth),true);
+    const documentResponse=page.waitForResponse(response=>response.url().includes('view=draft-document')&&response.ok());
+    await composer.getByRole('button',{name:'正式受注確認書（確認用）を開く'}).click();
+    const documentVersion=(await (await documentResponse).json()).result.fingerprint;
+    await composer.locator('[data-order-receipt] canvas').nth(2).waitFor();
+    const readOnly=await page.context().newPage();
+    try{
+      const commercialWrites=[];
+      readOnly.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/api/'))commercialWrites.push(request.url());});
+      await readOnly.goto(origin+'/pa-admin.html?case='+caseId+'&tab=formal&mail-view=readonly');
+      const readback=readOnly.waitForResponse(response=>response.url().includes('view=draft-document')&&response.ok());
+      await readOnly.getByRole('button',{name:'正式受注確認書（確認用）を開く'}).click();
+      assert.equal((await (await readback).json()).result.fingerprint,documentVersion);
+      await readOnly.locator('[data-order-receipt] canvas').nth(2).waitFor();
+      assert.deepEqual(commercialWrites,[]);
+    }finally{await readOnly.close();}
+    await page.setViewportSize({width,height:900});
+    await composer.getByRole('button',{name:'編集に戻る'}).click();
+  }
   assert.equal(sent.length,before);
   await composer.getByLabel('To',{exact:true}).fill(destination);
   await composer.getByLabel('件名',{exact:true}).fill('隔離正式受注');
@@ -136,16 +172,34 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     {name:'試験表.csv',mimeType:'text/csv',buffer:Buffer.from('a,b\r\n1,2\r\n')},
     {name:'試験画像.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgqP8PAAIBAX+15rfNAAAAAElFTkSuQmCC','base64')}]:{name:'追加資料.txt',mimeType:'text/plain',buffer:Buffer.from('fixture reference')});
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
+  await composer.getByLabel(/原本を確認し、登録済みの税込/u).check();
+  await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await composer.getByText('確認リンクは発行時に自動で入ります。').waitFor();
+  const emailContent=composer.frameLocator('[data-order-email]');
+  await emailContent.getByText('隔離試験の正式受注内容',{exact:true}).waitFor();
+  assert.match(await composer.locator('[data-order-email]').getAttribute('srcdoc'),/ara-tech-line-official-qr\.png/u);
+  await emailContent.locator('a[href="#formal-order-customer-preview"]').click();
+  const customerPreview=composer.frameLocator('[data-order-customer]');
+  await customerPreview.locator('#agree:disabled').waitFor({state:'visible'});
+  assert.equal(await customerPreview.locator('#submit').isDisabled(),true);
+  await composer.getByRole('button',{name:'編集に戻る'}).click();
+  assert.equal(await composer.getByLabel('本文',{exact:true}).inputValue(),'隔離試験の正式受注内容');
+  assert.equal(await composer.locator('[data-files] li').count(),process.argv.includes('--paui132-history-check')?6:1);
+  await composer.getByRole('button',{name:'送信内容を確認'}).click();
+  await composer.getByRole('button',{name:'確認した内容で送信する'}).waitFor();
   if(process.argv.includes('--paui134-changed-to')){
     assert.match(await composer.innerText(),/alternate-customer@example\.invalid/u);
     assert.match(await composer.innerText(),/隔離正式受注/u);
-    assert.match(await composer.innerText(),/隔離試験の正式受注内容/u);
   }
-  await composer.getByLabel('宛先・件名・本文・添付・見積を確認しました').check();
+  assert.equal(sent.length,before);
   await composer.getByRole('button',{name:'確認した内容で送信する'}).click();
   await composer.getByText(/送信済みです|送信しました/u).waitFor({timeout:30000}).catch(async error=>{console.error('formal composer diagnostic:',JSON.stringify({count:await composer.count(),sent:sent.length,visibleText:(await page.locator('body').innerText()).slice(-3500)}));throw error;});
   assert.equal(sent.length,before+1);assert.equal(sent.at(-1).recipient,destination);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
+  const htmlPart=/Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/u.exec(sent.at(-1).mime);
+  const deliveredHtml=Buffer.from(htmlPart[1],'base64').toString('utf8');
+  assert.match(deliveredHtml,/ara-tech-logo-horizontal-white\.png/u);
+  assert.match(deliveredHtml,/ara-tech-line-official-qr\.png/u);
+  assert.match(deliveredHtml,/隔離試験の正式受注内容/u);
   if(process.argv.includes('--paui132-history-check')){
     const [job]=await rows("select id,provider_message_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
     const indexed=await rows('select inquiry_id,gmail_message_id,gmail_thread_id,to_addresses,attachment_metadata from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[caseId,job.provider_message_id]);
@@ -304,7 +358,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   const quote = Buffer.from(await pdf.save());
   const mainThread = sent.at(-1).threadId;
   const click = (name, scope = page) => scope.getByRole('button', { name, exact: true }).click();
-  const tab = async (name, action) => { await click(name); await click(action); };
+  const tab = async (name, action) => { if(name==='正式受注'||name==='見積')await click('見積・正式受注');else {await click(name);await click(action);} };
   const listCase=page.locator('[data-case="'+caseId+'"]');
   const caseRead=origin+'/api/pa-mail?surface=commercial&view=case&case_id='+caseId;
   const transact=(data,token='fixture-admin')=>page.request.post(origin+'/api/pa-mail?surface=commercial',{
@@ -333,11 +387,13 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   await reviewPdf(page, '見積書', quote, '隔離見積書 日本語.pdf');
   await page.getByText(/見積書送信済み/u).waitFor();
   await listCase.getByText('見積 第1版',{exact:true}).waitFor();
+  await page.getByText('見積・正式受注の履歴',{exact:true}).click();
   await page.locator('#estimate-commercial').getByText('第1版（現行）',{exact:false}).waitFor();
   assert.equal(sent.length, 4);
   assert.equal(sent.at(-1).threadId, mainThread);
   assert.deepEqual(sentPdf(sent.at(-1).mime), quote);
 
+  await page.getByText('発行済み・旧手順の確認',{exact:true}).click();
   await click('正式受注確認を発行準備');
   let review = page.locator('.pa-confirmation-preview-dialog');
   await review.locator('.pa-confirmation-preview__fingerprint').waitFor();
@@ -467,6 +523,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
   await page.reload();
   await listCase.getByText('見積 第1版 / 同意 第1版',{exact:true}).waitFor();
   const acceptedLabel='顧客同意済み / 見積 第1版';
+  await page.getByText('見積・正式受注の履歴',{exact:true}).click();
   await page.locator('#estimate-commercial').getByText(acceptedLabel,{exact:true}).waitFor();
   const inspector=page.locator('#inspector');
   if(await inspector.isVisible())await inspector.getByText(acceptedLabel,{exact:true}).waitFor();
@@ -983,6 +1040,12 @@ async function main() {
       if (url.pathname === '/api/pa-workspace-read') {
         assert.equal(request.method, 'GET');
         const workspacePath=url.searchParams.get('path');
+        if(workspacePath?.startsWith('/data/document/')){
+          const [, , , caseId, documentId]=workspacePath.split('/');
+          const file=await commercialService.document(caseId,documentId);
+          response.writeHead(200,{'content-type':file.mime_type});
+          return response.end(file.bytes);
+        }
         if(/^\/data\/mail-(?:intake-)?attachment(?:-download)?\//.test(workspacePath||'')){
           if(request.headers.authorization==='Bearer fixture-admin')request.headers.authorization='Bearer '+readonlyToken;
           return readonlyHandler(request,response);
@@ -996,7 +1059,9 @@ async function main() {
         if(gate){delayedReads.delete(workspacePath);gate.snapshot=result;gate.start();await gate.released;gate.finish();if(workspacePath.endsWith('/audit'))return jsonAdapter(response).status(503).json({ok:false,code:'fixture_delayed_read_failed'});}
         return jsonAdapter(response).json({ ok: true, result });
       }
-      const file = path.resolve(root, '.' + decodeURIComponent(url.pathname));
+      const pdfAsset = /^\/pdfjs\/(pdf(?:\.worker)?\.min\.mjs)$/u.exec(url.pathname);
+      const file = pdfAsset ? path.join(root,'node_modules/pdfjs-dist/legacy/build',pdfAsset[1])
+        : path.resolve(root, '.' + decodeURIComponent(url.pathname));
       if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
         response.writeHead(404); return response.end();
       }
@@ -1108,11 +1173,12 @@ async function main() {
       const desk=await commercialService.deskCase(caseId);
       if(process.argv.includes('--paui137-missing-date')||process.argv.includes('--paui137-missing-venue')){
         if(process.argv.includes('--paui137-missing-date')){assert.equal(desk.confirmation_preflight.event_date,null);assert.equal(desk.confirmation_preflight.payment_due_date,null);}
-        await page.getByRole('button',{name:'正式受注',exact:true}).click();await page.getByRole('button',{name:'正式受注の操作',exact:true}).click();
-        await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
-        const composer=page.getByRole('dialog',{name:'正式受注メールを作成'}),pdf=await PDFDocument.create();pdf.addPage().drawText('Synthetic quote');
+        await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
+        await page.getByRole('button',{name:'見積を選ぶ',exact:true}).click();
+        const composer=page.locator('.pa-order-editor'),pdf=await PDFDocument.create();pdf.addPage().drawText('Synthetic quote');
         await composer.getByLabel('見積PDF原本').setInputFiles({name:'合成見積.pdf',mimeType:'application/pdf',buffer:Buffer.from(await pdf.save())});
-        await composer.getByLabel('税込見積金額（円）').fill('110000');await composer.getByLabel('PDF原本と税込金額が一致することを確認しました').check();
+        await composer.locator('[data-amount-status]').getByText(/金額を一つに特定できません/u).waitFor();
+        await composer.getByLabel('税込見積金額（円）').fill('110000');
         await composer.getByRole('button',{name:'見積原本を登録'}).click();await composer.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
         const estimatePreview=await page.evaluate(async({caseId,recipient})=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{authorization:'Bearer fixture-admin','content-type':'application/json'},body:JSON.stringify({action:'estimate_draft_preview',case_id:caseId,recipient,subject:'合成見積',body:'合成内容',attachments:[]})});return {status:r.status,body:await r.json()};},{caseId,recipient:email});
         assert.equal(estimatePreview.status,200,JSON.stringify(estimatePreview.body));

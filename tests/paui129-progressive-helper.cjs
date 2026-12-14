@@ -152,17 +152,15 @@ async function benchmarkDesk(f,a,b){
   await page.goto(`http://127.0.0.1:${server.address().port}/pa-admin.html?case=${active}`);
   await page.locator('[data-action="case-basics"]').waitFor({timeout:30000});
   await page.locator('[data-tab="estimate"]').click();
-  await page.locator('[data-action="commercial-actions"]').click();
-  await page.getByRole('button',{name:'見積原本を登録（送信しない）'}).click();
-  const commercialDialog=page.locator('dialog[open].pa-commercial-dialog');
-  await commercialDialog.locator('[name="amount"]').fill('10000');
-  await commercialDialog.locator('[name="file"]').setInputFiles({name:'fixture.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 fixture')});
+  await page.getByRole('button',{name:'見積を選ぶ',exact:true}).click();
+  const commercialDialog=page.locator('.pa-order-editor');
+  await commercialDialog.getByLabel('本文',{exact:true}).fill('unsent commercial fixture');
   await f.db.query('update pa_inquiries set revision=revision+1 where id=$1',[active]);
   await page.locator('#refresh-cases:not([disabled])').waitFor({timeout:30000});
   if(!(await page.locator('#manual-intake-status').innerText()).includes('別の操作で更新'))throw Error('commercial conflict was not flagged');
-  if(await commercialDialog.locator('[name="amount"]').inputValue()!=='10000')throw Error('commercial draft was discarded');
+  if(await commercialDialog.getByLabel('本文',{exact:true}).inputValue()!=='unsent commercial fixture')throw Error('commercial draft was discarded');
   const previousOtherApi=counts.otherApi||0;
-  await commercialDialog.locator('button[type="submit"]').click();
+  await commercialDialog.getByRole('button',{name:'送信内容を確認',exact:true}).click();
   if((counts.otherApi||0)!==previousOtherApi)throw Error('conflicting commercial action dispatched');
   console.log('PAUI129_STARTUP_BENCH '+JSON.stringify(results));
  }finally{await browser?.close();await new Promise(r=>server.close(r));await f.db.query('delete from pa_inquiries where id=$1',[active]);}

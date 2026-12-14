@@ -833,7 +833,7 @@ function estimateCommercial(c, section='estimate'){
       ${pair('旧予約確定日',String(progress.booking_confirmed_on).slice(0,10))}
       ${summary.accepted_contract_id?'':'<p class="hint">送信済み見積の原本と顧客の回答を照合してください。新しい正式受注確認が必要な場合は、正式受注の操作から顧客本人へ確認を依頼できます。</p>'}
     </div>`:'';
-    if(section==='formal')return pair('現行見積',estimateVersion(summary.current_estimate_version))+pair('正式受注',formalOrderReadback(c,summary))+legacyEvidence+
+    if(section==='formal')return legacyEvidence+
       `<div class="group"><h2 class="sectiontitle">正式確認の履歴</h2>${confirmationHistory}</div>`;
     return pair('現行見積',estimateVersion(summary.current_estimate_version))+pair('正式受注',formalOrderReadback(c,summary))+
       `<div class="tablewrap"><table class="table"><thead><tr><th>見積版 / 発行</th><th>送達</th></tr></thead><tbody>${estimates.map(e=>`<tr><td>${tx(estimateVersion(e.revision_number))}${e.id===summary.current_estimate_revision_id?'（現行）':''} / ${tx(date(e.issued_at))}</td><td>${tx(e.delivery?labels[e.delivery.state]||e.delivery.state:'登録済み / 送信記録なし')}</td></tr>`).join('')||'<tr><td colspan="2">保存済み見積なし</td></tr>'}</tbody></table></div>`;
@@ -845,10 +845,15 @@ function sentEstimateHistory(){
     (s.unknown?.length?'<div class="read-error">紐付け不明 '+s.unknown.length+'スレッド / 自動確定しません</div>':''));
 }
 function estimate(c){
-  return `<h2 class="sectiontitle">見積</h2>${commercialControls(c,'見積・正式受注の操作')}<div class="group"><h2 class="sectiontitle">登録済み見積の原本</h2><div id="estimate-original-grid" class="material-grid"></div></div><div id="estimate-commercial">${estimateCommercial(c)}</div><div class="inlinebtns" style="margin-top:12px">${button('再送・失効','resend','quiet',true)}</div><div class="group"><h2 class="sectiontitle">Gmail送信済み見積（過去履歴・正式登録未照合）</h2><p class="hint">期限切れを含む過去資料です。有効性は未確認。現行見積への登録・有効化は行いません。</p><div id="sent-estimate-history">${sentEstimateHistory()}</div><div id="sent-estimate-grid" class="material-grid"></div></div><p class="hint">商務取得不能時は「契約なし」「未送信」と判定しません。</p>`;
-}
-function formal(c){
-  return `<h2 class="sectiontitle">正式受注</h2>${commercialControls(c,'正式受注の操作')}<div id="formal-commercial">${estimateCommercial(c,'formal')}</div><div class="group"><h2 class="sectiontitle">確認に紐付く見積原本</h2><div id="commercial-original-grid" class="material-grid"></div></div><p class="hint">商務取得不能時は「契約なし」「未送信」と判定しません。</p>`;
+  return `<h2 class="sectiontitle">見積・正式受注</h2>
+    ${c.case_type==='PA_EVENT'?'<div id="commercial-actions-host"></div>':''}
+    <details class="group" id="order-history"><summary>見積・正式受注の履歴</summary>
+    <div id="estimate-commercial">${estimateCommercial(c)}</div><div id="formal-commercial">${estimateCommercial(c,'formal')}</div>
+    <div id="estimate-original-grid" class="material-grid"></div>
+    <h3 class="sectiontitle">Gmail送信済み見積</h3>
+    <p class="hint">過去の送信履歴です。現行見積としての有効性は個別にご確認ください。</p>
+    <div id="sent-estimate-history">${sentEstimateHistory()}</div><div id="sent-estimate-grid" class="material-grid"></div>
+    ${button('再送・失効','resend','quiet',true)}</details>`;
 }
 async function openDeskCommercial(){
   const c=current(),epoch=selectionEpoch,owner=session?.user?.id;
@@ -873,6 +878,10 @@ async function openDeskCommercial(){
     const renderActions=activeTab==='invoice'?renderDeskBillingActions:renderDeskConfirmationActions;
     await renderActions(panel,{
       case:c, signal:controller.signal, getCurrentCase:()=>stillCurrent()?current():null,
+      inlineOrder:activeTab==='estimate',readOnly:passiveMail,
+      editingRestricted:isClosedCase(c)||c.status==='on_hold'||c.progress?.is_on_hold,
+      readOrderOriginal:documentId=>api('/data/document/'+c.id+'/'+documentId,{blob:true}),
+      refreshOrderReadback:()=>loadDeskCommercial(c.id,epoch,{force:true}),
       confirmationDraft:mailDrafts.forCase(owner,c.id,'confirmation'),
       estimateDraft:mailDrafts.forCase(owner,c.id,'estimate'),
       invoiceDraft:mailDrafts.forCase(owner,c.id,'invoice'),
@@ -900,7 +909,11 @@ async function openDeskCommercial(){
         if(!closed&&stillCurrent())await openDeskCommercial();
       }
     });
-  }catch{if(stillCurrent())panel.textContent=label+'を開けませんでした。もう一度お試しください。';}
+  }catch{if(stillCurrent()){
+    panel.textContent=label+'を開けませんでした。';
+    const retry=document.createElement('button');retry.type='button';retry.textContent='再取得';
+    retry.onclick=()=>void openDeskCommercial();panel.append(retry);
+  }}
   finally{operation.loading=false;}
 }
 async function reloadBilledCase(id,epoch){
@@ -1196,15 +1209,8 @@ function renderEstimateOriginals(){
   const state=detail.commercial;
   if(state?.state!=='ready'){host.innerHTML=state?.state==='error'?errorBlock(state.error,'見積原本'):'<div class="load-state">見積原本を取得中…</div>';return;}
   const snapshot=state.value,estimates=snapshot.estimates||[],summary=detail.deskCommercial?.value?.summary;
-  const formalDocumentIds=new Set();
-  for(const offer of [...(snapshot.offers||[]),...(snapshot.contracts||[])]){
-    const documentId=offer.snapshot?.estimate?.document_id;
-    if(documentId)formalDocumentIds.add(documentId);
-    const revision=estimates.find(row=>row.id===offer.estimate_revision_id);
-    if(revision?.document_id)formalDocumentIds.add(revision.document_id);
-  }
   const invoiceDocumentIds=new Set((snapshot.billings||[]).map(row=>row.invoice_document_id).filter(Boolean));
-  const items=commercialMaterials(snapshot).filter(item=>section==='estimate'?estimates.some(estimate=>estimate.document_id===item.asset_id):section==='formal'?formalDocumentIds.has(item.asset_id):invoiceDocumentIds.has(item.asset_id)).map(item=>{
+  const items=commercialMaterials(snapshot).filter(item=>section==='estimate'?estimates.some(estimate=>estimate.document_id===item.asset_id):invoiceDocumentIds.has(item.asset_id)).map(item=>{
     const estimate=estimates.find(row=>row.document_id===item.asset_id),labels=[];
     const delivery=detail.deskCommercial?.value?.estimates?.find(row=>row.id===estimate?.id)?.delivery;
     if(estimate?.id===summary?.current_estimate_revision_id)labels.push('現行');
@@ -1233,6 +1239,8 @@ function conversationScrollContainer(){
 }
 function render(){
   const intakeFocus = detail.intakeComposer?.contains(document.activeElement) ? document.activeElement : null;
+  const orderFocus = detail.commercialPanel?.panel.contains(document.activeElement) ? document.activeElement : null;
+  const previousOrderHistory=$('order-history')?.open;
   const readingConversation=tab==='conversation'&&central.querySelector('.mail-list');
   const scrollContainer=readingConversation?conversationScrollContainer():null;
   const savedScroll=scrollContainer?.scrollTop||0;
@@ -1245,9 +1253,12 @@ function render(){
   resetPrivacy();disposePreviews();renderHeader();renderInspector();
   const c=current();if(!c){delete central.dataset.caseTab;central.innerHTML=pendingAppointmentDate&&!passiveMail?`<div class="group"><h2>予定を追加する案件を選択</h2><select id="appointment-case-choice"><option value="">案件を選択</option>${cases.map(item=>`<option value="${escape(item.id)}">${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('')}</select></div>`:'<div class="empty-state">案件を選択すると、保存済みの実案件情報を表示します。</div>';return;}
   central.dataset.caseTab=tab;
-  const html=({overview,conversation,schedule,estimate,formal,invoice,documents,history}[tab]||overview)(c);
+  const html=({overview,conversation,schedule,estimate,invoice,documents,history}[tab]||overview)(c);
   central.innerHTML='<div id="delivery-warning">'+deliveryWarning(c)+'</div>'+html;
   if(detail.commercialPanel) ($('commercial-actions-host')||central).append(detail.commercialPanel.panel);
+  else if(tab==='estimate'&&$('commercial-actions-host'))void openDeskCommercial();
+  if(tab==='estimate'&&previousOrderHistory!==undefined)$('order-history').open=previousOrderHistory;
+  orderFocus?.focus({preventScroll:true});
   if(tab==='documents')renderGallery();
   if(tab==='estimate'&&!detail.sentEstimates)loadSurface('sentEstimates','/data/sent-estimates/'+selected,selectionEpoch);
   if(tab==='conversation'){
@@ -1263,7 +1274,7 @@ function render(){
     intakeFocus?.focus({preventScroll:true});
   }
   if(tab==='estimate')renderSentEstimateGallery();
-  if(['estimate','formal','invoice'].includes(tab))renderEstimateOriginals();
+  if(['estimate','invoice'].includes(tab))renderEstimateOriginals();
 }
 async function loadDeskCommercial(id,epoch,{force=false}={}){
   if(epoch!==selectionEpoch||id!==selected)throw new ReadFailure('case_changed',409);
@@ -1289,12 +1300,13 @@ async function loadDeskCommercial(id,epoch,{force=false}={}){
     renderList();
     renderHeader();
     renderInspector();
-    const panel=tab==='estimate'?$('estimate-commercial'):tab==='formal'?$('formal-commercial'):tab==='invoice'?$('invoice-commercial'):null;
+    const panel=tab==='estimate'?$('estimate-commercial'):tab==='invoice'?$('invoice-commercial'):null;
     if(panel){
       resetPrivacy();
       panel.innerHTML=tab==='invoice'?invoiceCommercial(current()):estimateCommercial(current(),tab);
+      if(tab==='estimate'&&$('formal-commercial'))$('formal-commercial').innerHTML=estimateCommercial(current(),'formal');
     }
-    if(['estimate','formal','invoice'].includes(tab))renderEstimateOriginals();
+    if(['estimate','invoice'].includes(tab))renderEstimateOriginals();
     if(detail.deskCommercial.state==='error')throw detail.deskCommercial.error;
     return value;
   })();
@@ -1429,7 +1441,8 @@ async function selectCase(id,{restoreTab=false}={}){
     else cases=cases.filter(c=>c.id!==caseReadConflict.id);
   }
   caseReadConflict=null;
-  const priorTab=restoreTab?new URL(location.href).searchParams.get('tab'):null;
+  const requestedTab=restoreTab?new URL(location.href).searchParams.get('tab'):null;
+  const priorTab=requestedTab==='formal'?'estimate':requestedTab;
   ++selectionEpoch;abortRequests();clearDetail();appointmentEditor=null;selected=id;replyState.setCase(id);
   tab=CASE_TABS.has(priorTab)?priorTab:'overview';
   persistCaseView();const epoch=selectionEpoch;
@@ -1531,7 +1544,7 @@ async function refresh({openCaseId,skipRecontact=false,startupTiming}={}){
           attention:attentionMap.get(latestSelected.id)||null,attentionLoaded:att.status==='fulfilled'}:null};
         caseNotice.textContent+=(caseNotice.textContent?' ':'')+'選択中の案件が別の操作で更新されました。入力内容を保持しています。最新情報を確認してください。';
         const view=document.createElement('button');view.type='button';view.dataset.caseConflictView='true';view.textContent='最新情報を確認';view.addEventListener('click',showCaseConflictLatest);caseNotice.append(' ',view);
-        const dialog=document.querySelector('dialog[open]');
+        const dialog=document.querySelector('dialog[open], .pa-order-editor');
         if(dialog&&!dialog.querySelector('[data-case-conflict]')){
           const notice=document.createElement('p');notice.dataset.caseConflict='true';notice.setAttribute('role','alert');
           notice.textContent='別の操作で更新されました。入力内容は保持されます。保存を停止しています。';
@@ -1551,12 +1564,13 @@ async function refresh({openCaseId,skipRecontact=false,startupTiming}={}){
   finally{if(epoch===listEpoch)$('refresh-cases').disabled=false;}
 }
 function setTab(name){
+  if(name==='formal')name='estimate';
   if(!CASE_TABS.has(name)||!current())return;
   const changed=tab!==name;
   if(changed&&tab==='conversation'){detail.intakeComposer?.cancelPreview();replyState.returnToEdit();}
   if(changed){htmlView.close();caseBasicsEditor.close();scheduleLinkEditor.close();detail.scheduleMailController?.abort();}
   if(changed&&detail.commercialPanel){detail.commercialPanel.controller.abort();delete detail.commercialPanel;}
-  const loadCommercial=changed&&current().case_type==='PA_EVENT'&&['estimate','formal','invoice'].includes(name);
+  const loadCommercial=changed&&current().case_type==='PA_EVENT'&&['estimate','invoice'].includes(name);
   if(loadCommercial&&detail.deskCommercial?.state!=='loading')delete detail.deskCommercial;
   resetPrivacy();tab=name;persistCaseView();render();central.scrollTop=0;
   if(loadCommercial)void loadDeskCommercial(selected,selectionEpoch).catch(()=>{});

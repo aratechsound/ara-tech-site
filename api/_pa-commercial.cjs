@@ -109,7 +109,7 @@ const SAFE = new Set([
   'case_not_ready_to_close', 'invoice_not_sent', 'payment_balance_not_zero',
   'reopen_reason_required', 'case_reopen_not_allowed', 'mail_adapter_not_configured', 'fake_adapter_requires_local_db',
   'outbox_key_not_configured', 'outbox_secret_invalid', 'invalid_commercial_request',
-  'invalid_reply_cc', 'invalid_estimate_recovery', 'amount_extraction_mismatch', 'idempotency_payload_mismatch',
+  'invalid_reply_cc', 'invalid_estimate_recovery', 'amount_extraction_mismatch', 'estimate_amount_review_required', 'idempotency_payload_mismatch',
   'invalid_confirmation_identity', 'invalid_confirmation_recipient', 'invalid_confirmation_body', 'invalid_reply_attachment', 'reply_attachments_too_large', 'invalid_header', 'invalid_body', 'pa_only_operation', 'confirmation_read_unavailable',
   'estimate_correction_reason_required', 'estimate_not_recoverable', 'estimate_already_corrected',
   'invalid_confirmation_reminder', 'confirmation_not_remindable',
@@ -718,9 +718,55 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       p_activate:input.activate===true,p_carry_confirmation:input.carry_confirmation===true});
   }
 
+
+  function draftCustomerSnapshot(inquiry,estimate,documentRow,quoteBytes,agreement,mode,replaceOfferId=null,issuedDraft=false) {
+    const contactName = String(inquiry.contact_name || inquiry.customer_name || '').trim();
+    const organization = String(inquiry.organization_name || '').trim();
+    const customerDisplay = [organization, contactName].filter(Boolean).join(' ');
+    return {
+      snapshot_schema_version: FORMAL_SNAPSHOT_VERSION,
+      presentation_version: 5,
+      preview_mode: 'pre_issue',
+      confirmation_mode: mode,
+      case: {
+        event_name: String(inquiry.event_name || '').trim(), event_date: String(inquiry.event_date || ''),
+        event_time: String(inquiry.event_time || '').trim() || null, venue: String(inquiry.venue || '').trim(),
+        service_scope: String(inquiry.request_summary || '').trim(),
+        ...(!issuedDraft&&{requested_services:Array.isArray(inquiry.requested_services)
+          ? inquiry.requested_services.map(item=>String(item||'').trim()).filter(Boolean) : []})
+      },
+      customer: { organization: organization || null, department: null, contact_name: contactName, display_name: customerDisplay },
+      estimate: {
+        estimate_id: estimate.id, revision_number: Number(estimate.revision_number), amount_minor: Number(estimate.amount_minor),
+        currency: estimate.currency, original_filename: documentRow.original_filename, document_id: documentRow.id,
+        mime_type: documentRow.mime_type, sha256: documentRow.sha256,
+        sent_at: estimate.delivery?.state === 'sent' ? estimate.delivery.sent_at || estimate.delivery.finished_at || null : null
+      },
+      terms: agreement,
+      issuance: { issued_at: null, expires_at: null },
+      acceptance: { confirmer_name: '', confirmed_at: null, agreed: false },
+      customer_acknowledgement: {
+        estimate_revision_id: estimate.id, amount_minor: Number(estimate.amount_minor),
+        source: replaceOfferId ? 'owner_confirmation_replacement_preview' : 'owner_pre_issue_preview',
+        ...(replaceOfferId ? { replaced_offer_id: replaceOfferId } : {})
+      },
+      conditions: estimate.conditions_snapshot || {},
+      event_name: String(inquiry.event_name || '').trim(), event_date: String(inquiry.event_date || ''),
+      recipient: String(inquiry.email || '').trim(), customer_name: customerDisplay, confirmer_name: contactName,
+      amount: Number(estimate.amount_minor), amount_minor: Number(estimate.amount_minor), currency: estimate.currency,
+      estimate_revision_id: estimate.id, estimate_revision_number: Number(estimate.revision_number), estimate_sha256: documentRow.sha256,
+      order_scope: { performance_time: String(inquiry.event_time || '').trim(), venue: String(inquiry.venue || '').trim(), services: String(inquiry.request_summary || '').trim() },
+      request_summary: String(inquiry.request_summary || '').trim(), payment_due_date: agreement.payment_due_date,
+      payment_summary: agreement.payment_summary, payment_terms: agreement.payment_terms,
+      cancellation_terms: agreement.cancellation_terms, cancellation_bands: agreement.cancellation_bands,
+      business_terms: agreement.business_terms, other_terms_sections: agreement.other_terms_sections,
+      terms_text: agreement.terms_text, quote: { filename: documentRow.original_filename, mime_type: documentRow.mime_type, sha256: documentRow.sha256, size: quoteBytes.length },
+      related_documents: []
+    };
+  }
   // Draft rendering is read-only and cannot authorize issue or dispatch. The
   // selected quote is loaded by case/revision, never accepted from the client.
-  async function confirmationDraftAuthority(input, purpose='confirmation') {
+  async function readConfirmationDraft(input, purpose='confirmation') {
     const caseId = uuid(input.case_id);
     const [current, inquiry] = await Promise.all([snapshot(caseId), mail.getInquiry(caseId, fetchImpl)]);
     requirePaCase(inquiry);
@@ -737,21 +783,65 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const original = await document(caseId, estimate.document_id);
     if (original.mime_type !== 'application/pdf') throw Error('document_identity_mismatch');
     await pdf.validatePdf(original.bytes, pdf.sha(original.bytes));
+    const agreement = purpose==='confirmation'?termsForIssue(text(inquiry.event_date,10)):null;
+    const customerSnapshot = agreement ? draftCustomerSnapshot(inquiry,estimate,{
+      id:estimate.document_id,original_filename:original.filename,mime_type:original.mime_type,sha256:pdf.sha(original.bytes)
+    },original.bytes,agreement,DIRECT_CONFIRM_WITH_ESTIMATE,null,true) : null;
+    const documentFingerprint = customerSnapshot ? pdf.sha(Buffer.from(canonical({
+      snapshot:customerSnapshot, case_revision:inquiry.updated_at||null, state_revision:Number(current.state.revision),
+      receipt_template:pdf.RECEIPT_V41_TEMPLATE_SHA, customer_template:CUSTOMER_CONFIRMATION_TEMPLATE_VERSION
+    }),'utf8')) : null;
+    return {caseId,current,inquiry,estimate,original,agreement,customerSnapshot,documentFingerprint};
+  }
+
+  async function verifyDraftAmount(draft,confirmed) {
+    const amount=await estimateAmount.extractEstimateAmount(draft.original.bytes);
+    if(amount.status==='HIGH_CONFIDENCE'){
+      if(amount.amount_minor!==Number(draft.estimate.amount_minor))throw Error('amount_extraction_mismatch');
+    }else if(confirmed!==true)throw Error('estimate_amount_review_required');
+    return amount;
+  }
+  async function confirmationDraftDocument(input) {
+    const draft=await readConfirmationDraft(input);
+    const amount=await estimateAmount.extractEstimateAmount(draft.original.bytes);
+    return {fingerprint:draft.documentFingerprint, customer_snapshot:draft.customerSnapshot,
+      estimate:draft.customerSnapshot.estimate,amount_extraction:amount};
+  }
+  async function confirmationDraftReceipt(input) {
+    const draft=await readConfirmationDraft(input);
+    if(draft.documentFingerprint!==input.document_fingerprint)throw Error('stale_confirmation_preview');
+    const file=await createReceipt(draft.customerSnapshot,draft.original.bytes);
+    return {bytes:file.bytes,filename:'正式受注確認書_確認用.pdf',mime_type:'application/pdf'};
+  }
+  async function estimateAmountPreview(input) {
+    requirePaCase(await mail.getInquiry(uuid(input.case_id),fetchImpl));
+    const bytes=Buffer.from(text(input.content_base64,2100000),'base64');
+    if(bytes.length>1500000)throw Error('invalid_estimate');
+    await pdf.validatePdf(bytes,text(input.sha256,64));
+    return estimateAmount.extractEstimateAmount(bytes);
+  }
+
+  async function confirmationDraftAuthority(input, purpose='confirmation') {
+    const authority=await readConfirmationDraft(input,purpose);
+    const {caseId,current,inquiry,estimate,original,agreement,customerSnapshot,documentFingerprint}=authority;
+    if(input.document_fingerprint!=null&&input.document_fingerprint!==documentFingerprint)throw Error('stale_confirmation_preview');
+    if(purpose==='confirmation'&&input.document_fingerprint)await verifyDraftAmount(authority,input.amount_confirmed);
     const draft = prepareCommercialDraft({ purpose, caseId, estimateId: estimate.id, documentId: estimate.document_id,
       estimateSha256: pdf.sha(original.bytes), recipient: input.recipient, subject: input.subject, body: input.body,
       quote: { filename: original.filename, mime_type: original.mime_type, data: original.bytes.toString('base64url') },
       additionalAttachments: input.attachments });
     const body = mail.normalizeCustomerBody(purpose==='confirmation'?draft.bodyTemplate.replace('{{CONFIRMATION_URL}}', CONFIRMATION_URL_PLACEHOLDER):draft.bodyTemplate);
-    const agreement = purpose==='confirmation'?termsForIssue(text(inquiry.event_date, 10)):null;
     const estimateDeliveryIds=purpose==='estimate'?current.outbox.filter(job=>job.job_kind==='estimate'&&job.aggregate_id===estimate.id).map(job=>job.id).sort():null;
     const formalOfferIds=purpose==='confirmation'?current.offers.map(offer=>offer.id).sort():null;
     const binding = { draft: draft.fingerprint, case_revision: inquiry.updated_at || null,
       state_revision: Number(current.state.revision), estimate_revision_number: Number(estimate.revision_number),
       estimate_amount_minor: Number(estimate.amount_minor), conditions: estimate.conditions_snapshot || {},
-      ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{formal_offer_ids:formalOfferIds}),terms: agreement, rendered_body: body };
+      ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{formal_offer_ids:formalOfferIds}),terms: agreement, rendered_body: body,
+      ...(input.document_fingerprint && {document_fingerprint:documentFingerprint,amount_confirmed:input.amount_confirmed===true}) };
     const preview = { preview_kind: 'draft_read_only', send_authorized: false,
       fingerprint: pdf.sha(Buffer.from(canonical(binding), 'utf8')), recipient: draft.recipient,
       subject: draft.subject, body, html: mail.buildCustomerHtml(body), attachments: draft.manifest,
+      ...(customerSnapshot&&{customer_snapshot:customerSnapshot,document_fingerprint:documentFingerprint}),
       estimate: { id: estimate.id, document_id: estimate.document_id, revision_number: Number(estimate.revision_number),
         amount_minor: Number(estimate.amount_minor), original_filename:original.filename,sha256: draft.manifest[0].sha256 },
       terms:agreement?{cancellation_terms:agreement.cancellation_terms,payment_terms:agreement.payment_terms,payment_due_date:agreement.payment_due_date}:null };
@@ -896,9 +986,16 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         ...(job?.state==='sent'?await projectSentConfirmation(job,actor):{})};
     }
     const ready = await issuedConfirmationAuthority({case_id:input.case_id,offer_id:issued.id},actor);
+    const reviewedDocument = reviewed.preview.customer_snapshot;
+    const issuedDocument = ready.offer.snapshot;
+    const documentFields = ['case','customer','estimate','quote','conditions','related_documents'];
+    const differs = input.document_fingerprint && (
+      documentFields.some(key=>canonical(issuedDocument[key])!==canonical(reviewedDocument[key])) ||
+      Object.entries(issuedDocument.terms).some(([key,value])=>canonical(value)!==canonical(reviewedDocument.terms[key]))
+    );
     if (ready.email.recipient !== reviewed.preview.recipient || ready.email.subject !== reviewed.preview.subject
       || ready.email.body !== reviewed.preview.body || canonical(ready.authority.attachments) !== canonical(reviewed.draft.manifest.slice(1).map(({role,...item})=>item))
-      || ready.offer.estimate_revision_id !== reviewed.estimate.id) throw Error('stale_confirmation_preview');
+      || ready.offer.estimate_revision_id !== reviewed.estimate.id || differs) throw Error('stale_confirmation_preview');
     const sent = await dispatch({case_id:input.case_id,offer_id:issued.id,job_id:issued.outbox_id,preview_fingerprint:ready.fingerprint},actor);
     return {id:issued.id,outbox_id:issued.outbox_id,...sent};
   }
@@ -984,48 +1081,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const email = await confirmationMailPreview({ caseId: safeCaseId, actor, body: previewBody, attachments: confirmationAttachment, contentOnly: true });
     if (emailAddress(email.recipient) !== emailAddress(inquiry.email)) throw Error('invalid_contract');
     if (mode === DIRECT_CONFIRM_WITH_ESTIMATE && email.gmail_thread_id !== current.confirmation_preflight.gmail_thread_id) throw Error('invalid_contract');
-    const contactName = String(inquiry.contact_name || inquiry.customer_name || '').trim();
-    const organization = String(inquiry.organization_name || '').trim();
-    const customerDisplay = [organization, contactName].filter(Boolean).join(' ');
-    const customerSnapshot = {
-      snapshot_schema_version: FORMAL_SNAPSHOT_VERSION,
-      presentation_version: 5,
-      preview_mode: 'pre_issue',
-      confirmation_mode: mode,
-      case: {
-        event_name: String(inquiry.event_name || '').trim(), event_date: String(inquiry.event_date || ''),
-        event_time: String(inquiry.event_time || '').trim() || null, venue: String(inquiry.venue || '').trim(),
-        service_scope: String(inquiry.request_summary || '').trim(),
-        requested_services: Array.isArray(inquiry.requested_services) ? inquiry.requested_services.map((item) => String(item || '').trim()).filter(Boolean) : []
-      },
-      customer: { organization: organization || null, department: null, contact_name: contactName, display_name: customerDisplay },
-      estimate: {
-        estimate_id: estimate.id, revision_number: Number(estimate.revision_number), amount_minor: Number(estimate.amount_minor),
-        currency: estimate.currency, original_filename: documentRow.original_filename, document_id: documentRow.id,
-        mime_type: documentRow.mime_type, sha256: documentRow.sha256,
-        sent_at: estimate.delivery?.state === 'sent' ? estimate.delivery.sent_at || estimate.delivery.finished_at || null : null
-      },
-      terms: agreement,
-      issuance: { issued_at: null, expires_at: null },
-      acceptance: { confirmer_name: '', confirmed_at: null, agreed: false },
-      customer_acknowledgement: {
-        estimate_revision_id: estimate.id, amount_minor: Number(estimate.amount_minor),
-        source: replaceOfferId ? 'owner_confirmation_replacement_preview' : 'owner_pre_issue_preview',
-        ...(replaceOfferId ? { replaced_offer_id: replaceOfferId } : {})
-      },
-      conditions: estimate.conditions_snapshot || {},
-      event_name: String(inquiry.event_name || '').trim(), event_date: String(inquiry.event_date || ''),
-      recipient: String(inquiry.email || '').trim(), customer_name: customerDisplay, confirmer_name: contactName,
-      amount: Number(estimate.amount_minor), amount_minor: Number(estimate.amount_minor), currency: estimate.currency,
-      estimate_revision_id: estimate.id, estimate_revision_number: Number(estimate.revision_number), estimate_sha256: documentRow.sha256,
-      order_scope: { performance_time: String(inquiry.event_time || '').trim(), venue: String(inquiry.venue || '').trim(), services: String(inquiry.request_summary || '').trim() },
-      request_summary: String(inquiry.request_summary || '').trim(), payment_due_date: agreement.payment_due_date,
-      payment_summary: agreement.payment_summary, payment_terms: agreement.payment_terms,
-      cancellation_terms: agreement.cancellation_terms, cancellation_bands: agreement.cancellation_bands,
-      business_terms: agreement.business_terms, other_terms_sections: agreement.other_terms_sections,
-      terms_text: agreement.terms_text, quote: { filename: documentRow.original_filename, mime_type: documentRow.mime_type, sha256: documentRow.sha256, size: quoteBytes.length },
-      related_documents: []
-    };
+    const customerSnapshot = draftCustomerSnapshot(inquiry,estimate,documentRow,quoteBytes,agreement,mode,replaceOfferId);
     const authority = {
       preview_version: PRE_ISSUE_PREVIEW_VERSION,
       confirmation_mode: mode,
@@ -1223,6 +1279,12 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     if (preparationMode === DIRECT_CONFIRM_WITH_ESTIMATE && (input.source_kind !== 'managed_send' || input.source_sent_at)) throw Error('invalid_estimate');
     const bytes = Buffer.from(text(input.content_base64, 8000000), 'base64');
     await pdf.validatePdf(bytes, text(input.sha256, 64));
+    if(input.verify_original_amount===true){
+      if(preparationMode!==DIRECT_CONFIRM_WITH_ESTIMATE)throw Error('invalid_estimate');
+      const extracted=await estimateAmount.extractEstimateAmount(bytes);
+      if(extracted.status==='HIGH_CONFIDENCE'&&extracted.amount_minor!==Number(input.amount_minor))
+        throw Error('amount_extraction_mismatch');
+    }
     const body = text(input.body, 20000);
     const attachment = pdfAttachment(input.filename, bytes);
     const operationId = uuid(input.operation_id);
@@ -2038,7 +2100,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   });
 
   return {
-    snapshot, deskSummaries, deskCase, document, paymentBasisSnapshot, registerInvoiceBasis, confirmationDraftPreview, estimateDraftPreview, queueEstimateDraftAndSend, invoiceDraftPreview, queueInvoiceDraftAndSend, issueDraftConfirmation, issueDraftConfirmationAndSend, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, applyBillingChange, recordRefund, recordCancellationSettlement, dispatch,
+    snapshot, deskSummaries, deskCase, document, paymentBasisSnapshot, registerInvoiceBasis, confirmationDraftPreview, confirmationDraftDocument, confirmationDraftReceipt, estimateAmountPreview, estimateDraftPreview, queueEstimateDraftAndSend, invoiceDraftPreview, queueInvoiceDraftAndSend, issueDraftConfirmation, issueDraftConfirmationAndSend, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, applyBillingChange, recordRefund, recordCancellationSettlement, dispatch,
     selectPaymentBasis:(input,actor)=>rpc('paui133_select_payment_basis',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_source_kind:text(input.source_kind,20),p_source_id:uuid(input.source_id),p_expected_document:uuid(input.document_id),p_expected_amount:integer(input.amount_minor,1),p_carry_confirmation:input.carry_confirmation===true}),
     confirmPaymentBasis:(input,actor)=>rpc('paui133_confirm_payment',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_method:text(input.method,20),p_payment_date:text(input.payment_date,10,true)||null,p_review_reason:text(input.review_reason,2000,true)||null}),
     cancelPaymentConfirmation:(input,actor)=>rpc('paui133_cancel_payment_confirmation',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_reason:text(input.reason,2000)}),

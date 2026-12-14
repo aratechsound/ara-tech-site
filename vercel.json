@@ -17,7 +17,8 @@
       "maxDuration": 60
     },
     "api/pa-mail.js": {
-      "regions": ["hnd1"]
+      "regions": ["hnd1"],
+      "includeFiles": "{api/contract-fonts/**,api/contract-assets/pa-receipt-v4-1-template.pdf,img/ara-tech-logo-horizontal-white.png}"
     }
   },
   "rewrites": [

@@ -10,7 +10,7 @@ const canReopenPaidCase = actorId => {
 const ACTIONS = new Set([
   'issue_direct_confirmation_and_send', 'issue_draft_confirmation', 'issue_draft_confirmation_and_send', 'estimate_draft_preview', 'queue_estimate_draft_and_send',
   'payment_basis_snapshot','select_payment_basis','confirm_payment_basis','cancel_payment_confirmation','register_invoice_basis','change_invoice_dates','close_business_case','invoice_draft_preview','queue_invoice_draft_and_send',
-  'snapshot', 'document', 'confirmation_draft_preview', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
+  'snapshot', 'document', 'confirmation_draft_preview', 'estimate_amount_preview', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
   'confirm_settlement', 'create_billing', 'change_billing_payment_dates', 'record_payment', 'record_prepayment', 'adjust_payment',
   'close_case', 'reopen_case', 'reopen_paid_case', 'dispatch_outbox', 'recovery_candidates', 'recovery_preview', 'recover_estimate',
   'correct_estimate', 'remind_confirmation', 'create_change_proposal', 'create_confirmed_change_proposal',
@@ -36,13 +36,23 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
       if(req.method==='GET'){
         const query=new URL(req.url,'https://ara-tech.cc').searchParams;
         const view=query.get('view');
+        const caseId=query.get('case_id');
+        const documentFingerprint=query.get('document_fingerprint');
+        const draftDocument=view==='draft-document'&&query.getAll('case_id').length===1&&!query.has('document_fingerprint');
+        const draftReceipt=view==='draft-receipt'&&query.getAll('case_id').length===1
+          &&query.getAll('document_fingerprint').length===1&&/^[a-f0-9]{64}$/u.test(documentFingerprint);
         if(req.headers['sec-fetch-site']==='cross-site'||query.getAll('surface').length!==1||query.get('surface')!=='commercial'
-          ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id'].includes(key))
-          ||!(view==='summary'&&!query.has('case_id')||view==='case'&&query.getAll('case_id').length===1)){
+          ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id','document_fingerprint'].includes(key))
+          ||!(draftDocument||draftReceipt||!query.has('document_fingerprint')
+             &&(view==='summary'&&!query.has('case_id')||view==='case'&&query.getAll('case_id').length===1))){
           throw Error('invalid_commercial_request');
         }
         const authStart=performance.now();
         const actor=await admin(bearer);
+        if(draftDocument)return json(200,{ok:true,result:await service.confirmationDraftDocument({case_id:caseId})});
+        if(draftReceipt)return streamAttachmentResponse(res,await service.confirmationDraftReceipt({
+          case_id:caseId,document_fingerprint:documentFingerprint
+        }));
         const dataStart=performance.now();
         const result=view==='case'?{...await service.deskCase(query.get('case_id')),can_reopen_paid_case:canReopenPaidCase(actor.id)}
           :await service.deskSummaries();
@@ -73,6 +83,7 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
           result=await ({select_payment_basis:service.selectPaymentBasis,confirm_payment_basis:service.confirmPaymentBasis,cancel_payment_confirmation:service.cancelPaymentConfirmation,register_invoice_basis:service.registerInvoiceBasis,change_invoice_dates:service.changeInvoiceDates,close_business_case:service.closeBusinessCase}[input.action])(input,actor);break;
         case 'document': return streamAttachmentResponse(res, await service.document(input.case_id, input.document_id));
         case 'confirmation_draft_preview': result = await service.confirmationDraftPreview(input, actor); break;
+        case 'estimate_amount_preview': result = await service.estimateAmountPreview(input); break;
         case 'estimate_draft_preview': result = await service.estimateDraftPreview(input, actor); break;
         case 'invoice_draft_preview': result = await service.invoiceDraftPreview(input, actor); break;
         case 'queue_invoice_draft_and_send': result = await service.queueInvoiceDraftAndSend(input, actor); break;

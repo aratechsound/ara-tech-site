@@ -87,7 +87,8 @@ async function run() {
         if (mobile) await page.locator('#mobile-case-list').click();
         await page.locator('[data-case="' + A + '"]').click();
         await page.locator('[data-tab="estimate"]').click();
-        await page.getByText('商務・原本を取得中…', { exact: true }).waitFor();
+        await page.getByText('見積・正式受注の履歴',{exact:true}).click();
+        await page.locator('#estimate-commercial').getByText('商務・原本を取得中…', { exact: true }).waitFor();
         await page.getByRole('button', { name: '見積書_Gmail.pdf の拡大プレビュー', exact: true }).click();
         const preview = page.locator('dialog[open].pa-material-preview-dialog');
         await preview.getByRole('button', { name: '次のページ', exact: true }).click();
@@ -131,7 +132,6 @@ async function run() {
           : [
               ['overview', '#overview-next-action', 'cases'],
               ['estimate', '#sent-estimate-grid', 'cases'],
-              ['formal', '#formal-commercial', 'cases'],
               ['invoice', '#detail-card h2:has-text("請求状態")', 'cases'],
               ['conversation', '#case-mail-sync', 'cases'],
               ['schedule', '.schedule-hero', 'cases'],
@@ -140,6 +140,8 @@ async function run() {
             ];
         for (const [view, marker, group] of views) {
           await page.locator('[data-tab="' + view + '"]').click();
+          if(view==='estimate'&&!await page.locator('#order-history').evaluate(node=>node.open))
+            await page.getByText('見積・正式受注の履歴',{exact:true}).click();
           await page.locator(marker).waitFor();
           if (view === 'estimate') {
             await page.getByRole('button', { name: '見積書_Gmail.pdf の拡大プレビュー', exact: true }).click();
@@ -150,15 +152,20 @@ async function run() {
           assert.equal(params.get('case'), A);
           assert.equal(params.get('tab'), view === 'overview' ? null : view, 'The URL must preserve the case view');
           assert.equal(params.get('mail-view'), 'readonly');
+          if(view==='estimate')await page.getByText('見積・正式受注の履歴',{exact:true}).click();
           await page.locator(marker).waitFor();
           assert.equal(await page.locator('.globalnav button.active').getAttribute('data-top'), group);
           assert.equal(await page.locator('dialog[open]').count(), 0);
         }
 
         if(!mobile){
-          for(const [tabName,filename] of [['formal','見積書_第1版.pdf'],['invoice','見積書_第2版.pdf']]){
-            await page.locator('[data-tab="'+tabName+'"]').click();
-            const button=page.locator('#commercial-original-grid').getByRole('button',{name:filename+' の拡大プレビュー'});
+          await page.goto(host + '/pa-admin.html?case=' + A + '&tab=formal&mail-view=readonly');
+          await page.getByRole('heading',{name:'見積・正式受注',exact:true}).waitFor();
+          assert.equal(new URL(page.url()).searchParams.get('tab'),'estimate');
+          await page.getByText('見積・正式受注の履歴',{exact:true}).click();
+          for(const [tabName,grid,filename] of [['estimate','#estimate-original-grid','見積書_第1版.pdf'],['invoice','#commercial-original-grid','見積書_第2版.pdf']]){
+            if(tabName==='invoice')await page.locator('[data-tab="invoice"]').click();
+            const button=page.locator(grid).getByRole('button',{name:filename+' の拡大プレビュー'});
             await button.click();await preview.locator('canvas[aria-label="PDF 1ページ"]').waitFor();
             await preview.getByRole('button',{name:'閉じる',exact:true}).click();
           }
@@ -169,6 +176,7 @@ async function run() {
         assert.equal(await page.locator('.globalnav button.active').getAttribute('data-top'), 'cases');
         assert.equal(new URL(page.url()).searchParams.get('tab'), null);
         await page.locator('[data-tab="estimate"]').click();
+        await page.getByText('見積・正式受注の履歴',{exact:true}).click();
         await page.locator('#estimate-commercial').getByRole('cell', { name: '保存済み見積なし', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: '見積書_Gmail.pdf の拡大プレビュー' }).count(), 0);
 
