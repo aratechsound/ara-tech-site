@@ -88,7 +88,7 @@ const root=path.resolve(__dirname,'..');
   const zoom=await page.evaluate(()=>({dpr:devicePixelRatio,width:innerWidth,client:document.documentElement.clientWidth}));
   assert.equal(zoom.dpr,2,`Chromium browser zoom must actually reach 200%: ${JSON.stringify(zoom)}`);
   console.log('NATIVE_ZOOM_METRICS',JSON.stringify(zoom));
-  for(const theme of ['dark','light'])for(const name of ['overview','conversation','schedule','estimate','formal','invoice','documents','history']){
+  for(const theme of ['dark','light'])for(const name of ['overview','conversation','schedule','estimate','invoice','documents','history']){
    await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
    await page.locator(`.tabs [data-tab="${name}"]`).click();
    assert(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(n=>n.classList.contains('active')));
@@ -102,13 +102,14 @@ const root=path.resolve(__dirname,'..');
  if(process.env.PAUI132_TAB_REVIEW){
   for(const width of [1440,390]){
    await page.setViewportSize({width,height:900});
-   const tabOrder=['overview','conversation','schedule','estimate','formal','invoice','documents','history'];
+   const tabOrder=['overview','conversation','schedule','estimate','invoice','documents','history'];
    await page.locator('.tabs [data-tab="overview"]').focus();
    for(const expected of tabOrder.slice(1)){
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(()=>document.activeElement?.dataset.tab),expected,`tab order at ${width}px`);
    }
-   for(const [name,label] of [['overview','概要'],['conversation','やり取り'],['schedule','日程'],['estimate','見積'],['formal','正式受注'],['invoice','請求・入金'],['documents','資料'],['history','履歴']]){
+   for(const [name,label] of [['overview','概要'],['conversation','やり取り'],['schedule','日程'],['estimate','見積・正式受注'],['invoice','請求・入金'],['documents','資料'],['history','履歴']]){
+    assert.equal(await page.getByRole('button',{name:label,exact:true}).and(page.locator(`.tabs [data-tab="${name}"]`)).count(),1);
     await page.locator(`.tabs [data-tab="${name}"]`).click();
     assert.equal(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(node=>node.classList.contains('active')),true,`${label} navigation at ${width}px`);
     await page.locator(`.tabs [data-tab="${name==='overview'?'conversation':'overview'}"]`).click();
@@ -126,7 +127,7 @@ const root=path.resolve(__dirname,'..');
   const emulation=await page.context().newCDPSession(page);
   await emulation.send('Emulation.setDeviceMetricsOverride',{width:720,height:450,deviceScaleFactor:2,mobile:false});
   assert.equal(await page.evaluate(()=>devicePixelRatio),2);
-  for(const name of ['overview','conversation','schedule','estimate','formal','invoice','documents','history']){
+  for(const name of ['overview','conversation','schedule','estimate','invoice','documents','history']){
    await page.locator(`.tabs [data-tab="${name}"]`).click();
    assert.equal(await page.locator(`.tabs [data-tab="${name}"]`).evaluate(node=>node.classList.contains('active')),true,`${name} at 720px viewport`);
    assert.equal(await page.locator('#detail-card').isVisible(),true);
@@ -135,7 +136,7 @@ const root=path.resolve(__dirname,'..');
   }
   await emulation.send('Emulation.clearDeviceMetricsOverride');await emulation.detach();
   await page.setViewportSize({width:1440,height:900});
-  console.log('PASS PAUI-132 eight tabs: selection at 1440px and 390px');
+  console.log('PASS CASE DESK tabs with consolidated estimate and formal order at 1440px and 390px');
  }
  await page.getByRole('button',{name:'やり取り',exact:true}).click();
  const card=i=>page.locator('[data-message="m'+i+'"]');
