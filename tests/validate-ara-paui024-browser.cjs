@@ -178,7 +178,8 @@ const root=path.resolve(__dirname,'..');
    await orderSummary.getByText(label,{exact:true}).waitFor({timeout:3000});
    if(fixture.progress?.formal_contract_id){
      await page.setViewportSize({width:390,height:844});
-     await page.getByRole('button',{name:'正式受注',exact:true}).click();
+     await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
+     await page.getByText('見積・正式受注の履歴',{exact:true}).click();
      await page.getByText('確認 第1版 / 顧客同意の記録あり',{exact:true}).waitFor({timeout:3000});
      await page.getByText('確認 第2版 / 発行記録あり・同意未確認',{exact:true}).waitFor({timeout:3000});
      await page.setViewportSize({width:1440,height:900});
