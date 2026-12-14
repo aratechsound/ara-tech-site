@@ -1,5 +1,17 @@
 const assert=require('node:assert/strict');
-const {customerServiceSummary,normalizeDisplayText}=require('../api/_pa-contract-pdf.cjs');
+const {boundQuoteScope,customerServiceSummary,normalizeDisplayText}=require('../api/_pa-contract-pdf.cjs');
+const {estimateRentalPeriod}=require('../api/_pa-estimate-amount.cjs');
+
+assert.equal(estimateRentalPeriod(['   レンタル期間：12/25～12/28     〒730-0047']), '12月25日〜12月28日');
+assert.equal(estimateRentalPeriod(['レンタル期間：１２月２５日〜１２月２８日']), '12月25日〜12月28日');
+assert.equal(estimateRentalPeriod(['返却日 12/27']), null);
+assert.equal(estimateRentalPeriod(['レンタル期間：12/25～12/28','レンタル期間：12/25～12/27']), null);
+assert.equal(estimateRentalPeriod(['レンタル期間：12/25～13/28']), null);
+assert.equal(estimateRentalPeriod(['レンタル期間：調整中']), null);
+const quoteScope={source:'bound_estimate',sha256:'a'.repeat(64),rental_period:'12月25日〜12月28日'};
+assert.deepEqual(boundQuoteScope({estimate:{sha256:quoteScope.sha256},customer_acknowledgement:{quote_scope:quoteScope}}),quoteScope);
+assert.equal(boundQuoteScope({estimate:{sha256:'b'.repeat(64)},customer_acknowledgement:{quote_scope:quoteScope}}),null);
+assert.equal(boundQuoteScope({estimate:{sha256:quoteScope.sha256}}),null);
 
 const expected='PA・音響・電源対応';
 assert.equal(customerServiceSummary({requested_services:['PA・音響','電源・発電機']}),expected);

@@ -45,6 +45,15 @@ function customerServiceSummary(event={}){
  return normalized||RECEIPT_SERVICE_FALLBACK;
 }
 
+const BOUND_ESTIMATE_SCOPE='対象見積書記載の業務';
+
+function boundQuoteScope(snapshot) {
+ const value=snapshot.customer_acknowledgement?.quote_scope;
+ if(value?.source!=='bound_estimate' || !/^[a-f0-9]{64}$/u.test(value.sha256||'') ||
+   value.sha256!==snapshot.estimate?.sha256)return null;
+ return value;
+}
+
 async function validatePdf(bytes,expectedHash) {
  if (!Buffer.isBuffer(bytes) || bytes.length<20 || bytes.length>MAX_QUOTE_BYTES || bytes.subarray(0,5).toString()!=='%PDF-' || !bytes.subarray(-2048).toString('latin1').includes('%%EOF')) throw Error('invalid_pdf');
  if(expectedHash && sha(bytes)!==expectedHash) throw Error('quote_identity_mismatch');
@@ -137,7 +146,11 @@ async function buildConfirmationReceipt(snapshot,quote) {
  paint.draw(page1,[customer.organization,customer.department].filter(Boolean).join(' ')||customer.display_name,margin,698,10,BODY);
  bold(page1,honorific(customer.contact_name||customer.display_name),margin,673,14,INK);
  bold(page1,event.event_name,margin+11,611.5,12.5,INK);
- const infoRows=[['開催日時',`${japaneseDate(event.event_date)}${event.event_time?' '+event.event_time:''}（予定）`],['会場',event.venue],['対象業務',`${customerServiceSummary(event)}／詳しくは対象見積書をご確認ください。`]];
+ const quoteScope=boundQuoteScope(snapshot);
+ const service=quoteScope
+   ? [quoteScope.rental_period&&'レンタル期間 '+quoteScope.rental_period,BOUND_ESTIMATE_SCOPE].filter(Boolean).join('／')
+   : customerServiceSummary(event)+'／詳しくは対象見積書をご確認ください。';
+ const infoRows=[['開催日時',`${japaneseDate(event.event_date)}${event.event_time?' '+event.event_time:''}（予定）`],['会場',event.venue],['対象業務',service]];
  const infoBaselineAdjust=[.5,2,1];
  for(let i=0;i<3;i++){
   const y=598-i*27.3,baseline=y-18+infoBaselineAdjust[i];
@@ -204,4 +217,4 @@ async function mergeReceipt(snapshot,quote) {
  return {bytes,sha256:sha(bytes),cover_pages:coverPages,quote_pages:pages.length};
 }
 const createReceipt=(snapshot,quote)=>snapshot?.snapshot_schema_version==='PA-FORMAL-V5-20260914-1'?buildConfirmationReceipt(snapshot,quote):mergeReceipt(snapshot,quote);
-module.exports={sha,validatePdf,mergeReceipt,createReceipt,customerServiceSummary,normalizeDisplayText,MAX_QUOTE_BYTES,RECEIPT_V41_TEMPLATE_SHA};
+module.exports={sha,validatePdf,boundQuoteScope,BOUND_ESTIMATE_SCOPE,mergeReceipt,createReceipt,customerServiceSummary,normalizeDisplayText,MAX_QUOTE_BYTES,RECEIPT_V41_TEMPLATE_SHA};

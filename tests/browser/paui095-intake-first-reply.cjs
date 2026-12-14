@@ -243,6 +243,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await emailContent.locator('a[href="#formal-order-customer-preview"]').click();
   const customerPreview=composer.frameLocator('[data-order-customer]');
   await customerPreview.locator('#agree:disabled').waitFor({state:'visible'});
+  await customerPreview.locator('#conditions').getByText('対象見積書記載の業務',{exact:true}).waitFor();
   assert.equal(await customerPreview.locator('#submit').isDisabled(),true);
   await composer.getByRole('button',{name:'編集に戻る'}).click();
   assert.equal(await composer.getByLabel('本文',{exact:true}).inputValue(),'隔離試験の正式受注内容');

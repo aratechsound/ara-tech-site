@@ -19,7 +19,13 @@
         if (agreement && snapshot.confirmation_mode === "DIRECT_CONFIRM_WITH_ESTIMATE") agreement.textContent = "上記の対象見積版・金額、ご依頼内容、キャンセル・変更条件、お支払条件およびその他の正式受注条件を確認し、同意したうえで正式に依頼します。";
         const conditions = byId("conditions"), details = byId("condition-details-list");
         conditions.replaceChildren(); details.replaceChildren();
-        addPair(conditions, "対象業務", event.service_scope);
+        const quoteScope = snapshot.customer_acknowledgement?.quote_scope;
+        if (quoteScope?.source === "bound_estimate" && quoteScope.sha256 === estimate.sha256) {
+            addPair(conditions, "対象業務", "対象見積書記載の業務");
+            if (quoteScope.rental_period) addPair(conditions, "レンタル期間", quoteScope.rental_period);
+        } else {
+            addPair(conditions, "対象業務", event.service_scope);
+        }
         addPair(conditions, "対象見積", `第${estimate.revision_number || "—"}版／${estimate.original_filename}`);
         addPair(conditions, "請求書", terms.invoice_terms || "原則PDFにてご案内いたします。所定の会計手続きがある場合は事前にご相談ください。");
         addPair(conditions, "振込手数料", terms.transfer_fee_terms || "恐れ入りますが、お客様にてご負担をお願いいたします。");

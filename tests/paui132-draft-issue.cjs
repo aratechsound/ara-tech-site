@@ -13,6 +13,15 @@ async function main() {
   try {
     for (const file of ['20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql'])
       await f.db.exec(fs.readFileSync(path.join(__dirname,'../supabase/migrations',file),'utf8'));
+    const rentalPeriod=process.env.PAUI163_ESTIMATE_SCOPE?'12月25日〜12月28日':null;
+    if(rentalPeriod){
+      const quote=await PDFDocument.create();
+      quote.registerFontkit(require('@pdf-lib/fontkit'));
+      const font=await quote.embedFont(fs.readFileSync(path.join(__dirname,'../api/contract-fonts/NotoSansJP.ttf')),{subset:true});
+      quote.addPage().drawText('レンタル期間：12/25～12/28',{font,x:40,y:790});
+      f.quote=Buffer.from(await quote.save());
+      await f.db.query('update pa_inquiries set request_summary=$1 where id=$2',['初回問い合わせ：12月27日返却の予定。空き状況を教えてください。',f.inquiryId]);
+    }
     await f.createEstimate();
     await f.db.query('delete from pa_gmail_thread_links where inquiry_id=$1',[f.inquiryId]);
     await f.db.query('update pa_inquiries set email=null where id=$1',[f.inquiryId]);
@@ -52,6 +61,9 @@ async function main() {
       const receipt=await service.confirmationDraftReceipt({...input,document_fingerprint:model.fingerprint});
       assert.equal((await PDFDocument.load(receipt.bytes)).getPageCount(),quote.getPageCount()+2);
       assert.deepEqual(model.customer_snapshot.related_documents,[]);
+      assert.deepEqual(model.customer_snapshot.customer_acknowledgement.quote_scope,{
+        source:'bound_estimate',sha256:model.estimate.sha256,rental_period:rentalPeriod
+      });
       assert.equal(model.estimate.sha256,crypto.createHash('sha256').update(f.quote).digest('hex'));
       const again=await service.confirmationDraftDocument(input);
       assert.equal(again.fingerprint,model.fingerprint);
@@ -234,7 +246,16 @@ async function main() {
       assert.match(raw,/https:\/\/example\.invalid\/pa-contract\.html#/u);
       assert.match(raw,/cmVmZXJlbmNl/u);
       const token=issued.secret_url_returned_once.split('#')[1];
-      const offer=(await f.db.query('select snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0];
+      const offer=(await f.db.query('select snapshot,snapshot_sha256 from pa_contract_offers where id=$1',[issued.id])).rows[0];
+      const issuedView=await f.contract.view(token);
+      assert.deepEqual(issuedView.snapshot.customer_acknowledgement.quote_scope,offer.snapshot.customer_acknowledgement.quote_scope);
+      assert.equal(issuedView.snapshot.customer_acknowledgement.quote_scope.sha256,issuedView.snapshot.estimate.sha256);
+      assert.equal(issuedView.snapshot.customer_acknowledgement.quote_scope.rental_period,rentalPeriod);
+      assert.equal(issuedView.snapshot.case.service_scope,'対象見積書記載の業務');
+      if(rentalPeriod){
+        assert.match(offer.snapshot.case.service_scope,/12月27日返却/u);
+        assert(!JSON.stringify(issuedView.snapshot).includes('12月27日返却'));
+      }
       await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'',agree:true}));
       await assert.rejects(f.contract.accept({token,offer_id:issued.id,snapshot_sha256:offer.snapshot_sha256,confirmer_name:'テスト担当',agree:false}));
       assert.equal((await f.db.query('select count(*)::int n from pa_contracts where id=$1',[issued.id])).rows[0].n,0);

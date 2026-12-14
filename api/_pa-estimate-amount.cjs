@@ -173,4 +173,22 @@ const extractEstimateAmount = async (bytes) => {
         return { status: "NOT_FOUND", amount_minor: null, currency: "JPY", candidates: [], page_text_available: false };
     }
 };
-module.exports = { LABELS, EXCLUDED_LABELS, candidatesFromLines, extractEstimateAmount, extractEstimateAmountFromText, parseYen, pdfTextLines, labelPattern, hasExcludedLabel };
+// Extract only an explicit rental-period row. Wide gaps separate unrelated PDF columns.
+const estimateRentalPeriod = (lines) => {
+    const periods = new Set();
+    for (const raw of lines) {
+        const match = /^レンタル期間\s*:\s*(.+)$/u.exec(raw.normalize("NFKC").trim());
+        if (!match) continue;
+        const cell = match[1].split(/\s{3,}/u)[0].trim();
+        const dates = /^(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*日?\s*[~〜–—-]\s*(\d{1,2})\s*(?:月|\/)\s*(\d{1,2})\s*日?$/u.exec(cell);
+        if (!dates) return null;
+        const [startMonth, startDay, endMonth, endDay] = dates.slice(1).map(Number);
+        const validDay = (month, day) =>
+            month >= 1 && month <= 12 && day >= 1 && day <= new Date(Date.UTC(2000, month, 0)).getUTCDate();
+        if (!validDay(startMonth, startDay) || !validDay(endMonth, endDay)) return null;
+        periods.add(startMonth+'月'+startDay+'日〜'+endMonth+'月'+endDay+'日');
+    }
+    return periods.size === 1 ? periods.values().next().value : null;
+};
+
+module.exports = { estimateRentalPeriod, LABELS, EXCLUDED_LABELS, candidatesFromLines, extractEstimateAmount, extractEstimateAmountFromText, parseYen, pdfTextLines, labelPattern, hasExcludedLabel };

@@ -719,7 +719,11 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   }
 
 
-  function draftCustomerSnapshot(inquiry,estimate,documentRow,quoteBytes,agreement,mode,replaceOfferId=null,issuedDraft=false) {
+  async function draftCustomerSnapshot(inquiry,estimate,documentRow,quoteBytes,agreement,mode,replaceOfferId=null,issuedDraft=false) {
+    let rentalPeriod=null;
+    try{rentalPeriod=estimateAmount.estimateRentalPeriod(await estimateAmount.pdfTextLines(quoteBytes));}
+    catch{/* The verified estimate remains the source when PDF text is unavailable. */}
+    const quoteScope={source:'bound_estimate',sha256:documentRow.sha256,rental_period:rentalPeriod};
     const contactName = String(inquiry.contact_name || inquiry.customer_name || '').trim();
     const organization = String(inquiry.organization_name || '').trim();
     const customerDisplay = [organization, contactName].filter(Boolean).join(' ');
@@ -748,6 +752,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       customer_acknowledgement: {
         estimate_revision_id: estimate.id, amount_minor: Number(estimate.amount_minor),
         source: replaceOfferId ? 'owner_confirmation_replacement_preview' : 'owner_pre_issue_preview',
+        quote_scope: quoteScope,
         ...(replaceOfferId ? { replaced_offer_id: replaceOfferId } : {})
       },
       conditions: estimate.conditions_snapshot || {},
@@ -784,7 +789,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     if (original.mime_type !== 'application/pdf') throw Error('document_identity_mismatch');
     await pdf.validatePdf(original.bytes, pdf.sha(original.bytes));
     const agreement = purpose==='confirmation'?termsForIssue(text(inquiry.event_date,10)):null;
-    const customerSnapshot = agreement ? draftCustomerSnapshot(inquiry,estimate,{
+    const customerSnapshot = agreement ? await draftCustomerSnapshot(inquiry,estimate,{
       id:estimate.document_id,original_filename:original.filename,mime_type:original.mime_type,sha256:pdf.sha(original.bytes)
     },original.bytes,agreement,DIRECT_CONFIRM_WITH_ESTIMATE,null,true) : null;
     const documentFingerprint = customerSnapshot ? pdf.sha(Buffer.from(canonical({
@@ -801,10 +806,15 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     }else if(confirmed!==true)throw Error('estimate_amount_review_required');
     return amount;
   }
+  // Legacy snapshots retain the intake for compatibility, while new customer projections use the bound estimate.
+  const customerOrderPreview=snapshot=>({
+    ...snapshot,case:{...snapshot.case,service_scope:pdf.BOUND_ESTIMATE_SCOPE,requested_services:undefined},
+    order_scope:{...snapshot.order_scope,services:pdf.BOUND_ESTIMATE_SCOPE},request_summary:pdf.BOUND_ESTIMATE_SCOPE
+  });
   async function confirmationDraftDocument(input) {
     const draft=await readConfirmationDraft(input);
     const amount=await estimateAmount.extractEstimateAmount(draft.original.bytes);
-    return {fingerprint:draft.documentFingerprint, customer_snapshot:draft.customerSnapshot,
+    return {fingerprint:draft.documentFingerprint, customer_snapshot:customerOrderPreview(draft.customerSnapshot),
       estimate:draft.customerSnapshot.estimate,amount_extraction:amount};
   }
   async function confirmationDraftReceipt(input) {
@@ -839,15 +849,16 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       state_revision: Number(current.state.revision), estimate_revision_number: Number(estimate.revision_number),
       estimate_amount_minor: Number(estimate.amount_minor), conditions: estimate.conditions_snapshot || {},
       ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{formal_offer_ids:formalOfferIds}),terms: agreement, rendered_body: body,
+      ...(customerSnapshot&&{quote_scope:customerSnapshot.customer_acknowledgement.quote_scope}),
       ...(input.document_fingerprint && {document_fingerprint:documentFingerprint,amount_confirmed:input.amount_confirmed===true}) };
     const preview = { preview_kind: 'draft_read_only', send_authorized: false,
       fingerprint: pdf.sha(Buffer.from(canonical(binding), 'utf8')), recipient: draft.recipient,
       subject: draft.subject, body, html: mail.buildCustomerHtml(body), attachments: draft.manifest,
-      ...(customerSnapshot&&{customer_snapshot:customerSnapshot,document_fingerprint:documentFingerprint}),
+      ...(customerSnapshot&&{customer_snapshot:customerOrderPreview(customerSnapshot),document_fingerprint:documentFingerprint}),
       estimate: { id: estimate.id, document_id: estimate.document_id, revision_number: Number(estimate.revision_number),
         amount_minor: Number(estimate.amount_minor), original_filename:original.filename,sha256: draft.manifest[0].sha256 },
       terms:agreement?{cancellation_terms:agreement.cancellation_terms,payment_terms:agreement.payment_terms,payment_due_date:agreement.payment_due_date}:null };
-    return { preview, current, inquiry, estimate, original, draft, agreement, estimateDeliveryIds, formalOfferIds };
+    return { preview, current, inquiry, estimate, original, draft, agreement, customerSnapshot, estimateDeliveryIds, formalOfferIds };
   }
   async function confirmationDraftPreview(input) { return (await confirmationDraftAuthority(input)).preview; }
   async function confirmationDraftAuditPreview(input) {
@@ -966,7 +977,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       p_snapshot:{snapshot_schema_version:FORMAL_SNAPSHOT_VERSION,confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,
         preview_binding:{case_updated_at:inquiry.updated_at,estimate_id:estimate.id,revision_number:Number(estimate.revision_number),
           amount_minor:Number(estimate.amount_minor),document_id:estimate.document_id,filename:original.filename,sha256:draft.manifest[0].sha256},
-        customer_acknowledgement:{estimate_revision_id:estimate.id,amount_minor:Number(estimate.amount_minor),source:'owner_pre_issue_preview',preview_fingerprint:prepared.preview.fingerprint},
+        customer_acknowledgement:{estimate_revision_id:estimate.id,amount_minor:Number(estimate.amount_minor),source:'owner_pre_issue_preview',preview_fingerprint:prepared.preview.fingerprint,
+          quote_scope:prepared.preview.customer_snapshot.customer_acknowledgement.quote_scope},
         conditions:estimate.conditions_snapshot,...agreement},
       p_recipient:draft.recipient,p_subject:draft.subject,p_body:draft.bodyTemplate,
       p_reply_binding:{confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,delivery_mode:'new_message',thread_id:null,
@@ -993,10 +1005,11 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         ...(job?.state==='sent'?await projectSentConfirmation(job,actor):{})};
     }
     const ready = await issuedConfirmationAuthority({case_id:input.case_id,offer_id:issued.id},actor);
-    const reviewedDocument = reviewed.preview.customer_snapshot;
+    const reviewedDocument = reviewed.customerSnapshot;
     const issuedDocument = ready.offer.snapshot;
     const documentFields = ['case','customer','estimate','quote','conditions','related_documents'];
-    const differs = input.document_fingerprint && (
+    const differs = canonical(issuedDocument.customer_acknowledgement?.quote_scope)!==canonical(reviewedDocument.customer_acknowledgement?.quote_scope) ||
+      input.document_fingerprint && (
       documentFields.some(key=>canonical(issuedDocument[key])!==canonical(reviewedDocument[key])) ||
       Object.entries(issuedDocument.terms).some(([key,value])=>canonical(value)!==canonical(reviewedDocument.terms[key]))
     );
@@ -1088,7 +1101,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const email = await confirmationMailPreview({ caseId: safeCaseId, actor, body: previewBody, attachments: confirmationAttachment, contentOnly: true });
     if (emailAddress(email.recipient) !== emailAddress(inquiry.email)) throw Error('invalid_contract');
     if (mode === DIRECT_CONFIRM_WITH_ESTIMATE && email.gmail_thread_id !== current.confirmation_preflight.gmail_thread_id) throw Error('invalid_contract');
-    const customerSnapshot = draftCustomerSnapshot(inquiry,estimate,documentRow,quoteBytes,agreement,mode,replaceOfferId);
+    const customerSnapshot = await draftCustomerSnapshot(inquiry,estimate,documentRow,quoteBytes,agreement,mode,replaceOfferId);
     const authority = {
       preview_version: PRE_ISSUE_PREVIEW_VERSION,
       confirmation_mode: mode,
@@ -1111,6 +1124,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       receipt_template_sha256: pdf.RECEIPT_V41_TEMPLATE_SHA,
       customer_confirmation_template_version: CUSTOMER_CONFIRMATION_TEMPLATE_VERSION,
       customer_service_summary: pdf.customerServiceSummary(customerSnapshot.case),
+      quote_scope: customerSnapshot.customer_acknowledgement.quote_scope,
       email_subject: email.subject,
       email_body_template: bodyTemplate,
       email_html_sha256: pdf.sha(Buffer.from(email.html, 'utf8')),
@@ -1230,8 +1244,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       confirmation_mode: result.authority.confirmation_mode,
       fingerprint_short: result.fingerprint.slice(0, 12),
       fingerprint_fields: Object.keys(result.authority),
-      customer_snapshot: result.customerSnapshot,
-      service_summary: pdf.customerServiceSummary(result.customerSnapshot.case),
+      customer_snapshot: customerOrderPreview(result.customerSnapshot),
+      service_summary: pdf.BOUND_ESTIMATE_SCOPE,
       recipient: {
         customer_name: result.customerSnapshot.customer.contact_name,
         organization: result.customerSnapshot.customer.organization,
@@ -1258,9 +1272,10 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       fingerprint: prepared.fingerprint, fingerprint_short: prepared.fingerprint.slice(0, 12),
       fingerprint_fields: Object.keys(prepared.authority), offer_id: prepared.offer.id,
       confirmation_version: Number(prepared.offer.version), outbox_id: prepared.job.id,
-      customer_url_ready: true, customer_snapshot: prepared.offer.snapshot,
+      customer_url_ready: true, customer_snapshot: pdf.boundQuoteScope(prepared.offer.snapshot)
+        ?customerOrderPreview(prepared.offer.snapshot):prepared.offer.snapshot,
       confirmation_mode: confirmationMode(prepared.offer.snapshot?.confirmation_mode),
-      service_summary: pdf.customerServiceSummary(prepared.offer.snapshot.case),
+      service_summary: pdf.boundQuoteScope(prepared.offer.snapshot)?pdf.BOUND_ESTIMATE_SCOPE:pdf.customerServiceSummary(prepared.offer.snapshot.case),
       recipient: {
         customer_name: prepared.offer.snapshot.customer?.contact_name,
         organization: prepared.offer.snapshot.customer?.organization,
@@ -1410,7 +1425,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
           snapshot_schema_version: FORMAL_SNAPSHOT_VERSION,
           confirmation_mode: mode,
           preview_binding: { case_updated_at: inquiry.updated_at, estimate_id: estimate.id, revision_number: Number(estimate.revision_number), amount_minor: Number(estimate.amount_minor), document_id: prepared.documentRow.id, filename: prepared.documentRow.original_filename, sha256: prepared.documentRow.sha256, thread_id: preview.gmail_thread_id },
-          customer_acknowledgement: { estimate_revision_id: estimate.id, amount_minor: Number(estimate.amount_minor), source: 'owner_pre_issue_preview', preview_fingerprint: prepared.fingerprint },
+          customer_acknowledgement: { estimate_revision_id: estimate.id, amount_minor: Number(estimate.amount_minor), source: 'owner_pre_issue_preview', preview_fingerprint: prepared.fingerprint,
+            quote_scope: prepared.customerSnapshot.customer_acknowledgement.quote_scope },
           conditions: estimate.conditions_snapshot,
           ...agreement
         },
@@ -1498,7 +1514,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
           preview_binding: { case_updated_at: prepared.inquiry.updated_at, estimate_id: estimate.id, revision_number: Number(estimate.revision_number), amount_minor: Number(estimate.amount_minor), document_id: prepared.documentRow.id, filename: prepared.documentRow.original_filename, sha256: prepared.documentRow.sha256, thread_id: preview.gmail_thread_id },
           customer_acknowledgement: { estimate_revision_id: estimate.id, amount_minor: Number(estimate.amount_minor),
             source: 'owner_confirmation_replacement_preview', preview_fingerprint: prepared.fingerprint,
-            replaced_offer_id: oldOfferId },
+            replaced_offer_id: oldOfferId, quote_scope: prepared.customerSnapshot.customer_acknowledgement.quote_scope },
           conditions: estimate.conditions_snapshot,
           ...agreement
         },
