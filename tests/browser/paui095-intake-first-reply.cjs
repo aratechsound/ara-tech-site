@@ -132,11 +132,14 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await enlarged.locator('canvas').waitFor();
   await enlarged.getByRole('button',{name:'閉じる'}).click();
   assert.equal(await zoom.evaluate(node=>node===document.activeElement),true);
-  await composer.getByRole('button',{name:'正式受注確認書（確認用）を開く'}).click();
-  await composer.locator('[data-order-receipt] canvas').nth(2).waitFor();
-  assert.equal(await composer.locator('[data-order-receipt] canvas').count(),3);
+  const direct=page.getByRole('button',{name:'正式受注確認書を確認',exact:true});
+  const documentDialog=page.getByRole('dialog',{name:'正式受注確認書（確認用）'});
+  await direct.click();
+  await documentDialog.locator('[data-order-receipt] canvas').nth(2).waitFor();
+  assert.equal(await documentDialog.locator('[data-order-receipt] canvas').count(),3);
   assert.equal(await composer.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
-  await composer.getByRole('button',{name:'編集に戻る'}).click();
+  await documentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
+  assert.equal(await direct.evaluate(node=>document.activeElement===node),true);
   const width=page.viewportSize().width;
   assert.equal(await composer.evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,`editor at ${width}px`);
   if(process.argv.includes('--paui132-history-check')){
@@ -145,22 +148,37 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     await page.locator('.pa-order-original canvas').scrollIntoViewIfNeeded();
     assert.equal(await page.locator('.pa-order-original canvas').evaluate(node=>node.getBoundingClientRect().width<=innerWidth),true);
     const documentResponse=page.waitForResponse(response=>response.url().includes('view=draft-document')&&response.ok());
-    await composer.getByRole('button',{name:'正式受注確認書（確認用）を開く'}).click();
+    await direct.click();
     const documentVersion=(await (await documentResponse).json()).result.fingerprint;
-    await composer.locator('[data-order-receipt] canvas').nth(2).waitFor();
+    await documentDialog.locator('[data-order-receipt] canvas').nth(2).waitFor();
     const readOnly=await page.context().newPage();
     try{
       const commercialWrites=[];
       readOnly.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/api/'))commercialWrites.push(request.url());});
-      await readOnly.goto(origin+'/pa-admin.html?case='+caseId+'&tab=formal&mail-view=readonly');
+      await readOnly.goto(origin+'/pa-admin.html?case='+caseId+'&tab=formal&mail-view=readonly&order-review=1');
+      await readOnly.getByRole('button',{name:'正式受注確認書を確認',exact:true}).waitFor();
+      const originalCard=readOnly.locator('.pa-order-original');
+      await originalCard.locator('canvas').waitFor();
+      assert(!/110,000|税込/u.test(await originalCard.innerText()));
+      const thumbnail=await originalCard.locator('canvas').boundingBox();
+      assert(thumbnail.height<=400);
+      const atTop=await readOnly.getByRole('button',{name:'正式受注確認書を確認',exact:true}).boundingBox();
+      assert(atTop.y>=0&&atTop.y+atTop.height<=readOnly.viewportSize().height);
       const readback=readOnly.waitForResponse(response=>response.url().includes('view=draft-document')&&response.ok());
-      await readOnly.getByRole('button',{name:'正式受注確認書（確認用）を開く'}).click();
+      await readOnly.getByRole('button',{name:'正式受注確認書を確認',exact:true}).click();
       assert.equal((await (await readback).json()).result.fingerprint,documentVersion);
       await readOnly.locator('[data-order-receipt] canvas').nth(2).waitFor();
+      await readOnly.getByRole('dialog',{name:'正式受注確認書（確認用）'}).getByRole('button',{name:'閉じる',exact:true}).click();
+      await readOnly.getByRole('button',{name:'正式受注メールを確認',exact:true}).click();
+      const audit=readOnly.locator('.pa-order-editor');
+      await audit.getByRole('button',{name:'送信内容を確認'}).click();
+      await audit.frameLocator('[data-order-email]').locator('a[href="#formal-order-customer-preview"]').waitFor();
+      assert.match(await audit.frameLocator('[data-order-email]').locator('body').innerText(),/見積書と正式受注の内容をご確認ください。/u);
+      assert.equal(await audit.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
       assert.deepEqual(commercialWrites,[]);
     }finally{await readOnly.close();}
     await page.setViewportSize({width,height:900});
-    await composer.getByRole('button',{name:'編集に戻る'}).click();
+    await documentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
   }
   assert.equal(sent.length,before);
   await composer.getByLabel('To',{exact:true}).fill(destination);
@@ -380,6 +398,7 @@ async function runCommerce({ page, browser, origin, inquiry, rows, sent, separat
     await page.getByText('正式受注の成立後に請求・入金を操作できます。',{exact:true}).waitFor();
   }
   await tab('見積', '見積・正式受注の操作');
+  await click('見積のその他の操作');
   if(legacyBridge){
     await page.locator('[data-legacy-order]').getByText('2026-11-03',{exact:true}).waitFor();
     await page.locator('[data-legacy-order]').getByText('2026-11-05',{exact:true}).waitFor();

@@ -821,11 +821,13 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     return estimateAmount.extractEstimateAmount(bytes);
   }
 
-  async function confirmationDraftAuthority(input, purpose='confirmation') {
+  async function confirmationDraftAuthority(input, purpose='confirmation', audit=false) {
     const authority=await readConfirmationDraft(input,purpose);
     const {caseId,current,inquiry,estimate,original,agreement,customerSnapshot,documentFingerprint}=authority;
     if(input.document_fingerprint!=null&&input.document_fingerprint!==documentFingerprint)throw Error('stale_confirmation_preview');
-    if(purpose==='confirmation'&&input.document_fingerprint)await verifyDraftAmount(authority,input.amount_confirmed);
+    if(purpose==='confirmation'&&input.document_fingerprint&&!audit)await verifyDraftAmount(authority,input.amount_confirmed);
+    if(audit)input={...input,recipient:'preview@example.invalid',subject:`【ARA-TECH】正式受注確認｜${inquiry.event_name||''}`.slice(0,240),
+      body:'お世話になっております。\n見積書と正式受注の内容をご確認ください。',attachments:[]};
     const draft = prepareCommercialDraft({ purpose, caseId, estimateId: estimate.id, documentId: estimate.document_id,
       estimateSha256: pdf.sha(original.bytes), recipient: input.recipient, subject: input.subject, body: input.body,
       quote: { filename: original.filename, mime_type: original.mime_type, data: original.bytes.toString('base64url') },
@@ -848,6 +850,11 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     return { preview, current, inquiry, estimate, original, draft, agreement, estimateDeliveryIds, formalOfferIds };
   }
   async function confirmationDraftPreview(input) { return (await confirmationDraftAuthority(input)).preview; }
+  async function confirmationDraftAuditPreview(input) {
+    const {preview}=await confirmationDraftAuthority(input,'confirmation',true);
+    const {fingerprint: _sendFingerprint,...projection}=preview;
+    return projection;
+  }
   async function estimateDraftPreview(input) { return (await confirmationDraftAuthority(input,'estimate')).preview; }
 
   async function invoiceDraftAuthority(input){
@@ -2100,7 +2107,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   });
 
   return {
-    snapshot, deskSummaries, deskCase, document, paymentBasisSnapshot, registerInvoiceBasis, confirmationDraftPreview, confirmationDraftDocument, confirmationDraftReceipt, estimateAmountPreview, estimateDraftPreview, queueEstimateDraftAndSend, invoiceDraftPreview, queueInvoiceDraftAndSend, issueDraftConfirmation, issueDraftConfirmationAndSend, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, applyBillingChange, recordRefund, recordCancellationSettlement, dispatch,
+    snapshot, deskSummaries, deskCase, document, paymentBasisSnapshot, registerInvoiceBasis, confirmationDraftPreview, confirmationDraftAuditPreview, confirmationDraftDocument, confirmationDraftReceipt, estimateAmountPreview, estimateDraftPreview, queueEstimateDraftAndSend, invoiceDraftPreview, queueInvoiceDraftAndSend, issueDraftConfirmation, issueDraftConfirmationAndSend, confirmationPreview, confirmationReceiptPreview, confirmationSendPreview, confirmationSendReceiptPreview, issueEstimate, beginRevision, issueConfirmation, issueDirectConfirmationAndSend, replaceConfirmation, createBilling, applyBillingChange, recordRefund, recordCancellationSettlement, dispatch,
     selectPaymentBasis:(input,actor)=>rpc('paui133_select_payment_basis',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_source_kind:text(input.source_kind,20),p_source_id:uuid(input.source_id),p_expected_document:uuid(input.document_id),p_expected_amount:integer(input.amount_minor,1),p_carry_confirmation:input.carry_confirmation===true}),
     confirmPaymentBasis:(input,actor)=>rpc('paui133_confirm_payment',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_method:text(input.method,20),p_payment_date:text(input.payment_date,10,true)||null,p_review_reason:text(input.review_reason,2000,true)||null}),
     cancelPaymentConfirmation:(input,actor)=>rpc('paui133_cancel_payment_confirmation',{p_actor:actor.id,p_case:uuid(input.case_id),p_expected_revision:integer(input.expected_revision),p_operation:uuid(input.operation_id),p_reason:text(input.reason,2000)}),

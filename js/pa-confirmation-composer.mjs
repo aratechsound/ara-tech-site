@@ -14,23 +14,24 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   const invoice=purpose==='invoice',documentLabel=invoice?'請求書':'見積';
   const caseId=context.case.id;
   if (context.signal?.aborted || context.getCurrentCase()?.id !== caseId) return null;
-  const draft=formal?context.confirmationDraft:invoice?context.invoiceDraft:context.estimateDraft;
+  const draft=order?.previewOnly?null:formal?context.confirmationDraft:invoice?context.invoiceDraft:context.estimateDraft;
   const draftKey=`${purpose}:${caseId}`;
-  const saved=draft?.read() || drafts.get(draftKey) || {recipient:context.case.email || '',subject:`【ARA-TECH】${formal?'正式受注確認':invoice?'請求書':'お見積り'}｜${context.case.event_name || ''}`.slice(0,240),body:formal?'お世話になっております。\n見積書と正式受注の内容をご確認ください。':`お世話になっております。\n${invoice?'請求書':'見積書'}をご確認ください。`,attachments:[]};
+  const saved=draft?.read() || (!order?.previewOnly&&drafts.get(draftKey)) || {recipient:order?.previewOnly?'preview@example.invalid':context.case.email || '',subject:`【ARA-TECH】${formal?'正式受注確認':invoice?'請求書':'お見積り'}｜${context.case.event_name || ''}`.slice(0,240),body:formal?'お世話になっております。\n見積書と正式受注の内容をご確認ください。':`お世話になっております。\n${invoice?'請求書':'見積書'}をご確認ください。`,attachments:[]};
   const dialog=document.createElement(order?'section':'dialog');
   dialog.className=order?'pa-order-editor':'pa-commercial-dialog';
   const heading=order?.registerOnly?'見積原本を登録':formal?'正式受注メールを作成':invoice?'請求書メールを作成':'見積メールを作成';
   dialog.setAttribute('aria-label',heading);
   dialog.innerHTML=`<form method="dialog"><h2>${heading}</h2>
+    ${order?.previewOnly?'<p class="hint">監査用プレビュー。送信・保存は無効です。</p>':''}
     <div data-editor>
     <p data-estimate></p><fieldset data-original hidden><legend>対象見積を登録</legend>
     <label class="field">見積PDF原本<input name="quoteFile" type="file" accept="application/pdf,.pdf"></label>
-    <label class="field">税込見積金額（円）<input name="quoteAmount" type="number" min="1" step="1"></label>
+    <label class="field" ${order?'data-quote-amount-label hidden':''}>税込見積金額（円）<input name="quoteAmount" type="number" min="1" step="1"></label>
     <iframe title="選択した見積原本" referrerpolicy="no-referrer" hidden></iframe>
     <label ${order?'hidden':''}><input name="quoteMatched" type="checkbox">PDF原本と税込金額が一致することを確認しました</label>
     ${order?'<p data-amount-status role="status"></p><div data-selected-original></div>':''}
     <button type="button" data-register disabled>見積原本を登録</button></fieldset>
-    <div ${order?.registerOnly?'hidden':''}>${order?'<button type="button" data-document>正式受注確認書（確認用）を開く</button> <button type="button" data-replace-document hidden>最新の見積・条件で確認書を作り直す</button>':''}
+    <div ${order?.registerOnly?'hidden':''}>${order?'<button type="button" data-replace-document hidden>最新の見積・条件で確認書を作り直す</button>':''}
     <label class="field">To<input name="recipient" type="email" required autocomplete="off"></label>
     <label class="field">件名<input name="subject" maxlength="240" required></label>
     <label class="field">本文<textarea name="body" maxlength="19000" rows="8"></textarea></label>
@@ -51,15 +52,19 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   const previewButton=dialog.querySelector('[data-preview]');
   let files=[...saved.attachments], missing=[...(saved.missingAttachments||[])], persisted=saved.persisted, revision=0, snapshot=null, busy=false, sending=false, locked=false, operationId=null;
   let currentEstimate=estimate || null, quoteUrl=null, registeredHere=false, refreshOnClose=false, pendingRefresh=null;
-  let documentFingerprint=saved.documentFingerprint||'', quoteGeneration=0, extraction=null, reviewController;
+  let documentFingerprint=draft?.reviewedDocument?.()||saved.documentFingerprint||'', quoteGeneration=0, extraction=null, reviewController;
   let confirmedAmountFingerprint='';
   field.recipient.value=saved.recipient;field.subject.value=saved.subject;field.body.value=saved.body;
+  if(order?.previewOnly){
+    for(const fieldToRead of [field.recipient,field.subject,field.body])fieldToRead.readOnly=true;
+    field.files.disabled=true;
+  }
   const original=dialog.querySelector('[data-original]'),quoteFrame=original.querySelector('iframe'),registerButton=dialog.querySelector('[data-register]');
   const renderEstimate=()=>{original.hidden=Boolean(currentEstimate);text(dialog.querySelector('[data-estimate]'),currentEstimate?`対象${documentLabel}：第${currentEstimate.revision_number}版 ${currentEstimate.original_filename || ''}`:`対象${documentLabel}が未登録です。原本を登録してください。`);};
   renderEstimate();
   const message=value=>text(status,value);
   const store=()=>{
-    if(order?.registerOnly)return;
+    if(order?.registerOnly||order?.previewOnly)return;
     const value={recipient:field.recipient.value,subject:field.subject.value,body:field.body.value,attachments:files,missingAttachments:missing,documentFingerprint};
     if(draft)persisted=draft.save(value);else drafts.set(draftKey,value);
     const hint=dialog.querySelector('[data-draft-status]');
@@ -88,8 +93,10 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
       quoteFrame.hidden=true;
       field.quoteAmount.value='';
       const amountStatus=original.querySelector('[data-amount-status]');
+      const amountLabel=original.querySelector('[data-quote-amount-label]');
       const originalHost=original.querySelector('[data-selected-original]');
       originalHost.replaceChildren();
+      amountLabel.hidden=true;
       if(!file)return;
       showOrderPdf(originalHost,file,'選択した見積原本',context.signal);
       text(amountStatus,'税込金額を読み取っています…');
@@ -100,7 +107,8 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
         const certain=result.status==='HIGH_CONFIDENCE'&&Number.isSafeInteger(result.amount_minor);
         field.quoteAmount.value=certain?String(result.amount_minor):'';
         field.quoteAmount.readOnly=certain;
-        text(amountStatus,certain?`税込 ${result.amount_minor.toLocaleString('ja-JP')}円`:'金額を一つに特定できません。原本を確認して税込金額を入力してください。');
+        amountLabel.hidden=certain;
+        text(amountStatus,certain?'':'金額を一つに特定できません。原本を確認して税込金額を入力してください。');
         updateQuoteGate();
       }catch(error){if(generation===quoteGeneration)text(amountStatus,`PDFを確認できません：${error.message}`);}
       return;
@@ -134,7 +142,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   field.quoteAmount.addEventListener('input',updateQuoteGate);
   field.quoteMatched.addEventListener('change',()=>{registerButton.disabled=!field.quoteMatched.checked;});
   registerButton.onclick=async()=>{
-    if(busy||locked||(order?!extraction:!field.quoteMatched.checked)||!registerEstimate)return;
+    if(busy||locked||order?.previewOnly||(order?!extraction:!field.quoteMatched.checked)||!registerEstimate)return;
     const file=selectedQuote,amount=Number(field.quoteAmount.value);
     if(!file||!/\.pdf$/iu.test(file.name)||!file.size||file.size>1500000||!Number.isSafeInteger(amount)||amount<1||amount>9999999999){message('PDF原本と正しい税込金額を指定してください。');return;}
     busy=true;original.disabled=true;message('見積原本を登録しています…');
@@ -166,6 +174,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
       if(order){
         const contract=await order.document();
         if(version!==revision||context.signal?.aborted)return;
+        documentFingerprint=draft?.reviewedDocument?.()||documentFingerprint;
         const changed=documentFingerprint&&documentFingerprint!==contract.fingerprint;
         if(changed&&!replaceDocument){
           dialog.querySelector('[data-replace-document]').hidden=false;
@@ -176,9 +185,9 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
           payload.document_fingerprint=contract.fingerprint;
           payload.amount_confirmed=confirmedAmountFingerprint===contract.fingerprint;
           const amount=contract.amount_extraction;
-          if(amount?.status==='HIGH_CONFIDENCE'&&amount.amount_minor!==contract.estimate.amount_minor)
+          if(!order.previewOnly&&amount?.status==='HIGH_CONFIDENCE'&&amount.amount_minor!==contract.estimate.amount_minor)
             throw Error('原本の税込額と登録済みの金額が一致しません。現在の見積を確認・訂正してください。');
-          if(amount?.status!=='HIGH_CONFIDENCE'&&!payload.amount_confirmed){
+          if(!order.previewOnly&&amount?.status!=='HIGH_CONFIDENCE'&&!payload.amount_confirmed){
             showAmountCheck(contract);
             return;
           }
@@ -187,13 +196,14 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
         receipt=await order.receipt(contract.fingerprint);
         if(version!==revision||context.signal?.aborted)return;
         documentFingerprint=contract.fingerprint;
+        if(!order.previewOnly)draft?.rememberDocument?.(documentFingerprint);
         dialog.querySelector('[data-replace-document]').hidden=true;
         store();
       }else result=await preview(payload);
       if(version!==revision||context.signal?.aborted||context.getCurrentCase()?.id!==caseId)return;
       snapshot=documentOnly?null:{payload,model:result};operationId=null;editor.hidden=true;review.hidden=false;
       text(dialog.querySelector('[data-recipient]'),`To：${result.recipient}`);text(dialog.querySelector('[data-subject]'),`件名：${result.subject}`);
-      text(dialog.querySelector('[data-quote]'),`対象${documentLabel}：第${result.estimate.revision_number}版 ${result.estimate.original_filename}／${Number(result.estimate.amount_minor).toLocaleString('ja-JP')}円（税込）`);
+      text(dialog.querySelector('[data-quote]'),`対象${documentLabel}：第${result.estimate.revision_number}版 ${result.estimate.original_filename}${order?'':`／${Number(result.estimate.amount_minor).toLocaleString('ja-JP')}円（税込）`}`);
       text(dialog.querySelector('[data-body]'),result.body);text(dialog.querySelector('[data-terms]'),formal?`${result.terms.cancellation_terms}\n\n${result.terms.payment_terms}`:'');
       const list=dialog.querySelector('[data-review-files]');list.replaceChildren();(result.attachments||[]).forEach(item=>{const li=document.createElement('li');text(li,`${item.filename}（${Math.ceil(item.size/1024)} KB）`);list.append(li);});
       if(order){
@@ -209,8 +219,8 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
           <button type="button" data-open-order-customer>確認ボタンの遷移先を見る</button></div>
           <iframe data-order-customer title="顧客の確認画面"></iframe><div data-order-receipt></div>`;
         mountOrderReview(host,{model:result,receipt,signal:reviewController.signal,kind:documentOnly?'receipt':'email'});
-        sendButton.hidden=documentOnly;
-        sendButton.disabled=documentOnly;
+        sendButton.hidden=documentOnly||order.previewOnly;
+        sendButton.disabled=documentOnly||order.previewOnly;
         dialog.querySelector('[data-recipient]').hidden=documentOnly;
         dialog.querySelector('[data-subject]').hidden=documentOnly;
         dialog.querySelector('[data-body]').hidden=true;
@@ -231,14 +241,11 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     message('PDFから税込金額を一つに特定できません。原本を確認してください。');
   }
   previewButton.onclick=()=>showReview();
-  if(order){
-    dialog.querySelector('[data-document]').onclick=()=>showReview(true);
-    dialog.querySelector('[data-replace-document]').onclick=()=>showReview(true,true);
-  }
+  if(order)dialog.querySelector('[data-replace-document]').onclick=()=>showReview(true,true);
   dialog.querySelector('[data-edit]').onclick=()=>{invalidate();field.body.focus();};
   field.confirmed.onchange=()=>{sendButton.disabled=!field.confirmed.checked||!snapshot||busy||locked;};
   form.onsubmit=async event=>{
-    event.preventDefault();if(!snapshot||(!order&&!field.confirmed.checked)||busy||locked)return;
+    event.preventDefault();if(!send||order?.previewOnly||!snapshot||(!order&&!field.confirmed.checked)||busy||locked)return;
     busy=true;sending=true;refreshOnClose=true;sendButton.disabled=true;dialog.querySelector('[data-edit]').disabled=true;operationId ||= crypto.randomUUID();
     message('送信結果を確認しています…');
     try{

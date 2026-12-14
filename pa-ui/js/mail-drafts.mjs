@@ -29,7 +29,14 @@ export function createMailDraftStore(storage) {
     forgetFiles(){ drafts.clear(); },
     forCase(ownerId, caseId, mode) {
       const key = prefix + [ownerId, caseId, mode].map(encodeURIComponent).join(':');
+      const documentKey = key+':reviewed-document';
       return {
+        reviewedDocument(){
+          try { return draftText(storage?.getItem(documentKey),64); } catch { return ''; }
+        },
+        rememberDocument(fingerprint){
+          try { storage?.setItem(documentKey,fingerprint); } catch {}
+        },
         read(){
           if (drafts.has(key)) return drafts.get(key);
           try {
@@ -65,7 +72,7 @@ export function createMailDraftStore(storage) {
         },
         clear(){
           drafts.delete(key);
-          try { storage?.removeItem(key); } catch {}
+          try { storage?.removeItem(key); storage?.removeItem(documentKey); } catch {}
         }
       };
     }

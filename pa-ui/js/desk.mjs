@@ -42,6 +42,7 @@ let caseReadConflict=null;
 const requests=new Set(),commercialListRequests=new Set(),listSyncRequests=new Set(),mailSyncRequests=new Set(),replyRequests=new Set();let threadLink=null,replyState=null,replyComposer=null,caseMailSync=null,caseLoad=null;
 // Explicit passive mail viewing for audits: no mail POST or auto-import.
 const passiveMail=new URL(location.href).searchParams.get('mail-view')==='readonly';
+const orderPreviewEvidence=passiveMail&&new URL(location.href).searchParams.get('order-review')==='1';
 class ReadFailure extends Error{constructor(code,status){super(code);this.code=code;this.status=status;}}
 function failText(error){return error.status===403?'403 / 認証・ACL未解決':error.status===401?'認証・ACLまたは既存商務参照が未解決':error.code==='incomplete_result'?'一覧を完全に取得できませんでした':'読取に失敗しました';}
 function errorBlock(error,label=''){
@@ -878,7 +879,7 @@ async function openDeskCommercial(){
     const renderActions=activeTab==='invoice'?renderDeskBillingActions:renderDeskConfirmationActions;
     await renderActions(panel,{
       case:c, signal:controller.signal, getCurrentCase:()=>stillCurrent()?current():null,
-      inlineOrder:activeTab==='estimate',readOnly:passiveMail,
+      inlineOrder:activeTab==='estimate',readOnly:passiveMail,orderPreviewEvidence,
       editingRestricted:isClosedCase(c)||c.status==='on_hold'||c.progress?.is_on_hold,
       readOrderOriginal:documentId=>api('/data/document/'+c.id+'/'+documentId,{blob:true}),
       refreshOrderReadback:()=>loadDeskCommercial(c.id,epoch,{force:true}),

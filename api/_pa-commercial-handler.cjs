@@ -39,18 +39,21 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         const caseId=query.get('case_id');
         const documentFingerprint=query.get('document_fingerprint');
         const draftDocument=view==='draft-document'&&query.getAll('case_id').length===1&&!query.has('document_fingerprint');
-        const draftReceipt=view==='draft-receipt'&&query.getAll('case_id').length===1
+        const draftBound=['draft-receipt','draft-email-audit'].includes(view)&&query.getAll('case_id').length===1
           &&query.getAll('document_fingerprint').length===1&&/^[a-f0-9]{64}$/u.test(documentFingerprint);
         if(req.headers['sec-fetch-site']==='cross-site'||query.getAll('surface').length!==1||query.get('surface')!=='commercial'
           ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id','document_fingerprint'].includes(key))
-          ||!(draftDocument||draftReceipt||!query.has('document_fingerprint')
+          ||!(draftDocument||draftBound||!query.has('document_fingerprint')
              &&(view==='summary'&&!query.has('case_id')||view==='case'&&query.getAll('case_id').length===1))){
           throw Error('invalid_commercial_request');
         }
         const authStart=performance.now();
         const actor=await admin(bearer);
         if(draftDocument)return json(200,{ok:true,result:await service.confirmationDraftDocument({case_id:caseId})});
-        if(draftReceipt)return streamAttachmentResponse(res,await service.confirmationDraftReceipt({
+        if(draftBound&&view==='draft-email-audit')return json(200,{ok:true,result:await service.confirmationDraftAuditPreview({
+          case_id:caseId,document_fingerprint:documentFingerprint
+        })});
+        if(draftBound)return streamAttachmentResponse(res,await service.confirmationDraftReceipt({
           case_id:caseId,document_fingerprint:documentFingerprint
         }));
         const dataStart=performance.now();

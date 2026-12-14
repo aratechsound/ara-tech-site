@@ -1,18 +1,19 @@
 import {renderPdfPages} from './pa-material-preview.js';
 
-export function showOrderPdf(root, blob, title, signal) {
+export function showOrderPdf(root, blob, title, signal, {compact=true, zoomLabel='原本を拡大'}={}) {
   const pages=document.createElement('div');
   pages.className='pa-order-pages';
   pages.textContent='PDFを読み込んでいます…';
   root.replaceChildren(pages);
-  const render=()=>renderPdfPages(pages,blob,{signal,label:title}).catch(()=>{
+  const height=compact?Math.min(400,Math.max(160,Math.round(window.innerHeight*.40))):undefined;
+  const render=()=>renderPdfPages(pages,blob,{signal,label:title,maxHeight:height}).catch(()=>{
     if(!signal?.aborted)pages.textContent='PDFを表示できません。';
   });
   void render();
   const zoom=document.createElement('button');
   zoom.type='button';
   zoom.className='action quiet';
-  zoom.textContent='原本を拡大';
+  zoom.textContent=zoomLabel;
   zoom.onclick=()=>{
     const dialog=document.createElement('dialog'), close=document.createElement('button');
     const large=document.createElement('div');
@@ -41,6 +42,38 @@ export function showOrderPdf(root, blob, title, signal) {
   root.prepend(zoom);
 }
 
+export function openOrderDocument(trigger,{model,receipt,signal}) {
+  const dialog=document.createElement('dialog');
+  dialog.className='pa-order-document';
+  dialog.setAttribute('aria-labelledby','pa-order-document-title');
+  dialog.innerHTML=`<div class="pa-order-document-bar">
+    <h2 id="pa-order-document-title">正式受注確認書（確認用）</h2>
+    <button type="button" class="action quiet" data-close-document>閉じる</button></div>
+    <div class="inlinebtns">
+      <button type="button" class="action quiet" data-order-view="receipt">確認書PDF</button>
+      <button type="button" class="action quiet" data-order-view="customer">顧客の確認画面</button>
+      <a class="action quiet" data-order-save download="正式受注確認書_確認用.pdf">確認書PDFを保存</a>
+    </div>
+    <iframe data-order-customer title="顧客の確認画面" hidden></iframe>
+    <div data-order-receipt></div>`;
+  const controller=new AbortController();
+  const url=URL.createObjectURL(receipt);
+  dialog.querySelector('[data-order-save]').href=url;
+  const close=()=>dialog.close();
+  dialog.querySelector('[data-close-document]').onclick=close;
+  signal?.addEventListener('abort',close,{once:true});
+  dialog.addEventListener('close',()=>{
+    controller.abort();
+    URL.revokeObjectURL(url);
+    signal?.removeEventListener('abort',close);
+    dialog.remove();
+    if(trigger.isConnected&&!signal?.aborted)trigger.focus({preventScroll:true});
+  },{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  mountOrderReview(dialog,{model,receipt,signal:controller.signal,kind:'receipt'});
+}
+
 export function mountOrderReview(root, {model, receipt, signal, kind='email'}) {
   const frame=root.querySelector('[data-order-customer]');
   const email=root.querySelector('[data-order-email]');
@@ -48,10 +81,12 @@ export function mountOrderReview(root, {model, receipt, signal, kind='email'}) {
   const buttons=[...root.querySelectorAll('[data-order-view]')];
   const change=view=>{
     for(const button of buttons)button.setAttribute('aria-pressed',String(button.dataset.orderView===view));
-    root.querySelector('[data-order-email-panel]').hidden=view!=='email';
+    const emailPanel=root.querySelector('[data-order-email-panel]');
+    if(emailPanel)emailPanel.hidden=view!=='email';
     frame.hidden=view!=='customer';
     pages.hidden=view!=='receipt';
-    if(view==='receipt'&&!pages.hasChildNodes())showOrderPdf(pages,receipt,'正式受注確認書（確認用）',signal);
+    if(view==='receipt'&&!pages.hasChildNodes())
+      showOrderPdf(pages,receipt,'正式受注確認書（確認用）',signal,{zoomLabel:'確認書を拡大'});
   };
   const ready=event=>{
     if(event.origin===location.origin&&event.source===frame.contentWindow&&event.data?.type==='pa-contract-preview-ready')
@@ -69,6 +104,7 @@ export function mountOrderReview(root, {model, receipt, signal, kind='email'}) {
     email.srcdoc=model.html;
   }
   for(const button of buttons)button.onclick=()=>change(button.dataset.orderView);
-  root.querySelector('[data-open-order-customer]').onclick=()=>change('customer');
+  const openCustomer=root.querySelector('[data-open-order-customer]');
+  if(openCustomer)openCustomer.onclick=()=>change('customer');
   change(kind);
 }
