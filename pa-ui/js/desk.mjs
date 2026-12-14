@@ -1465,10 +1465,12 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     if(!ownList())return;
     const projection=(snapshot,attentionRows,followupRows)=>{
       const progress=new Map(snapshot.progress.map(p=>[p.inquiry_id,p]));
+      const prior=new Map(cases.map(c=>[c.id,c]));
       const savedAttention=new Map(attentionRows.status==='fulfilled'?attentionRows.value.map(a=>[a.inquiry_id,a]):[]);
       const savedFollowups=new Map(followupRows.status==='fulfilled'&&Array.isArray(followupRows.value)?followupRows.value.map(a=>[a.inquiry_id,a]):[]);
-      return snapshot.cases.map(c=>({...c,progress:progress.get(c.id)||null,attention:savedAttention.get(c.id)||null,
-        attentionLoaded:attentionRows.status==='fulfilled',closedFollowup:savedFollowups.get(c.id)||null,
+      const followupsAvailable=followupRows.status==='fulfilled'&&Array.isArray(followupRows.value);
+      return snapshot.cases.map(c=>({...c,progress:progress.get(c.id)||null,attention:savedAttention.get(c.id)||(attentionRows.status==='fulfilled'?null:prior.get(c.id)?.attention)||null,
+        attentionLoaded:attentionRows.status==='fulfilled',closedFollowup:followupsAvailable?savedFollowups.get(c.id)||null:prior.get(c.id)?.closedFollowup?{...prior.get(c.id).closedFollowup,unverified:true}:null,
         commercialSummary:byId.get(c.id)||null,paymentSummaryFailed:summaryFailed||(c.case_type==='PA_EVENT'&&!byId.has(c.id))}));
     };
     attentionError=att.status==='rejected'?att.reason:null;
