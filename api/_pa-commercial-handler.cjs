@@ -41,9 +41,12 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
           ||!(view==='summary'&&!query.has('case_id')||view==='case'&&query.getAll('case_id').length===1)){
           throw Error('invalid_commercial_request');
         }
+        const authStart=performance.now();
         const actor=await admin(bearer);
+        const dataStart=performance.now();
         const result=view==='case'?{...await service.deskCase(query.get('case_id')),can_reopen_paid_case:canReopenPaidCase(actor.id)}
           :await service.deskSummaries();
+        if(view==='summary')res.setHeader('Server-Timing', `auth;dur=${Math.round(dataStart-authStart)}, data;dur=${Math.round(performance.now()-dataStart)}`);
         return json(200,{ok:true,result});
       }
       const input = typeof req.body === 'object' && !Buffer.isBuffer(req.body) ? req.body : JSON.parse(String(req.body || ''));

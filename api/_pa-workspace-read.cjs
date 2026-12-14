@@ -454,9 +454,14 @@ function createReadHandler({fetchImpl=fetch,key=publicKey(),readMailAttachment,p
       const u={pathname:route},segments=route.split('/').filter(Boolean).map(decodeURIComponent);
       if(req.headers['sec-fetch-site']==='cross-site')throw new ReadError('origin_refused',403);
       if(req.headers.origin&&req.headers.origin!=='https://'+req.headers.host)throw new ReadError('origin_refused',403);
-      const token=req.headers.authorization;await admin(token);let result;
+      const token=req.headers.authorization;
+      const authStart=performance.now();
+      await admin(token);
+      const dataStart=performance.now();
+      let result;
         if(u.pathname==='/data/cases'){
           const [cases,progress]=await Promise.all([allRows('pa_inquiries',{select:'*',deleted_at:'is.null',order:'id.asc'},token),allRows('pa_case_progress',{select:'*',order:'inquiry_id.asc'},token)]);
+          res.setHeader('Server-Timing', `auth;dur=${Math.round(dataStart-authStart)}, data;dur=${Math.round(performance.now()-dataStart)}`);
           result={cases:cases.map(item=>routineCases.has(item.inquiry_number)&&item.submission_source==='manual'
             ? {...item,desk_schedule_only:true}
             : item),progress};

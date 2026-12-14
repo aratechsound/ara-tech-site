@@ -48,7 +48,7 @@ async function benchmarkDesk(f,a,b){
    counts={};syncDurations=[];let t=Date.now();await page.goto(`http://127.0.0.1:${server.address().port}/pa-admin.html?case=${active}`);
    await page.locator('[data-action="case-basics"]').waitFor({timeout:30000});const rowMs=Date.now()-t;
    const notice=await page.locator('#manual-intake-status').innerText();
-   if(!notice.includes('確認中'))throw Error('pending notice missing');
+   if(notice.includes('確認中'))throw Error('routine sync notice should stay hidden');
    if(syncDurations.length)throw Error('direct case waited for synchronization');
    if(await page.locator('#case-list [data-case="'+active+'"]').count()!==1)throw Error('saved active case was not available during sync');
    for(const id of [a,b])if(await page.locator('#case-list [data-case="'+id+'"]').count())throw Error('closed case without saved attention flashed during sync');

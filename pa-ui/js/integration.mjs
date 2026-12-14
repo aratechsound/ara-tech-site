@@ -23,7 +23,9 @@ export async function updateScheduleLink({ownerId,stillCurrent,input}){
   return data;
 }
 export async function readAppointments(ownerId){
-  const session=await workspaceAuth.restore();
+  // Startup already verified the administrator. The query still uses the current
+  // authenticated session and the table's administrator RLS policy.
+  const session=await workspaceAuth.current();
   if(session?.user?.id!==ownerId)throw Error('login_required');
   const records=[];
   for(let offset=0;;offset+=500){

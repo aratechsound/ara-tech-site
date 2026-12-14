@@ -12,8 +12,12 @@
       "maxDuration": 60
     },
     "api/pa-gmail.js": {
+      "regions": ["hnd1"],
       "includeFiles": "js/supabase-config.js",
       "maxDuration": 60
+    },
+    "api/pa-mail.js": {
+      "regions": ["hnd1"]
     }
   },
   "rewrites": [

@@ -37,7 +37,7 @@ let session=null,authEpoch=0,cases=[],selected=null,tab='overview',selectionEpoc
 let estimateOriginalGallery=null;
 let appointments=[],appointmentError=null,appointmentEditor=null,pendingAppointmentDate=null,preferredAppointmentDate=null;
 let appointmentBusy=false,appointmentLocked=false;
-let lastAuthSignal=null,featureLoad='loading';
+let lastAuthSignal=null,featureLoad='idle';
 let caseReadConflict=null;
 const requests=new Set(),commercialListRequests=new Set(),listSyncRequests=new Set(),mailSyncRequests=new Set(),replyRequests=new Set();let threadLink=null,replyState=null,replyComposer=null,caseMailSync=null,caseLoad=null;
 // Explicit passive mail viewing for audits: no mail POST or auto-import.
@@ -1442,18 +1442,19 @@ async function selectCase(id,{restoreTab=false}={}){
   const promise=Promise.all(['tokens','responses','audit','deliveries','payments','links'].map(name=>loadSurface(name,'/data/case/'+id+'/'+name,epoch)).concat([messages,loadSurface('commercial','/data/commercial/'+id,epoch),loadSurface('materials','/data/materials/'+id,epoch)]));
   caseLoad={id,epoch,promise,messages};await promise;if(epoch===selectionEpoch){await replyState.resumeSent();if(tab==='conversation')void syncSelectedMail();}
 }
-async function refresh({openCaseId,skipRecontact=false}={}){
+async function refresh({openCaseId,skipRecontact=false,startupTiming}={}){
   caseReadConflict=null;
   ++selectionEpoch;const epoch=++listEpoch;abortRequests();clearDetail();selected=null;cases=[];listError=null;attentionError=null;listLoading=true;
   abortRequests(commercialListRequests);abortRequests(listSyncRequests);
-  renderList();render();$('case-list').innerHTML='<div class="load-state">案件一覧を取得中…</div>';$('refresh-cases').disabled=true;
-  const summaries=commercialRead('summary',null,{track:commercialListRequests}).then(rows=>
+  renderList();render();$('refresh-cases').disabled=true;
+  const timeRead=(name,promise)=>startupTiming?promise.finally(()=>{startupTiming[name]=Math.round(performance.now());}):promise;
+  const summaries=timeRead('summary',commercialRead('summary',null,{track:commercialListRequests})).then(rows=>
     Array.isArray(rows)?{byId:new Map(rows.map(row=>[row.inquiry_id,row])),failed:false}:{byId:new Map(),failed:true},()=>({byId:new Map(),failed:true}));
   const ownerId=session?.user?.id;
   if(!appointmentBusy)appointmentLocked=false;
-  const appointmentRead=integration.readAppointments?.(ownerId).then(rows=>({rows}),()=>({error:true}))||Promise.resolve({error:true});
+  const appointmentRead=timeRead('appointments',integration.readAppointments?.(ownerId).then(rows=>({rows}),()=>({error:true}))||Promise.resolve({error:true}));
   try{
-    let [list,att,followups]=await Promise.allSettled([api('/data/cases'),api('/data/attention'),api('/data/closed-followups')]);
+    let [list,att,followups]=await Promise.allSettled([timeRead('cases',api('/data/cases')),timeRead('attention',api('/data/attention')),timeRead('followups',api('/data/closed-followups'))]);
     if(epoch!==listEpoch)return;
     if(list.status!=='fulfilled')throw list.reason;
     const appointmentResult=await appointmentRead;
@@ -1477,29 +1478,41 @@ async function refresh({openCaseId,skipRecontact=false}={}){
     const caseNotice=$('manual-intake-status');
     if(followups.status!=='fulfilled'||!Array.isArray(followups.value))caseNotice.textContent='完了後の顧客対応を取得できませんでした。更新して再確認してください。';
     cases=projection(list.value,att,followups);
+    if(startupTiming)startupTiming.renderStart=Math.round(performance.now());
     listLoading=false;updateFilters();renderList();render();
+    if(startupTiming){
+      const nav=performance.getEntriesByType('navigation')[0];
+      startupTiming.document=Math.round(nav?.responseEnd||0);
+      startupTiming.api=performance.getEntriesByType('resource').flatMap(entry=>{
+        const url=new URL(entry.name);
+        const route=url.searchParams.get('path');
+        const name=['/data/cases','/data/attention','/data/closed-followups'].includes(route)&&url.pathname==='/api/pa-workspace-read'
+          ?route:url.pathname==='/api/pa-mail'&&url.searchParams.get('view')==='summary'?'summary':null;
+        return name?[{name,ms:Math.round(entry.duration),server:entry.serverTiming.map(({name,duration})=>[name,duration])}]:[];
+      });
+      startupTiming.operable=Math.round(performance.now());
+      $('workspace').dataset.startupTiming=JSON.stringify(startupTiming);
+    }
     const initialRequested=openCaseId||new URL(location.href).searchParams.get('case');
     const restored=window.history.state?.caseDeskRestoredSelection||performance.getEntriesByType('navigation')[0]?.type==='reload';
     if(initialRequested&&cases.some(c=>c.id===initialRequested)&&
       (openCaseId||!restored||visibleCases().some(c=>c.id===initialRequested)))void selectCase(initialRequested,{restoreTab:!openCaseId});
     const closedIds=list.value.cases.filter(c=>c.recontact_closed_at&&c.status==='closed').map(c=>c.id);
-    if(!passiveMail&&!skipRecontact&&closedIds.length){
-      caseNotice.textContent+=(caseNotice.textContent?' ':'')+'終了案件の再連絡を確認中です。確認後に一覧を更新します。';
-      let failed=false;
-      for(let offset=0;offset<closedIds.length&&ownList();offset+=4){
-        try{
-          const {result}=await authenticatedMailRequest({action:'sync_recontact',case_ids:closedIds.slice(offset,offset+4)},ownList,
-            {timeout:65000,caseBound:false,track:listSyncRequests});
-          failed ||= !Array.isArray(result?.failed)||result.failed.length>0;
-        }catch{failed=true;break;}
-      }
-      if(!ownList())return;
-      [list,att,followups]=await Promise.allSettled([api('/data/cases',{track:listSyncRequests}),api('/data/attention',{track:listSyncRequests}),api('/data/closed-followups',{track:listSyncRequests})]);
-      if(!ownList())return;
-      if(list.status!=='fulfilled')throw list.reason;
-      if(failed)caseNotice.textContent='対応終了案件の再連絡を一部確認できませんでした。案件一覧から再取得できます。';
-      else caseNotice.textContent='';
+    if(passiveMail||skipRecontact||!closedIds.length)return;
+    let failed=false;
+    for(let offset=0;offset<closedIds.length&&ownList();offset+=4){
+      try{
+        const {result}=await authenticatedMailRequest({action:'sync_recontact',case_ids:closedIds.slice(offset,offset+4)},ownList,
+          {timeout:65000,caseBound:false,track:listSyncRequests});
+        failed ||= !Array.isArray(result?.failed)||result.failed.length>0;
+      }catch{failed=true;break;}
     }
+    if(!ownList())return;
+    [list,att,followups]=await Promise.allSettled([api('/data/cases',{track:listSyncRequests}),api('/data/attention',{track:listSyncRequests}),api('/data/closed-followups',{track:listSyncRequests})]);
+    if(!ownList())return;
+    if(list.status!=='fulfilled')throw list.reason;
+    if(failed)caseNotice.textContent='対応終了案件の再連絡を一部確認できませんでした。案件一覧から再取得できます。';
+    else caseNotice.textContent='';
     const map=new Map(list.value.progress.map(p=>[p.inquiry_id,p]));
     attentionError=att.status==='rejected'?att.reason:null;
     const attentionMap=new Map(att.status==='fulfilled'?att.value.map(a=>[a.inquiry_id,a]):[]);
@@ -1553,6 +1566,7 @@ function setTab(name){
 function openDrawer(){
   resetPrivacy();$('feature-search').value='';renderFeatures();
   $('drawer-wrap').showModal();
+  if(featureLoad==='idle')void loadFeatures();
 }
 function renderFeatures(){
   const summary=$('feature-summary'),list=$('feature-list');
@@ -1652,12 +1666,12 @@ function signOut(callAuth=true){
     if(!session)$('login-status').textContent='ログアウトを完了できませんでした。通信状態を確認して再実行してください。';
   });
 }
-async function showWorkspace(next,epoch,authSignal){
+async function showWorkspace(next,epoch,authSignal,startupTiming){
   if(epoch!==authEpoch||!next?.access_token)return;
   if(authSignal!==lastAuthSignal&&lastAuthSignal?.userId!==next.user?.id){signOut(false);return;}
   session=next;
   $('login-screen').hidden=true;$('workspace').hidden=false;$('sign-out').hidden=false;
-  await refresh();
+  await refresh({startupTiming});
 }
 
 const extra=document.createElement('div');extra.className='search-extra';extra.innerHTML='<select id="type-filter" aria-label="案件種別"><option value="">すべての種別</option></select><select id="status-filter" aria-label="案件状態"><option value="">すべての状態</option></select><select id="year-filter" aria-label="開催年"><option value="">すべての年</option></select><select id="step-filter" aria-label="工程"><option value="">すべての工程</option></select>';
@@ -1677,7 +1691,6 @@ $('advanced-filters').append(reset,close);
 for(const id of filterIds){const label=document.createElement('label');label.textContent=({order:'並び順',filter:'表示対象','type-filter':'案件種別','status-filter':'案件状態','year-filter':'開催年','step-filter':'工程'})[id];$(id).before(label);label.append($(id));}
 const featureStatus=document.createElement('select');featureStatus.id='feature-status';featureStatus.setAttribute('aria-label','機能対応区分');featureStatus.append(new Option('全対応区分',''));for(const s of ['新UIから利用可能','現時点で無効','認証・ACL未解決','内部機能'])featureStatus.append(new Option(s,s));document.querySelector('.drawer-filters').append(featureStatus);
 $('feature-summary').setAttribute('role','status');
-void loadFeatures();
 $('login-form').addEventListener('submit',async e=>{
   e.preventDefault();const form=e.currentTarget,submit=form.querySelector('button'),data=new FormData(form);submit.disabled=true;$('login-status').textContent='既存Auth・管理者ACLを確認中…';
   const epoch=++authEpoch,authSignal=lastAuthSignal;
@@ -1984,8 +1997,11 @@ window.addEventListener('focus',async()=>{
 async function restoreWorkspace(){
   const epoch=authEpoch,authSignal=lastAuthSignal;
   try{
+    const startupTiming=passiveMail&&new URL(location.href).searchParams.get('startup-timing')==='1'
+      ?{authStart:Math.round(performance.now())}:null;
     const restored=await workspaceAuth.restore();
-    await showWorkspace(restored,epoch,authSignal);
+    if(startupTiming)startupTiming.authEnd=Math.round(performance.now());
+    await showWorkspace(restored,epoch,authSignal,startupTiming);
   }catch{
     if(epoch===authEpoch)$('login-status').textContent='既存セッションを確認できません。管理者でログインしてください。';
   }

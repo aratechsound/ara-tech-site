@@ -577,7 +577,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         cursor=item.inquiry_id;
       }
       result.push(...page);
-      if(caseId)break;
+      if(caseId||page.length<100)break;
     }
     // A bounded, case-keyed read keeps absence separate from a failed read.
     for(let offset=0;offset<result.length;offset+=100){
