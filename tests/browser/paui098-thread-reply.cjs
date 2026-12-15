@@ -86,7 +86,8 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
     assert.equal((await links()).length,i===0?0:1);
     await editor.locator('[data-reply-confirm]').check();
     await editor.locator('[data-reply-send]').evaluate(button=>{button.click();button.click();});
-    await page.locator('[data-reply-notice-text]').getByText('送信しました',{exact:true}).waitFor();
+    await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();
+    await editor.waitFor({state:'hidden'});
     const sent=transport.sent.at(-1);
     assert.equal(transport.sent.length,before+i+1);
     assert.equal(sent.threadId,followUp.threadId);
