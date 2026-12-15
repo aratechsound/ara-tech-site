@@ -318,6 +318,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
           await page.locator('[data-tab="'+name+'"]').click();
           await page.locator('[data-tab="'+name+'"].active').waitFor();
           if(name==='estimate')await page.getByRole('button',{name:'発行済み確認書を見る',exact:true}).waitFor();
+          if(name==='estimate')await page.locator('.pa-order-original canvas').first().waitFor();
           await page.evaluate(()=>document.fonts.ready);
           assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' '+theme+' '+name);
           await page.screenshot({path:path.join(output,`${width}-${theme}-${name}.png`)});
@@ -1302,6 +1303,7 @@ async function main() {
         export const workspaceAuth={restore:async()=>signedIn?session:null,current:async()=>signedIn?session:null,
           login:async()=>{signedIn=true;return session;},
           subscribe:handler=>{window.endFixtureSession=()=>{signedIn=false;handler('SIGNED_OUT',null);};}};
+        export const readAppointments=async()=>[];
         export function readUrl(p){
           if(p==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
           if(p.startsWith('/data/desk-commercial-case/'))return '/api/pa-mail?surface=commercial&view=case&case_id='+p.split('/').at(-1);

@@ -153,3 +153,20 @@ html[data-theme] .brand img { width: 160px; height: auto; object-fit: contain; f
 }
 .overview-plan:hover { background: var(--pane2); }
 .overview-plan small { display: block; color: var(--muted); }
+html[data-theme="light"] :is(.notice,.read-error) {
+  color: #7e2e2f;
+  background: #fff0ee;
+}
+html[data-theme="light"] .notice button { color: #182339; }
+html[data-theme="light"] .pill { color: #182339; background: #e1efff; }
+html[data-theme="light"] .pill.amber { color: #6e4411; background: #fff0d1; }
+html[data-theme="light"] .pill.green { color: #0e5e41; background: #d6f5e9; }
+.central :is(input:not([type="checkbox"],[type="radio"]),textarea,select) {
+  background-color: var(--pane);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  max-width: 100%;
+}
+.central .fact b { white-space: normal; overflow-wrap: anywhere; }
