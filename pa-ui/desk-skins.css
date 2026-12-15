@@ -136,3 +136,20 @@ html[data-theme] .brand img { width: 160px; height: auto; object-fit: contain; f
   .globalnav { width: auto; }
   .central { padding: 16px 14px; }
 }
+.pro-overview > section { min-width: 0; }
+.pro-overview [data-original-inquiry] summary { color: var(--blue); cursor: pointer; }
+.overview-plan {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  gap: 12px;
+  text-align: left;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid var(--thin);
+  color: var(--fg);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+.overview-plan:hover { background: var(--pane2); }
+.overview-plan small { display: block; color: var(--muted); }

@@ -338,10 +338,36 @@ function overview(c){
   const p=c.progress||{},a=attention(c);
   const next=p.next_action||p.next_action_memo||c.next_action||p.memo||'保存済みの進行状況を確認';
   const step=Number(p.current_step);
-  const original='<div class="group" data-original-inquiry><h2 class="sectiontitle">お問い合わせ内容</h2>'+
-    (!c.first_form_data?'<p class="hint">フォーム原本は未取得です。手入力や旧記録の場合、フォーム項目は未取得として表示します。</p>':'')+
-    originalInquiryFields(c)+'</div>';
-  return `<div class="pro-overview">${original}<aside class="pro-overview-context"><div id="overview-next-action" class="brief ${a.needsReview===true?'warn':''}"><div><span class="kicker">次に必要な対応</span><strong>${tx(next)}</strong><small>${escape(a.label)}</small></div>${button('やり取りを確認','conversation','blue')}</div><div class="group"><h2 class="sectiontitle">案件の基本情報 <small>開催日・会場は上部に表示</small></h2>${canEditCaseBasics(c)?button('基本情報を編集','case-basics','quiet'):''}${detail.caseBasicsSaved?'<p class="notice" role="status">基本情報を保存しました。</p>':''}<div class="facts">${fact('本番時間',p.confirmed_event_time||c.event_time)}${fact('顧客',c.organization_name||c.customer_name||c.contact_name)}${c.organization_name?fact('お客様・担当者',c.customer_name||c.contact_name):''}${fact('案件種別',c.case_type)}${fact('担当',p.assigned_to||p.owner_name||c.assigned_to)}${fact('連絡先',c.email)}${fact('電話',c.phone)}</div>${c.submission_source==='public_form'?'':'<p class="case-request-summary">'+tx(c.request_summary||'依頼概要未提供')+'</p>'}<div class="workflow">${STEPS.map((s,i)=>`<span class="${step===i+1?'current':step>i+1?'done':''}">${i+1} ${escape(s)}</span>`).join('')}</div><div class="stage-info">工程 ${Number.isInteger(step)&&step>0&&step<=14?step+' / 14':'未取得'}${p.is_on_hold?' / 保留':''}</div></div><div class="group"><h2 class="sectiontitle">内部メモ</h2>${canEditCaseBasics(c)?button('内部メモを編集','case-memo','quiet'):''}${detail.caseMemoSaved?'<p class="notice" role="status">内部メモを保存しました。</p>':''}<p class="case-request-summary">${tx(c.internal_memo||'保存済みのメモなし')}</p></div><div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',rows=>rowsHtml(rows.slice(0,4),{title:r=>auditLabel(r.action),time:r=>r.occurred_at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}</aside></div>`;
+  const fields=inquiryFormSections(c.first_form_data).flatMap(group=>group.fields);
+  const originalValue=key=>fields.find(field=>field.key===key)?.value;
+  const upcoming=appointments.filter(row=>row.inquiry_id===c.id && row.appointment_date>=jstDate())
+    .sort((left,right)=>left.appointment_date.localeCompare(right.appointment_date)||compareAppointmentTimes(left,right));
+  const plans=upcoming.map(row=>`<button class="overview-plan" data-action="schedule">
+    <span>${escape(dateWithWeekday(row.appointment_date))}</span>
+    <span><b>${tx(row.title)}</b><small>${escape(appointmentTime(row))}　${tx(row.location||'')}</small></span>
+  </button>`).join('');
+  return `<div class="pro-overview">
+    <section>
+      <h2 class="sectiontitle">最初のご依頼</h2>
+      <p class="case-request-summary">${tx(c.first_form_data?originalValue('event_overview'):c.request_summary||'依頼概要未提供')}</p>
+      ${c.first_form_data?`<p class="case-request-summary"><small>見積に関する希望</small><br>${tx(originalValue('estimate_notes'))}</p>`:''}
+      <details class="group" data-original-inquiry>
+        <summary>受付原本　${fields.length}項目</summary>
+        ${c.first_form_data?'':'<p class="hint">フォーム原本は未取得です。</p>'}
+        ${originalInquiryFields(c)}
+      </details>
+      <div class="group"><h2 class="sectiontitle">案件の基本情報</h2>${canEditCaseBasics(c)?button('基本情報を編集','case-basics','quiet'):''}${detail.caseBasicsSaved?'<p class="notice" role="status">基本情報を保存しました。</p>':''}<div class="facts">${fact('本番時間',p.confirmed_event_time||c.event_time)}${fact('顧客',c.organization_name||c.customer_name||c.contact_name)}${c.organization_name?fact('お客様・担当者',c.customer_name||c.contact_name):''}${fact('案件種別',c.case_type)}${fact('担当',p.assigned_to||p.owner_name||c.assigned_to)}${fact('連絡先',c.email)}${fact('電話',c.phone)}</div><div class="workflow">${STEPS.map((s,i)=>`<span class="${step===i+1?'current':step>i+1?'done':''}">${i+1} ${escape(s)}</span>`).join('')}</div><div class="stage-info">工程 ${Number.isInteger(step)&&step>0&&step<=14?step+' / 14':'未取得'}${p.is_on_hold?' / 保留':''}</div></div>
+    </section>
+    <aside class="pro-overview-context">
+      <div id="overview-next-action" class="brief ${a.needsReview===true?'warn':''}">
+        <div><span class="kicker">次の対応</span><strong>${tx(next)}</strong><small>${escape(a.label)}</small></div>
+        ${button('やり取りを確認','conversation','blue')}
+      </div>
+      <section class="group">
+        <h3 class="sectiontitle">関連予定 ${button('日程へ','schedule','quiet')}</h3>
+        ${plans||'<p class="hint">今後の予定はありません</p>'}
+      </section>
+      <div class="group"><h2 class="sectiontitle">内部メモ</h2>${canEditCaseBasics(c)?button('内部メモを編集','case-memo','quiet'):''}${detail.caseMemoSaved?'<p class="notice" role="status">内部メモを保存しました。</p>':''}<p class="case-request-summary">${tx(c.internal_memo||'保存済みのメモなし')}</p></div><div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',rows=>rowsHtml(rows.slice(0,4),{title:r=>auditLabel(r.action),time:r=>r.occurred_at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}</aside></div>`;
 }
 function syncStatusHtml(){
   if(passiveMail)return '<strong data-mail-sync-state="readonly">メール閲覧モード：保存済み履歴とGmailの候補・原本を確認できます。</strong>';

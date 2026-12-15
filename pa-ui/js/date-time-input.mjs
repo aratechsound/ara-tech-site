@@ -80,8 +80,10 @@ export function mountDateTime(root) {
       host.scrollTop=Math.max(0,option.offsetTop-host.clientHeight/2);
       if(focus)option.focus({preventScroll:true});
     };
-    input.onfocus=()=>open();
-    input.oninput=()=>input.setCustomValidity('');
+    input.oninput=()=>{
+      input.setCustomValidity('');
+      hide();
+    };
     input.onblur=()=>{
       const previous=input.value;
       if(validateClock(input)&&previous!==input.value)input.dispatchEvent(new Event('input',{bubbles:true}));

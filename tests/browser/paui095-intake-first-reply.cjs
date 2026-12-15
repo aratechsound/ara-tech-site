@@ -292,6 +292,42 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   assert.match(deliveredHtml,/ara-tech-logo-horizontal-white\.png/u);
   assert.match(deliveredHtml,/ara-tech-line-official-qr\.png/u);
   assert.match(deliveredHtml,/隔離試験の正式受注内容/u);
+  if(process.env.PAUI192_EVIDENCE_DIR){
+    assert.equal(process.env.ARA_CI_FIXTURE,'isolated-container');
+    const output=process.env.PAUI192_EVIDENCE_DIR;
+    for(const width of [1920,1440,950,390]){
+      await page.setViewportSize({width,height:width===390?844:1000});
+      for(const theme of ['dark','console','light']){
+        await page.locator('#desk-skin').selectOption(theme);
+        const logo=page.locator('.top .brand img');
+        await logo.evaluate(image=>image.decode());
+        assert.equal(await logo.getAttribute('src'),'/img/ara-tech-logo-horizontal-'+(theme==='light'?'black':'white')+'.png');
+        if(width<=1080)await page.locator('#mobile-case-list').click();
+        const rail=page.locator('#case-rail');
+        await rail.waitFor();
+        const metrics=await rail.evaluate(node=>{
+          const day=node.querySelector('.calendar-month button');
+          return [node.offsetWidth,day.offsetHeight,getComputedStyle(day).fontSize];
+        });
+        assert.deepEqual(metrics,[306,34,'14px']);
+        if(width<=1080){
+          await page.screenshot({path:path.join(output,`${width}-${theme}-rail.png`)});
+          await page.locator('#mobile-case-close').click();
+        }
+        for(const name of ['overview','conversation','schedule','estimate','invoice','documents','history']){
+          await page.locator('[data-tab="'+name+'"]').click();
+          await page.locator('[data-tab="'+name+'"].active').waitFor();
+          if(name==='estimate')await page.getByRole('button',{name:'発行済み確認書を見る',exact:true}).waitFor();
+          await page.evaluate(()=>document.fonts.ready);
+          assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' '+theme+' '+name);
+          await page.screenshot({path:path.join(output,`${width}-${theme}-${name}.png`)});
+        }
+      }
+    }
+    await page.setViewportSize({width:1440,height:900});
+    await page.locator('#desk-skin').selectOption('dark');
+    await page.locator('[data-tab="estimate"]').click();
+  }
   if(process.env.PAUI186_EVIDENCE_DIR){
     const [job]=await rows("select id,aggregate_id,state,provider_message_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
     assert.equal(job.state,'sent');
@@ -1522,6 +1558,7 @@ async function main() {
         assert.deepEqual(layout,{whiteSpace:'pre-wrap',fontSize:15,hasHorizontalOverflow:false});
       };
       await page.goto(origin+'/pa-admin.html?case='+inquiry.id+'&tab=overview');
+      await page.locator('[data-original-inquiry] summary').click();
       await verifyForm(page.locator('[data-original-inquiry]'));
       assert(await page.getByText('確認後に確定した催事名',{exact:true}).count()>0);
       if(scale200){
