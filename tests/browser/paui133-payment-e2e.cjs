@@ -234,7 +234,7 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    await billing.getByRole('button',{name:'請求書 第1版を送る'}).click();dialog=page.getByRole('dialog',{name:'請求書メールを作成'});
    await dialog.getByLabel('To',{exact:true}).fill('invoice@example.invalid');await dialog.getByRole('button',{name:'送信内容を確認'}).click();
    await dialog.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
-   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+   await dialog.waitFor({state:'detached'});
    const lateResponse=page.waitForResponse(response=>response.url().includes('/api/pa-mail?surface=commercial')&&response.request().postDataJSON()?.action==='queue_invoice_draft_and_send');
    releaseFirst();const late=await lateResponse;assert.equal((await late.json()).code,'stale_confirmation_preview');
    assert.equal(deliveries,1,'overlapping requests must not cause two deliveries');
@@ -280,8 +280,8 @@ import {renderDeskBillingActions} from '/js/pa-commercial-admin.js';const c={id:
    assert.equal(deliveries,1);
    console.log('PAUI-133 unknown invoice delivery remains blocked after reload: PASS');return;
   }
-  await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
-  assert.equal(deliveries,1);await dialog.getByRole('button',{name:'閉じる'}).click();
+  await dialog.waitFor({state:'detached'});
+  assert.equal(deliveries,1);
   await billing.getByRole('button',{name:'入金を確認'}).click();dialog=page.getByRole('dialog',{name:'入金を確認'});
   await dialog.getByLabel('受領方法（必須）').selectOption('cash');await dialog.getByLabel('この総額を実際に受け取ったことを確認しました（必須）').check();await dialog.getByRole('button',{name:'確認を記録する'}).click();
   await billing.getByText(/入金確認済み/u).waitFor();assert.equal((await f.db.query("select count(*)::int n from paui133_payment_basis_events where method='cash'")).rows[0].n,1);

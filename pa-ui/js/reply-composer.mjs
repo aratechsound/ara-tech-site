@@ -1,6 +1,8 @@
 import {escape} from './model.mjs';
 import {encodeAttachments, validateAttachmentSizes} from './reply-state.mjs';
 import {createMailReview} from './mail-review.mjs';
+import { sentNotice } from './send-completion.mjs';
+
 const errors={intake_follow_up_not_linkable:'保存済みの初回返信とGmailの一致を確認できません。',login_required:'認証を確認できません。再ログイン後にプレビューしてください。',preview_expired:'プレビューの有効期限が切れました。もう一度プレビューしてください。',body_required:'本文を入力してください（20,000文字以内）。',attachment_limit:'添付は合計3 MiB以内の空でないファイルを選択してください。',invalid_reply_binding:'返信元・宛先の一致を確認できません。返信元を選び直してください。',send_already_attempted:'この内容の送信は試行済みです。再送せず送信履歴を確認してください。',send_lock_unavailable:'二重送信防止の記録を利用できません。送信は停止しています。',invalid_reply_cc:'CCは選択したメールの参加者だけを指定できます。',send_outcome_unknown:'送信結果UNKNOWN。再送せず、送信記録とGmail履歴を確認してください。'};
 Object.assign(errors,{
   reply_case_closed:'この案件は終了しています。最新の案件状態を確認してください。',
@@ -65,7 +67,7 @@ export function createReplyComposer({state,readHistory}){
     const unsubscribe=state.subscribe(s=>{
       const sent=s.phase==='sent',unverified=s.phase==='sent-unverified',refreshing=s.phase==='sent-refreshing';
       q('[data-reply-notice]').hidden=!(sent||unverified||refreshing);
-      q('[data-reply-notice-text]').textContent=sent?'送信しました':unverified?'送信済み・履歴更新未確認':'送信済みです。履歴を確認中…';
+      q('[data-reply-notice-text]').textContent=sentNotice(s.phase);
       q('[data-reply-recheck]').hidden=!unverified;q('[data-reply-recheck]').disabled=refreshing;
       panel.hidden=!s.open;
       if(!s.open){q('[data-reply-body]').value=s.body;q('[data-reply-cc]').value=s.cc;q('[data-reply-to]').value='';q('[data-reply-subject]').value='';q('[data-reply-files]').value='';q('[data-reply-files-list]').innerHTML='';q('[data-reply-missing-files]').innerHTML='';q('[data-reply-preview-box]').hidden=true;review.clear();q('[data-reply-confirm]').checked=false;q('[data-reply-send]').disabled=true;renderedToken=null;return;}

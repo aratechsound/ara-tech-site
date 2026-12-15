@@ -14,12 +14,15 @@ import {createCaseNameView} from './case-name-view.mjs';
 import {createMailAttachmentCarousel} from './mail-carousel.mjs';
 import {createThreadLink} from './manual-thread-link.mjs';
 import {createReplyState,createAttemptStore} from './reply-state.mjs';
+import {readSentHistory,sentNotice} from './send-completion.mjs';
+import {clockField,dateWithWeekday,mountDateTime,validateClock} from './date-time-input.mjs';
 import {createReplyComposer} from './reply-composer.mjs';
 import {createIntakeComposer,followUpType} from './intake-composer.mjs';
 import {createMailDraftStore} from './mail-drafts.mjs';
 import {PAYMENT_METHOD_LABELS} from '../../js/pa-payment-display.mjs';
 import {confirmationDisplayState} from '../../js/pa-confirmation-display.mjs';
 const intakeCompletions = new Map();
+const commercialCompletions = new Map();
 import {createCaseMailSync} from './case-mail-sync.mjs';
 import {savedExcerpt,mailAttachments,messageAttention} from './mail-model.mjs';
 import {auditLabel,conversationRole,conversationTimeline,customerInbound,deliveryDate,deliveryLabel,deliveryOutcome,internalNotification,timelineDate} from './conversation-timeline.mjs';
@@ -102,7 +105,7 @@ function acceptActiveSession(next,epoch){
   session=next;
   return true;
 }
-async function api(url,{blob=false,track=requests}={}){
+async function api(url,{blob=false,track=requests,timeout=25000}={}){
   if(!session)throw new ReadFailure('login_required',401);
   const epoch=authEpoch;
   if(session.expires_at&&session.expires_at*1000<=Date.now()){
@@ -110,7 +113,7 @@ async function api(url,{blob=false,track=requests}={}){
     if(!acceptActiveSession(fresh,epoch))throw new ReadFailure('login_required',401);
   }
   const requestToken=session.access_token,controller=new AbortController();track.add(controller);
-  let timer=setTimeout(()=>controller.abort(),25000);
+  let timer=setTimeout(()=>controller.abort(),timeout);
   try{
     const response=await fetch(readUrl(url),{method:'GET',cache:'no-store',headers:{authorization:'Bearer '+session.access_token},signal:controller.signal});
     if(!response.ok){let data;try{data=await response.json();}catch{}const code=data?.code||'read_unavailable';if(epoch===authEpoch&&session?.access_token===requestToken&&requiresReauthentication(code,response.status))signOut(false);throw new ReadFailure(code,response.status);}
@@ -235,7 +238,7 @@ function renderHeader(){
   headerDate.innerHTML=dateParts?`<span>${Number(dateParts[2])} / ${escape(dateParts[1])}</span><strong>${Number(dateParts[3])}</strong>`:`<span>開催日</span><strong>${tx(rawDate||'未定')}</strong>`;
   $('title').textContent=privateText(c?.event_name||'案件を選択');
   $('head-state').textContent=c?statusText(c):'未選択';$('head-state').className='pill '+(c?statusColor(c):'blue');
-  $('head-meta').innerHTML=c?`<span>開催 <b>${tx(eventDate(c)||'未定')}</b></span><span>会場 <b>${tx(c.venue||'未設定')}</b></span>`:'';
+  $('head-meta').innerHTML=c?`<span>開催 <b>${tx(dateWithWeekday(eventDate(c))||'未定')}</b></span><span>会場 <b>${tx(c.venue||'未設定')}</b></span>`:'';
   $('open-schedule').disabled=!c;
   const portal=$('open-portal');
   portal.hidden=passiveMail;
@@ -419,7 +422,9 @@ function conversation(c){
 }
 
 function conversationEntries(inquiry) {
-  return conversationTimeline(inquiry, getRows('messages') || [], getRows('deliveries') || []);
+  const indexed=getRows('messages')||[];
+  const verified=Object.values(detail.sentCommercial||{});
+  return conversationTimeline(inquiry, [...indexed,...verified], getRows('deliveries') || []);
 }
 
 function openHistoryMailHtml(button) {
@@ -614,13 +619,13 @@ async function refreshIntakeDelivery(id) {
   try {
     if (caseLoad?.id===id) await caseLoad.promise;
     if (epoch!==selectionEpoch) return;
-    const rows = await api('/data/case/'+id+'/deliveries');
-    if (epoch!==selectionEpoch) return;
-    if (!Array.isArray(rows) || !rows.some(row=>row.inquiry_id===id &&
+    const rows = await readSentHistory(async()=>{
+      const saved=await api('/data/case/'+id+'/deliveries',{timeout:4500});
+      if (!Array.isArray(saved) || !saved.some(row=>row.inquiry_id===id &&
         row.id===delivery.id && row.gmail_message_id===delivery.gmail_message_id &&
-        row.message_type===followUpType && row.status==='sent' && row.body?.trim())) {
-      throw Error('delivery_readback_unverified');
-    }
+        row.message_type===followUpType && row.status==='sent' && row.body?.trim())) throw Error('delivery_readback_unverified');
+      return saved;
+    },{current:()=>epoch===selectionEpoch&&selected===id});
     detail.deliveries = {state:'ready',value:rows};
     const [links,messages] = await Promise.allSettled([api('/data/case/'+id+'/links'),api('/data/mail/'+id)]);
     if (epoch!==selectionEpoch) return;
@@ -648,12 +653,104 @@ async function refreshIntakeDelivery(id) {
   }
 }
 
+async function refreshCommercialDelivery(id){
+  const completion=commercialCompletions.get(id);
+  if(!completion||id!==selected||completion.phase==='loading')return;
+  const epoch=selectionEpoch;
+  const active=()=>epoch===selectionEpoch&&id===selected&&commercialCompletions.get(id)===completion;
+  const {receipt}=completion;
+  completion.phase='loading';
+  render();
+  try{
+    const messages=await readSentHistory(async()=>{
+      const rows=await api('/data/mail/'+id,{timeout:4500});
+      if(!Array.isArray(rows))throw Error('delivery_readback_unverified');
+      if(!rows.some(row=>row.inquiry_id===id&&row.direction==='outbound'&&
+        row.gmail_message_id===receipt.messageId&&row.gmail_thread_id===receipt.threadId)){
+        if(!receipt.jobId)throw Error('delivery_readback_unverified');
+        await readCommercialMessage(id,receipt.jobId,receipt.messageId,receipt.threadId,active);
+      }
+      return rows;
+    },{current:active});
+    applyIndexedMail(messages);
+    completion.phase='ready';
+  }catch{
+    completion.phase='pending';
+  }finally{
+    if(active())render();
+  }
+}
+
+async function readCommercialMessage(id,jobId,messageId,threadId,active){
+  const row=await api('/data/sent-commercial/'+id+'/'+jobId,{timeout:6500});
+  if(!active()||row?.inquiry_id!==id||row.job_id!==jobId||row.gmail_message_id!==messageId||
+    row.gmail_thread_id!==threadId||row.direction!=='outbound')throw Error('sent_readback_unavailable');
+  (detail.sentCommercial??={})[messageId]=row;
+  return row;
+}
+
+function savedCommercialDeliveries(data){
+  const id=selected;
+  const indexed=new Set((getRows('messages')||[]).map(row=>row.gmail_message_id));
+  const absent=(data?.outbox||[]).filter(row=>row.inquiry_id===id&&row.state==='sent'&&row.reply_binding?.delivery_mode==='new_message'
+    &&row.provider_message_id&&row.provider_thread_id&&!indexed.has(row.provider_message_id)&&!detail.sentCommercial?.[row.provider_message_id]);
+  return absent;
+}
+
+async function showSavedSentCommercial(job){
+  const epoch=selectionEpoch,id=selected;
+  const active=()=>epoch===selectionEpoch&&selected===id;
+  try{
+    const row=await readCommercialMessage(id,job.id,job.provider_message_id,job.provider_thread_id,active);
+    if(!active())return;
+    if(tab==='conversation')render();
+    openInfo('送信済みメール', `<div class="facts">${fact('宛先',row.to_addresses.join(', '))}
+      ${fact('件名',row.subject)}${fact('送信時刻',timelineDate(row.sent_at))}</div>
+      <pre class="record-body">${tx(row.body_text)}</pre><h3>送信時の添付</h3>
+      <ul>${row.attachment_metadata.map((file,index)=>`<li>${tx(file.filename)} <button type="button" class="lightbtn" data-download-commercial="${index}">添付を保存</button></li>`).join('')}</ul>`);
+    for(const button of $('modal-wrap').querySelectorAll('[data-download-commercial]'))button.onclick=async()=>{
+      button.disabled=true;
+      try{
+        const index=button.dataset.downloadCommercial;
+        const blob=await api('/data/sent-commercial/'+id+'/'+job.id+'/'+index,{blob:true});
+        if(!active()||!button.isConnected)return;
+        const url=URL.createObjectURL(blob), link=document.createElement('a');
+        link.href=url;link.download=row.attachment_metadata[Number(index)].filename;link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+      }catch{if(active())button.textContent='添付を取得できません。再取得';}
+      finally{button.disabled=false;}
+    };
+  }catch(error){if(active())openInfo('送信済みメール',errorBlock(error,'送信記録に対応する原本'));}
+}
+
+async function loadCommercialMailHistory(id,epoch){
+  const active=()=>id===selected&&epoch===selectionEpoch&&tab==='conversation';
+  try{
+    if(caseLoad?.id===id)await caseLoad.messages;
+    if(!active()||!supportsOrder(current()))return;
+    const data=await loadDeskCommercial(id,epoch);
+    const missing=savedCommercialDeliveries(data).slice(0,8);
+    if(!missing.length)return;
+    for(const job of missing){
+      if(!active())return;
+      try{await readCommercialMessage(id,job.id,job.provider_message_id,job.provider_thread_id,active);}catch{}
+    }
+    if(active())render();
+  }catch{}
+}
+
+function commercialCompletionNotice(id){
+  const completion=commercialCompletions.get(id);
+  if(!completion)return '';
+  return '<div class="notice" role="status">'+sentNotice(completion.phase)+
+    (completion.phase==='pending'?' <button type="button" class="lightbtn" data-commercial-recheck>履歴を再取得</button>':'')+'</div>';
+}
+
 function intakeCompletionNotice(id) {
   const completion = intakeCompletions.get(id);
   if (!completion) return '';
-  if (completion.phase==='ready') return '<div class="notice" role="status" data-intake-notice>送信しました。</div>';
-  if (completion.phase==='loading') return '<div class="notice" role="status" data-intake-notice>送信しました。履歴を確認中です…</div>';
-  return '<div class="notice" role="status" data-intake-notice>送信は完了しましたが、履歴表示を更新できませんでした。 <button type="button" class="lightbtn" data-intake-recheck>履歴を再取得</button></div>';
+  return '<div class="notice" role="status" data-intake-notice>'+sentNotice(completion.phase)+
+    (completion.phase==='pending'?' <button type="button" class="lightbtn" data-intake-recheck>履歴を再取得</button>':'')+'</div>';
 }
 
 const deliveredHtml = row => row.status==='sent'&&deliveryOutcome(row)==='送信済み'&&row.body&&
@@ -695,6 +792,7 @@ function intakeAttachmentSummary(row) {
 
 function conversationAttachments(entry){
   const items=mailAttachments(entry.message);
+  if(entry.message?.job_id&&!getRows('messages')?.some(row=>row.gmail_message_id===entry.message.gmail_message_id))return [];
   const delivery=entry.deliveries.find(row=>row.message_type===followUpType&&row.status==='sent'&&row.attachment_manifest);
   if(!delivery)return items;
   if(delivery.attachment_readback_state!=='verified'||!Array.isArray(delivery.attachment_matches))return [];
@@ -805,8 +903,8 @@ function renderTimelineMail(entry, isNew) {
     : '';
   const content = mailCardText({entry,dir,label,badges,from:r.from_address||'未取得',to:addresses(r.to_addresses),
     cc:r.cc_addresses?.length?addresses(r.cc_addresses):'',subject:r.subject||'件名未提供',
-    attachments:evidence?.count||(Array.isArray(r.attachment_metadata)?atts.length+'件':'未取得'),
-    body:escape(savedExcerpt({body_text:followUpBody(entry)})||savedExcerpt(r)),controls:(dir==='sent'?historyHtmlButton:'')+reply+(evidence?.content||'')});
+    attachments:evidence?.count||(Array.isArray(r.attachment_metadata)?(r.job_id?r.attachment_metadata.length:atts.length)+'件':'未取得'),
+    body:escape(savedExcerpt({body_text:followUpBody(entry)})||savedExcerpt(r)),controls:(r.job_id?`<button type="button" class="lightbtn" data-sent-commercial="${escape(r.job_id)}">送信メールを開く</button>`:dir==='sent'?historyHtmlButton:'')+reply+(evidence?.content||'')});
   return `<article class="mail-row ${dir} ${atts.length?'has-attachments':'no-attachments'}" data-timeline-key="${escape(entry.key)}" data-message="${escape(r.gmail_message_id)}" style="--attachment-slots:${Math.min(atts.length,4)}"><div class="mail-layout"><div class="mail-text">${content}</div>${atts.length?'<aside class="mail-attachments" aria-label="このメールの添付資料"><div class="mail-attachments-title"><strong>添付 '+atts.length+'件</strong>'+(atts.length>1?'<span class="carousel-arrows"><button type="button" class="carousel-arrow" data-carousel-left aria-label="添付を左へ" title="続きの添付を表示">‹</button><button type="button" class="carousel-arrow" data-carousel-right aria-label="添付を右へ" title="先頭の添付へ戻る">›</button></span>':'')+'</div><div class="attachment-strip" data-attachments="'+escape(r.gmail_message_id)+'"></div></aside>':''}</div>${deliveryAttempts(entry.deliveries)}</article>`;
 }
 function commercialControls(c,label,{allowPaidCase=false}={}){
@@ -882,8 +980,18 @@ async function openDeskCommercial(){
     await renderActions(panel,{
       case:c, signal:controller.signal, getCurrentCase:()=>stillCurrent()?current():null,
       inlineOrder:activeTab==='estimate',readOnly:passiveMail,orderPreviewEvidence,
+      openArchivedDocument, showSavedSentCommercial,
       editingRestricted:isClosedCase(c)||c.status==='on_hold'||c.progress?.is_on_hold,
       readOrderOriginal:documentId=>api('/data/document/'+c.id+'/'+documentId,{blob:true}),
+      sentCommercial: receipt=>{
+        if(session?.user?.id!==owner)return;
+        commercialCompletions.set(c.id,{receipt,phase:'pending'});
+        if(c.id!==selected)return;
+        void refreshCommercialDelivery(c.id);
+        if(!stillCurrent())return;
+        void Promise.allSettled([loadDeskCommercial(c.id,epoch,{force:true}),loadSurface('commercial','/data/commercial/'+c.id,epoch),
+          loadSurface('audit','/data/case/'+c.id+'/audit',epoch)]).then(()=>{if(stillCurrent())void openDeskCommercial();});
+      },
       refreshOrderReadback:()=>loadDeskCommercial(c.id,epoch,{force:true}),
       confirmationDraft:mailDrafts.forCase(owner,c.id,'confirmation'),
       estimateDraft:mailDrafts.forCase(owner,c.id,'estimate'),
@@ -1095,11 +1203,11 @@ function schedule(c){
 }
 function appointmentSection(c){
   const records=appointments.filter(row=>row.inquiry_id===c.id);
-  const list=records.map(row=>`<div class="record" style="border-left:4px solid ${caseColor(c.id)}"><strong>${tx(row.title)}</strong><div>${escape(row.appointment_date)} ${escape(appointmentTime(row))}</div>${row.location?`<div>${tx(row.location)}</div>`:''}${row.memo?`<div>${tx(row.memo)}</div>`:''}${passiveMail?'':`<button type="button" class="lightbtn" data-appointment-edit="${escape(row.id)}">編集</button> <button type="button" class="lightbtn" data-appointment-delete="${escape(row.id)}">削除</button>`}</div>`).join('');
+  const list=records.map(row=>`<div class="record" style="border-left:4px solid ${caseColor(c.id)}"><strong>${tx(row.title)}</strong><div>${escape(dateWithWeekday(row.appointment_date))} ${escape(appointmentTime(row))}</div>${row.location?`<div>${tx(row.location)}</div>`:''}${row.memo?`<div>${tx(row.memo)}</div>`:''}${passiveMail?'':`<button type="button" class="lightbtn" data-appointment-edit="${escape(row.id)}">編集</button> <button type="button" class="lightbtn" data-appointment-delete="${escape(row.id)}">削除</button>`}</div>`).join('');
   let form='';
   if(appointmentEditor&&!passiveMail){
     const row=appointmentEditor,options=cases.filter(item=>!item.deleted_at).map(item=>`<option value="${escape(item.id)}" ${item.id===(row.case_id||c.id)?'selected':''}>${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('');
-    form=`<form id="appointment-form"><label class="field">案件 <select name="case_id" ${row.id?'disabled':''}>${options}</select></label><label class="field">予定名 <input name="title" maxlength="200" required value="${escape(row.title||'')}"></label><label class="field">日付 <input name="appointment_date" type="date" required value="${escape(row.appointment_date||'')}"></label><label class="field">開始時間 <input name="start_time" type="time" value="${escape((row.start_time||'').slice(0,5))}"></label><label class="field">終了時間 <input name="end_time" type="time" value="${escape((row.end_time||'').slice(0,5))}"></label><label class="field">場所 <input name="location" maxlength="500" value="${escape(row.location||'')}"></label><label class="field">メモ <textarea name="memo" maxlength="4000">${escape(row.memo||'')}</textarea></label><div class="inlinebtns"><button class="action blue" type="submit" ${appointmentBusy||appointmentLocked?'disabled':''}>保存</button><button class="action quiet" type="button" data-appointment-cancel ${appointmentBusy?'disabled':''}>キャンセル</button></div><p id="appointment-status" role="status">${appointmentLocked?'保存結果を更新して確認してください。':''}</p></form>`;
+    form=`<form id="appointment-form"><label class="field">案件 <select name="case_id" ${row.id?'disabled':''}>${options}</select></label><label class="field">予定名 <input name="title" maxlength="200" required value="${escape(row.title||'')}"></label><label class="field">日付 <span id="appointment-written-date"></span><input name="appointment_date" type="date" data-desk-date="appointment-written-date" required value="${escape(row.appointment_date||'')}"></label>${clockField('start_time','開始時間',(row.start_time||'').slice(0,5),escape)}${clockField('end_time','終了時間',(row.end_time||'').slice(0,5),escape)}<label class="field">場所 <input name="location" maxlength="500" value="${escape(row.location||'')}"></label><label class="field">メモ <textarea name="memo" maxlength="4000">${escape(row.memo||'')}</textarea></label><div class="inlinebtns"><button class="action blue" type="submit" ${appointmentBusy||appointmentLocked?'disabled':''}>保存</button><button class="action quiet" type="button" data-appointment-cancel ${appointmentBusy?'disabled':''}>キャンセル</button></div><p id="appointment-status" role="status">${appointmentLocked?'保存結果を更新して確認してください。':''}</p></form>`;
   }
   return `<div class="group"><h2 class="sectiontitle">案件関連予定</h2>${appointmentError?'<p role="status">予定を取得できませんでした。更新して再確認してください。</p>':list}${!passiveMail&&!appointmentEditor?'<button type="button" class="action quiet" data-appointment-new>予定を追加</button>':''}${form}</div>`;
 }
@@ -1109,6 +1217,70 @@ function protectAudit(value,key=''){
   if(Array.isArray(value))return value.map(v=>protectAudit(v,key));
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,protectAudit(v,k)]));
   return typeof value==='string'?privateText(value):value;
+}
+function orderArchiveButtons(offer){
+  const state={active:'回答待ち',accepted:'成立',revoked:'失効',unknown:'状態未確認'}[offer.state]||'状態未確認';
+  const label=offer.snapshot?.terms?.confirmation_title||'正式受注確認書';
+  const id=escape(offer.id);
+  const archived=`<button class="lightbtn" type="button" data-archive-offer="${id}" data-copy="issued">${tx(label)} 第${offer.version}版（発行時）</button>`;
+  const accepted=offer.state==='accepted'?`<button class="lightbtn" type="button" data-archive-offer="${id}" data-copy="accepted">成立控え 第${offer.version}版</button>`:'';
+  return `<div class="inlinebtns">${archived}${accepted}<span class="hint">${state}</span></div>`;
+}
+function commercialFacts(){
+  return detail.deskCommercial?.state==='ready'?detail.deskCommercial.value:null;
+}
+function archivedDocuments(){
+  const data=commercialFacts();
+  if(!data)return '';
+  return (data.offers||[]).map(orderArchiveButtons).join('');
+}
+async function openArchivedDocument(offer,copy){
+  const id=selected,epoch=selectionEpoch;
+  try{
+    const blob=await api('/data/archived-confirmation/'+id+'/'+offer.id+'/'+offer.version+'/'+copy,{blob:true});
+    if(id!==selected||epoch!==selectionEpoch)return;
+    const {openArchivedPdf}=await import('/js/pa-order-review.mjs');
+    if(id!==selected||epoch!==selectionEpoch)return;
+    openArchivedPdf(blob,offer.version,copy);
+  }catch(error){
+    if(id!==selected||epoch!==selectionEpoch)return;
+    const reason=error.message==='archived_receipt_missing'?'保存済みの成立控えがありません。':'発行時の条件または見積原本の一致を確認できず、書類を開けません。';
+    openInfo('第'+offer.version+'版の確認書','<p>'+reason+'</p>');
+  }
+}
+function businessHistory(){
+  const data=commercialFacts();
+  const events=[];
+  for(const offer of data?.offers||[]){
+    const jobs=data.outbox.filter(job=>job.aggregate_id===offer.id&&job.job_kind==='confirmation'&&job.inquiry_id===selected);
+    const sent=jobs.find(job=>job.state==='sent');
+    const job=sent||jobs[0];
+    const outcome=sent?'送信済み':job?.state==='failed'?'送信失敗':job?.state==='unknown'?'送信結果未確定':'発行済み';
+    const at=sent?.sent_at||sent?.finished_at||offer.issued_at;
+    events.push({at,title:`担当者が正式受注確認 第${offer.version}版を発行・${outcome}`,html:
+      (job?.recipient?fact('宛先',job.recipient):'')+orderArchiveButtons(offer)+
+      (sent?`<button type="button" class="lightbtn" data-sent-commercial="${escape(sent.id)}">送信メールを開く</button>`:'')});
+  }
+  for(const estimate of data?.estimates||[]){
+    events.push({at:estimate.issued_at,title:`担当者が見積 第${estimate.revision_number}版を登録`,
+      html:`<button type="button" class="lightbtn" data-action="estimate">見積・正式受注を開く</button>`});
+  }
+  const mail=conversationEntries(current()).filter(row=>row.kind==='mail'&&!row.deliveries.some(internalNotification));
+  const commercialIds=new Set((data?.outbox||[]).filter(job=>job.job_kind==='confirmation').map(job=>job.provider_message_id));
+  for(const item of mail){
+    if(commercialIds.has(item.message.gmail_message_id))continue;
+    const incoming=item.message.direction==='inbound';
+    events.push({at:item.at,title:(incoming?'顧客から受信':'担当者から送信')+' ／ '+(item.message.subject||'件名なし'),
+      html:`<button type="button" class="lightbtn" data-action="conversation">やり取りを開く</button>`});
+  }
+  for(const row of getRows('audit')||[]){
+    if(['inquiry_registered','manual_case_created','case_progress_updated','case_basics_updated','schedule_result_finalized','payment_confirmed_and_closed','payment_confirmed_and_closed_v5','owner_payment_completion_confirmed','case_reopened_v5','case_closed_for_recontact','case_reopened_from_reply'].includes(row.action))
+      events.push({at:row.occurred_at,title:auditLabel(row.action),html:''});
+  }
+  events.sort((a,b)=>(Date.parse(b.at)||0)-(Date.parse(a.at)||0));
+  return events.length?`<div class="rows">${events.map(item=>`<article class="record">
+    <div class="record-head"><strong>${tx(item.title)}</strong><time class="record-date">${escape(timelineDate(item.at))}</time></div>${item.html}</article>`).join('')}</div>`
+    :'<p class="hint">表示できる業務履歴がありません。</p>';
 }
 function history(){
   const records=readBlock('audit','監査履歴',rows=>rows.length?'<div class="rows">'+rows.map(row=>`
@@ -1127,8 +1299,8 @@ function history(){
       ${row.body?`<details><summary>通知本文</summary><pre class="record-body">${tx(row.body)}</pre></details>`:''}
       </article>`).join('')+'</div>':'<div class="empty-state">保存済み記録なし</div>';
   });
-  return `<div class="group"><h2 class="sectiontitle">内部通知</h2>${internal}</div>
-    <div class="group"><h2 class="sectiontitle">案件・工程・メール監査</h2>${records}</div>`;
+  return `<div class="group"><h2 class="sectiontitle">業務履歴</h2>${businessHistory()}</div>
+    <details class="group"><summary>監査記録・内部通知</summary>${records}${internal}</details>`;
 }
 function materialItems(){
   const portal=detail.materials?.state==='ready'?flattenMaterials(detail.materials.value):[];
@@ -1144,7 +1316,7 @@ function materialIndexStatus(){
 }
 function documents(c){
   const management=passiveMail?'':`<a class="action quiet" href="/pa/cases/${encodeURIComponent(c.id)}/portal" target="_blank" rel="noopener noreferrer">資料の登録・版と共有を管理 ↗</a>`;
-  return `<div class="pro-panel-heading"><h2 class="sectiontitle">資料</h2>${management}</div><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="commercial">取引書類</option><option value="other">その他の資料</option><option value="unknown">分類未確認</option></select><span class="file-count" id="file-count"></span></div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
+  return `<div class="pro-panel-heading"><h2 class="sectiontitle">資料</h2>${management}</div><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="commercial">取引書類</option><option value="other">その他の資料</option><option value="unknown">分類未確認</option></select><span class="file-count" id="file-count"></span></div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div class="group" id="issued-order-materials">${archivedDocuments()}</div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
 }
 function renderMailPreviews(){
   const id=selected,epoch=selectionEpoch;
@@ -1257,7 +1429,8 @@ function render(){
   const c=current();if(!c){delete central.dataset.caseTab;central.innerHTML=pendingAppointmentDate&&!passiveMail?`<div class="group"><h2>予定を追加する案件を選択</h2><select id="appointment-case-choice"><option value="">案件を選択</option>${cases.map(item=>`<option value="${escape(item.id)}">${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('')}</select></div>`:'<div class="empty-state">案件を選択すると、保存済みの実案件情報を表示します。</div>';return;}
   central.dataset.caseTab=tab;
   const html=({overview,conversation,schedule,estimate,invoice,documents,history}[tab]||overview)(c);
-  central.innerHTML='<div id="delivery-warning">'+deliveryWarning(c)+'</div>'+html;
+  central.innerHTML='<div id="delivery-warning">'+deliveryWarning(c)+'</div>'+commercialCompletionNotice(c.id)+html;
+  mountDateTime(central);
   if(detail.commercialPanel) ($('commercial-actions-host')||central).append(detail.commercialPanel.panel);
   else if(tab==='estimate'&&$('commercial-actions-host'))void openDeskCommercial();
   if(tab==='estimate'&&previousOrderHistory!==undefined)$('order-history').open=previousOrderHistory;
@@ -1310,6 +1483,7 @@ async function loadDeskCommercial(id,epoch,{force=false}={}){
       if(tab==='estimate'&&$('formal-commercial'))$('formal-commercial').innerHTML=estimateCommercial(current(),'formal');
     }
     if(['estimate','invoice'].includes(tab))renderEstimateOriginals();
+    if(['documents','history'].includes(tab))render();
     if(detail.deskCommercial.state==='error')throw detail.deskCommercial.error;
     return value;
   })();
@@ -1451,13 +1625,18 @@ async function selectCase(id,{restoreTab=false}={}){
   persistCaseView();const epoch=selectionEpoch;
   renderList();render();
   if(tab==='estimate')showMobileOrderWorkspace();
+  if(tab==='conversation')void loadCommercialMailHistory(id,epoch);
+  if(['documents','history'].includes(tab))void loadDeskCommercial(id,epoch).catch(()=>{});
   if((supportsOrder(current())&&['estimate','formal'].includes(tab))||(current().case_type==='PA_EVENT'&&tab==='invoice')){
     void loadDeskCommercial(id,epoch).catch(()=>{});
   }
   // Read delivery and thread evidence before recovering or syncing the restored conversation.
   const messages=loadSurface('messages','/data/mail/'+id,epoch);
   const promise=Promise.all(['tokens','responses','audit','deliveries','payments','links'].map(name=>loadSurface(name,'/data/case/'+id+'/'+name,epoch)).concat([messages,loadSurface('commercial','/data/commercial/'+id,epoch),loadSurface('materials','/data/materials/'+id,epoch)]));
-  caseLoad={id,epoch,promise,messages};await promise;if(epoch===selectionEpoch){await replyState.resumeSent();if(tab==='conversation')void syncSelectedMail();}
+  caseLoad={id,epoch,promise,messages};await promise;if(epoch===selectionEpoch){await replyState.resumeSent();
+    if(commercialCompletions.get(id)?.phase==='pending')void refreshCommercialDelivery(id);
+    if(tab==='conversation')void syncSelectedMail();
+  }
 }
 async function refresh({openCaseId,skipRecontact=false,startupTiming}={}){
   caseReadConflict=null;
@@ -1583,7 +1762,8 @@ function setTab(name){
   resetPrivacy();tab=name;persistCaseView();render();central.scrollTop=0;
   if(changed&&name==='estimate')showMobileOrderWorkspace();
   if(loadCommercial)void loadDeskCommercial(selected,selectionEpoch).catch(()=>{});
-  if(name==='conversation'&&changed)void syncSelectedMail();
+  if(name==='conversation'&&changed){void syncSelectedMail();void loadCommercialMailHistory(selected,selectionEpoch);}
+  if(changed&&['documents','history'].includes(name))void loadDeskCommercial(selected,selectionEpoch).catch(()=>{});
   if(name==='conversation'&&!detail.mailCandidates)discoverMail();
 }
 function openDrawer(){
@@ -1678,7 +1858,7 @@ function signOut(callAuth=true){
   for(const controller of replyRequests)controller.abort();replyRequests.clear();
   for(const controller of mailSyncRequests)controller.abort();mailSyncRequests.clear();
   mailDrafts.forgetFiles();
-  abortRequests();abortRequests(commercialListRequests);abortRequests(listSyncRequests);caseMailSync?.clear();clearDetail();replyState?.clearAuth();
+  abortRequests();abortRequests(commercialListRequests);abortRequests(listSyncRequests);caseMailSync?.clear();commercialCompletions.clear();intakeCompletions.clear();clearDetail();replyState?.clearAuth();
   $('modal-content').replaceChildren();$('modal-title').textContent='';
   resetCaseFilters();updateFilters();renderList();render();
   $('workspace').hidden=true;$('login-screen').hidden=false;$('sign-out').hidden=true;
@@ -1750,6 +1930,19 @@ document.addEventListener('click',e=>{
   if(e.target.closest('[data-action="schedule-revoke"]')){openScheduleLink('revoke');return;}
   const scheduleSend=e.target.closest('[data-action^="schedule-send-"]');
   if(scheduleSend){void openScheduleMail(scheduleSend.dataset.action.slice('schedule-send-'.length));return;}
+  const archived=e.target.closest('[data-archive-offer]');
+  if(archived){
+    const offer=commercialFacts()?.offers?.find(row=>row.id===archived.dataset.archiveOffer&&row.inquiry_id===selected);
+    if(offer)void openArchivedDocument(offer,archived.dataset.copy);
+    return;
+  }
+  const sentMail=e.target.closest('[data-sent-commercial]');
+  if(sentMail){
+    const job=detail.deskCommercial?.value?.outbox?.find(row=>row.id===sentMail.dataset.sentCommercial&&row.inquiry_id===selected&&row.state==='sent');
+    if(job)void showSavedSentCommercial(job);
+    return;
+  }
+  if(e.target.closest('[data-commercial-recheck]')){void refreshCommercialDelivery(selected);return;}
   if(e.target.closest('[data-intake-recheck]')){void refreshIntakeDelivery(selected);return;}
   const intakeRepair=e.target.closest('[data-intake-repair]:not(:disabled)');
   if(intakeRepair){void repairIntakeHistory(intakeRepair.dataset.intakeRepair);return;}
@@ -1807,6 +2000,9 @@ document.addEventListener('submit',e=>{
   const previous=appointmentEditor?.id?appointments.find(item=>item.id===appointmentEditor.id&&item.inquiry_id===id):null;
   if(!caseId||appointmentEditor?.id&&!previous)return;
   const stillCurrent=()=>selected===id&&selectionEpoch===epoch&&session?.user?.id===ownerId;
+  const clocks=Array.from(form.querySelectorAll('[data-desk-clock]'));
+  if(!clocks.every(validateClock)){form.reportValidity();return;}
+  for(const input of clocks)values.set(input.name,input.value);
   const appointment=Object.fromEntries(['title','appointment_date','start_time','end_time','location','memo'].map(key=>[key,String(values.get(key)||'').trim()]));
   const submit=form.querySelector('[type="submit"]'),status=form.querySelector('#appointment-status');
   if(appointment.start_time&&appointment.end_time&&appointment.end_time<appointment.start_time){status.textContent='終了時間は開始時間以降にしてください。';return;}

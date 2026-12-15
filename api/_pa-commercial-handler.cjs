@@ -40,6 +40,9 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         const caseId=query.get('case_id');
         const documentFingerprint=query.get('document_fingerprint');
         const profileFields=['contract_type','rental_start_year','rental_end_year','rental_quote_sha256'];
+        const archived=view==='archived-confirmation'&&isUuid(caseId)&&isUuid(query.get('offer_id'))
+          &&/^[1-9][0-9]*$/u.test(query.get('version')||'')&&['issued','accepted'].includes(query.get('copy'));
+        const sentRead=view==='sent-commercial'&&isUuid(caseId)&&isUuid(query.get('job_id'));
         const profiled=profileFields.some(key=>query.has(key));
         const draftInput={case_id:caseId,document_fingerprint:documentFingerprint,
           ...(profiled&&{profiled:true,...Object.fromEntries(profileFields.map(key=>[key,query.get(key)]))})};
@@ -47,14 +50,24 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         const draftBound=['draft-receipt','draft-email-audit'].includes(view)&&query.getAll('case_id').length===1
           &&query.getAll('document_fingerprint').length===1&&/^[a-f0-9]{64}$/u.test(documentFingerprint);
         if(req.headers['sec-fetch-site']==='cross-site'||query.getAll('surface').length!==1||query.get('surface')!=='commercial'
-          ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id','document_fingerprint',...profileFields].includes(key)&&query.getAll(key).length===1)
+          ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id',...(archived?['offer_id','version','copy']:sentRead?['job_id','attachment']: ['document_fingerprint',...profileFields])].includes(key)&&query.getAll(key).length===1)
           ||(profiled&&!draftDocument&&!draftBound)
-          ||!(draftDocument||draftBound||!query.has('document_fingerprint')
+          ||!(archived||sentRead||draftDocument||draftBound||!query.has('document_fingerprint')
              &&(view==='summary'&&!query.has('case_id')||view==='case'&&query.getAll('case_id').length===1))){
           throw Error('invalid_commercial_request');
         }
         const authStart=performance.now();
         const actor=await admin(bearer);
+        if(archived)return streamAttachmentResponse(res,await service.archivedConfirmation({case_id:caseId,offer_id:query.get('offer_id'),version:query.get('version'),copy:query.get('copy')}));
+        if(sentRead){
+          const input={case_id:caseId,job_id:query.get('job_id')};
+          if(query.has('attachment')){
+            const index=query.get('attachment');
+            if(!/^\d{1,2}$/u.test(index))throw Error('invalid_commercial_request');
+            return streamAttachmentResponse(res,await service.readSentCommercial({...input,index},actor));
+          }
+          return json(200,{ok:true,result:await service.readSentCommercial(input,actor)});
+        }
         if(draftDocument)return json(200,{ok:true,result:await service.confirmationDraftDocument(draftInput)});
         if(draftBound&&view==='draft-email-audit')return json(200,{ok:true,result:await service.confirmationDraftAuditPreview(draftInput)});
         if(draftBound)return streamAttachmentResponse(res,await service.confirmationDraftReceipt(draftInput));

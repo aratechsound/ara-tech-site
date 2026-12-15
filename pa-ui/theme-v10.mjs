@@ -1,13 +1,15 @@
 const storageKey = 'paui-case-desk-theme';
 const root = document.documentElement;
-const controls = document.querySelectorAll('[data-theme-choice]');
+const skin = document.querySelector('#desk-skin');
 
 function applyTheme(theme) {
-  const selected = theme === 'light' ? 'light' : 'dark';
+  const selected = [...skin.options].some(option => option.value === theme) ? theme : 'dark';
   root.dataset.theme = selected;
-  controls.forEach(button => {
-    button.setAttribute('aria-pressed', String(button.dataset.themeChoice === selected));
-  });
+  skin.value = selected;
+  const logo = selected === 'light' ? 'black' : 'white';
+  for (const image of document.querySelectorAll('.brand img')) {
+    image.src = '/img/ara-tech-logo-horizontal-' + logo + '.png';
+  }
   try {
     localStorage.setItem(storageKey, selected);
   } catch {
@@ -22,7 +24,7 @@ try {
   // Use the default when browser storage is unavailable.
 }
 applyTheme(initial);
-controls.forEach(button => button.addEventListener('click', () => applyTheme(button.dataset.themeChoice)));
+skin.addEventListener('change', () => applyTheme(skin.value));
 
 const rail = document.querySelector('.aside');
 const railToggle = document.querySelector('#mobile-case-list');
@@ -43,8 +45,8 @@ document.addEventListener('keydown', event => {
   }
 });
 document.querySelector('#case-list').addEventListener('click', event => {
-  if (event.target.closest('[data-case]') && matchMedia('(max-width: 760px)').matches) setRailOpen(false);
+  if (event.target.closest('[data-case]') && matchMedia('(max-width: 1080px)').matches) setRailOpen(false);
 });
-matchMedia('(min-width: 761px)').addEventListener('change', event => {
+matchMedia('(min-width: 1081px)').addEventListener('change', event => {
   if (event.matches) setRailOpen(false);
 });

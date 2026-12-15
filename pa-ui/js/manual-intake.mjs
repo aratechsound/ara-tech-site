@@ -1,3 +1,5 @@
+import {mountDateTime} from './date-time-input.mjs';
+
 const caseTypes = {
   PA_EVENT: 'PA・イベント音響',
   AUDIO_INSTALL: '音響設備施工',
@@ -71,7 +73,7 @@ export function createManualIntake(){
           <label>団体・会社名<input name="organization_name"></label>
           <label>電話<input name="phone" type="tel"></label>
           <label>イベント名<input name="event_name"></label>
-          <label>開催希望日<input name="event_date" type="date"></label>
+          <label>開催希望日 <span id="intake-written-date"></span><input name="event_date" type="date" data-desk-date="intake-written-date"></label>
           <label>開催希望時間<input name="event_time"></label>
           <label>会場<input name="venue"></label>
           <label>依頼概要<textarea name="request_summary" rows="3"></textarea></label>
@@ -170,6 +172,7 @@ export function createManualIntake(){
       void run(Object.fromEntries(new FormData(form)));
     });
     document.body.append(dialog);
+    mountDateTime(dialog);
     dialog.showModal();
   }};
 }

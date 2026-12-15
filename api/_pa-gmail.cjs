@@ -1387,9 +1387,7 @@ const sendNewCommercial = async ({ inquiryId, actorId, recipient, subject, body,
     return {gmail_message_id:sent.id,gmail_thread_id:sent.threadId,rfc_message_id:messageId,commercial_new_message:true};
 };
 
-// This projection is retryable and never calls Gmail's send endpoint. The
-// caller must first persist the provider receipt in the sent outbox row.
-const projectNewCommercialDelivery = async ({inquiryId,actorId,recipient,subject,body,attachments,jobId,messageId,threadId,allowOrderCase=false}, fetchImpl = fetch) => {
+const verifyNewCommercialDelivery = async ({inquiryId,actorId,recipient,subject,body,attachments,jobId,messageId,threadId,allowOrderCase=false}, fetchImpl = fetch) => {
     if (![inquiryId,actorId,jobId].every(isUuid) || !validGmailId(messageId) || !validGmailId(threadId)) throw Error('invalid_confirmation');
     const inquiry = await getInquiry(inquiryId,fetchImpl);
     if(!allowOrderCase||!allowsOrderConfirmation(inquiry))requirePaCase(inquiry);
@@ -1408,6 +1406,13 @@ const projectNewCommercialDelivery = async ({inquiryId,actorId,recipient,subject
         const encoded = part.body?.data || (part.body?.attachmentId && (await gmailJson(`/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part.body.attachmentId)}`,{},fetchImpl)).data);
         if (!encoded || !Buffer.from(encoded,'base64url').equals(Buffer.from(expected.data,'base64url'))) throw Error('mail_index_pending');
     }
+    return {inquiry,raw,message,expectedAttachments};
+};
+
+// Only the confirmed outbox projects a thread. Reading its delivery never inserts a link.
+const projectNewCommercialDelivery = async (input, fetchImpl = fetch) => {
+    const {inquiryId,threadId,actorId,messageId}=input;
+    const {inquiry,raw,expectedAttachments}=await verifyNewCommercialDelivery(input,fetchImpl);
     await linkThread({inquiryId,threadId,source:'gmail_message_id',role:'secondary_conversation',actorId,preserveExisting:true},fetchImpl);
     const indexed = await indexThread({inquiry,inquiryId,threadId,snapshot:{messages:[raw]},
         managedMetadata:new Map([[messageId,expectedAttachments.map(file=>file.filename)]]),trustedOutboundId:messageId},fetchImpl);
@@ -1686,4 +1691,5 @@ module.exports.cancelPreparedReply = cancelPreparedReply;
 module.exports.preparedReplyStatus = preparedReplyStatus;
 module.exports.sendNewCommercial = sendNewCommercial;
 module.exports.projectNewCommercialDelivery = projectNewCommercialDelivery;
+module.exports.verifyNewCommercialDelivery = verifyNewCommercialDelivery;
 module.exports.reconcileIntakeFollowUp = reconcileIntakeFollowUp;

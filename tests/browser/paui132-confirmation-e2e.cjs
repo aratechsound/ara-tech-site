@@ -325,7 +325,7 @@ async function main(){
    await otherDialog.locator('input[name=files]').setInputFiles(extras);await otherDialog.getByRole('button',{name:'送信内容を確認'}).click();
    await otherDialog.getByText('確認リンクは発行時に自動で入ります。').waitFor();await otherDialog.getByRole('checkbox').check();
    await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
-   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+   await dialog.waitFor({state:'detached'});
    if(process.env.PAUI132_FORMAL_TWO_TABS_REVOKE){
     const offer=(await f.db.query('select id from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0];
     await service.revoke({case_id:f.inquiryId,offer_id:offer.id,operation_id:require('node:crypto').randomUUID(),reason:'合成の条件見直し'},f.actor);
@@ -377,7 +377,7 @@ async function main(){
    assert.deepEqual(errors,[]);assert.equal(f.state.sendCount,0);
    console.log('PAUI-133 estimate UNKNOWN reload and no resend: PASS');return;
   }
-  await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
+  await dialog.waitFor({state:'detached',timeout:30000});
   assert.equal(deliveries,1);assert.equal(actions.filter(x=>x===(estimateMode?'queue_estimate_draft_and_send':'issue_draft_confirmation_and_send')).length,1);
   const stored=(await f.db.query('select id,recipient,state from pa_commercial_outbox where job_kind=$1',[estimateMode?'estimate':'confirmation'])).rows;
   assert.equal(stored.length,1);assert.equal(stored[0].recipient,'changed@example.invalid');assert.equal(stored[0].state,'sent');
@@ -392,9 +392,6 @@ async function main(){
   assert.deepEqual(saved.map(item=>item.filename),extras.map(file=>file.name));
   assert.deepEqual(saved.map(item=>Buffer.from(item.content).toString()),extras.map(file=>file.buffer.toString()));
   if(process.env.PAUI132_DESK){
-   assert.equal(await page.evaluate(()=>window.fixtureRefreshes),0,'success message remains until user closes the composer');
-   assert.equal(await dialog.isVisible(),true);
-   await dialog.getByRole('button',{name:'閉じる'}).click();await dialog.waitFor({state:'detached'});
    await page.waitForFunction(()=>window.fixtureRefreshes===1);
   }
   if(process.env.PAUI133_ESTIMATE_REVISION){
@@ -407,10 +404,10 @@ async function main(){
     await firstFormal.locator('input[name=files]').setInputFiles(extras);
     await firstFormal.getByRole('button',{name:'送信内容を確認'}).click();await firstFormal.getByText('確認リンクは発行時に自動で入ります。').waitFor();
     await firstFormal.getByRole('checkbox').check();await firstFormal.getByRole('button',{name:'確認した内容で送信する'}).click();
-    await firstFormal.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
+    await firstFormal.waitFor({state:'detached',timeout:30000});
     previousOffer=(await f.db.query("select o.id,o.snapshot_sha256,o.quote_pdf,x.secret_envelope from pa_contract_offers o join pa_commercial_outbox x on x.aggregate_id=o.id where x.job_kind='confirmation'",[])).rows[0];
     previousOffer.token=decryptSecret(previousOffer.secret_envelope).split('#')[1];assert.deepEqual(Buffer.from(previousOffer.quote_pdf),f.quote);
-    await firstFormal.getByRole('button',{name:'閉じる'}).click();await firstFormal.waitFor({state:'detached'});await page.reload();
+    await page.reload();
     await page.getByRole('button',{name:'確認を失効して見積を改訂',exact:true}).click();
     const revokeDialog=page.getByRole('dialog',{name:'正式受注確認の失効と見積改訂'});
     await revokeDialog.getByLabel('改訂理由').fill('合成の見積改訂');
@@ -446,10 +443,10 @@ async function main(){
    await dialog.locator('input[name=files]').setInputFiles(extras);
    await dialog.getByRole('button',{name:'送信内容を確認'}).click();await dialog.getByText('送信前の確認').waitFor();
    await dialog.getByRole('checkbox').check();await dialog.getByRole('button',{name:'確認した内容で送信する'}).click();
-   await dialog.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+   await dialog.waitFor({state:'detached'});
    assert.equal(deliveries,process.env.PAUI132_REISSUE_BROWSER?3:2);assert.equal((await f.db.query("select count(*)::int n from pa_commercial_outbox where job_kind='estimate' and state='sent'",[])).rows[0].n,2);
    if(process.env.PAUI132_REVISED_FORMAL){
-    await dialog.getByRole('button',{name:'閉じる'}).click();await dialog.waitFor({state:'detached'});await page.reload();
+    await page.reload();
     await page.getByRole('button',{name:'正式受注確認へ進む',exact:true}).click();
     const formal=page.getByRole('dialog',{name:'正式受注メールを作成'});
     await formal.getByLabel('To',{exact:true}).fill('changed@example.invalid');
@@ -457,7 +454,7 @@ async function main(){
     await formal.locator('input[name=files]').setInputFiles(extras);
     await formal.getByRole('button',{name:'送信内容を確認'}).click();await formal.getByText('確認リンクは発行時に自動で入ります。').waitFor();
     await formal.getByRole('checkbox').check();await formal.getByRole('button',{name:'確認した内容で送信する'}).click();
-    await formal.getByText('送信済みです。履歴への反映を確認中です。').waitFor({timeout:30000});
+    await formal.waitFor({state:'detached',timeout:30000});
     assert.equal(deliveries,process.env.PAUI132_REISSUE_BROWSER?4:3);
     const offers=(await f.db.query("select o.id,o.snapshot_sha256,o.quote_pdf,x.secret_envelope from pa_contract_offers o join pa_commercial_outbox x on x.aggregate_id=o.id where x.job_kind='confirmation' order by o.issued_at",[])).rows;
     const offer=offers.at(-1);

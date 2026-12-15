@@ -225,8 +225,8 @@ async function browserTest(){
     assert(entries.indexOf('両方指定')<entries.indexOf('未定予定'));
     appointments=appointments.filter(x=>!['未定予定','開始のみ','終了のみ','両方指定'].includes(x.title));
     await page.reload();await calendar.getByText('2026年 12月',{exact:true}).waitFor();
-    for(const theme of ['dark','light']){
-      await page.locator(`[data-theme-choice="${theme}"]`).click();
+    for(const theme of ['dark','console','light']){
+      await page.locator('#desk-skin').selectOption(theme);
       const event=calendar.getByRole('button',{name:'2026-12-26 1件'});
       assert.equal(await event.evaluate(node=>getComputedStyle(node).color),'rgb(255, 255, 255)');
       assert.equal(await calendar.getByRole('button',{name:'2026-12-13 0件'}).evaluate(node=>getComputedStyle(node).color),'rgb(229, 57, 53)');

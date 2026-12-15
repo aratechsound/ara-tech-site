@@ -1,6 +1,6 @@
 import {renderPdfPages} from './pa-material-preview.js';
 
-export function showOrderPdf(root, blob, title, signal, {confirmation=false}={}) {
+export function showOrderPdf(root, blob, title, signal, {confirmation=false,thumbnail=false,maxHeight}={}) {
   const pages=document.createElement('div');
   pages.className='pa-order-pages';
   pages.textContent='PDFを読み込んでいます…';
@@ -12,8 +12,9 @@ export function showOrderPdf(root, blob, title, signal, {confirmation=false}={})
       pages.textContent='PDFを読み込んでいます…';
       await renderPdfPages(pages,blob,{
         signal,label:title,
-        maxWidth:confirmation?720:undefined,
-        maxHeight:confirmation?undefined:originalHeight,
+        maxWidth:confirmation?720:thumbnail?216:undefined,
+        maxHeight:maxHeight??(confirmation?undefined:originalHeight),
+        maxPages:thumbnail?1:undefined,
         requiredContentPages:confirmation?2:0
       });
     }catch{
@@ -60,6 +61,27 @@ export function showOrderPdf(root, blob, title, signal, {confirmation=false}={})
   root.prepend(zoom);
 }
 
+export function openArchivedPdf(blob, version, copy) {
+  const dialog=document.createElement('dialog');
+  dialog.className='pa-order-document';
+  const heading=document.createElement('h2'), detail=document.createElement('p');
+  const pages=document.createElement('div'), save=document.createElement('a'), close=document.createElement('button');
+  const controller=new AbortController();
+  const trigger=document.activeElement, url=URL.createObjectURL(blob);
+  const accepted=copy==='accepted';
+  const title=(accepted?'成立控え':'発行時条件から再生成した確認書')+' 第'+version+'版';
+  heading.textContent=title;
+  dialog.setAttribute('aria-label',title);
+  detail.textContent=accepted?'保存済みの成立控えです。':'保存された発行時の条件と見積原本から再生成しました。メールに添付された書類は送信メールで確認できます。';
+  save.className='action quiet';save.href=url;save.download=title+'.pdf';save.textContent='PDFを保存';
+  close.type='button';close.textContent='閉じる';close.className='action quiet';close.onclick=()=>dialog.close();
+  dialog.append(heading,detail,save,close,pages);
+  document.body.append(dialog);
+  dialog.addEventListener('close',()=>{controller.abort();URL.revokeObjectURL(url);dialog.remove();if(trigger?.isConnected)trigger.focus();},{once:true});
+  dialog.showModal();
+  showOrderPdf(pages,blob,title,controller.signal,{confirmation:true});
+}
+
 export function openOrderDocument(trigger,{model,receipt,signal}) {
   const dialog=document.createElement('dialog');
   dialog.className='pa-order-document';
@@ -95,7 +117,7 @@ export function openOrderDocument(trigger,{model,receipt,signal}) {
   mountOrderReview(dialog,{model,receipt,signal:controller.signal,kind:'receipt'});
 }
 
-export function mountOrderReview(root, {model, receipt, signal, kind='email'}) {
+export function mountOrderReview(root, {model, receipt, signal, kind='email', maxHeight, onView}) {
   const frame=root.querySelector('[data-order-customer]');
   const email=root.querySelector('[data-order-email]');
   const pages=root.querySelector('[data-order-receipt]');
@@ -107,7 +129,8 @@ export function mountOrderReview(root, {model, receipt, signal, kind='email'}) {
     frame.hidden=view!=='customer';
     pages.hidden=view!=='receipt';
     if(view==='receipt'&&!pages.hasChildNodes())
-      showOrderPdf(pages,receipt,(model.customer_snapshot.terms.confirmation_title||'正式受注確認書')+'（確認用）',signal,{confirmation:true});
+      showOrderPdf(pages,receipt,(model.customer_snapshot.terms.confirmation_title||'正式受注確認書')+'（確認用）',signal,{confirmation:true,maxHeight});
+    onView?.(view);
   };
   const ready=event=>{
     if(event.origin===location.origin&&event.source===frame.contentWindow&&event.data?.type==='pa-contract-preview-ready')

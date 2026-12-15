@@ -146,7 +146,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
   for(const viewport of [{width:1440,height:1000},{width:390,height:844}]){
    const page=await pageAt(viewport);await draft(page,'Unsent draft '+viewport.width);await page.locator('[data-reply-close]').click();await page.locator('[data-reply-message="source"]').click();assert.equal(await page.locator('[data-reply-body]').inputValue(),'Unsent draft '+viewport.width);
    await page.locator('[data-reply-files]').setInputFiles({name:'fixture.txt',mimeType:'text/plain',buffer:Buffer.from('abc')});await page.waitForFunction(()=>document.querySelector('[data-reply-files-list]').textContent.includes('fixture.txt'));await approve(page);
-   duplicateRead=true;const before=sendCount();await page.locator('[data-reply-send]').dblclick();await page.locator('.reply-composer').waitFor({state:'hidden'});assert.equal(sendCount(),before+1);assert.equal(await page.locator('[data-reply-notice-text]').innerText(),'送信しました');assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);
+   duplicateRead=true;const before=sendCount();await page.locator('[data-reply-send]').dblclick();await page.locator('.reply-composer').waitFor({state:'hidden'});assert.equal(sendCount(),before+1);await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);
    assert.equal(await page.locator('.mail-list article').first().getAttribute('data-message'),latestSent);assert.equal(await page.locator('[data-reply-body]').inputValue(),'');assert.equal(await page.locator('[data-reply-files-list]').innerText(),'');assert.equal(await page.locator('[data-reply-frame]').getAttribute('srcdoc'),null);
    await page.waitForLoadState('networkidle');await page.waitForFunction(id=>{const row=document.querySelector('[data-message="'+id+'"]')?.getBoundingClientRect(),notice=document.querySelector('[data-reply-notice]')?.getBoundingClientRect();return row&&notice&&row.top>=-1&&row.top<innerHeight&&notice.top>=-1&&notice.bottom<=innerHeight+1;},latestSent);
    assert((await page.locator('[data-message="'+latestSent+'"]').innerText()).includes('Unsent draft '+viewport.width),'sent body rendered through regular read projection');
@@ -155,7 +155,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),viewport.width);assert.deepEqual(page.errors,[]);checks.push({viewport,normal_auto_close:true,immediate_sorted_unique_sent:true,submitted_draft_cleared:true,unsent_draft_retained:true});await page.close();
   }
   {
-   const page=await pageAt({width:390,height:844});await draft(page,'Known receipt survives reload');await approve(page);const before=sendCount();failRead=true;await page.locator('[data-reply-send]').click();await page.getByText('送信済み・履歴更新未確認',{exact:true}).waitFor();await page.reload();await page.waitForLoadState('networkidle');await page.getByText('送信済み・履歴更新未確認',{exact:true}).waitFor();failRead=false;await page.locator('[data-reply-recheck]').click();await page.getByText('送信しました',{exact:true}).waitFor();assert.equal(sendCount(),before+1);assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);await page.locator('[data-reply-message="source"]').click();assert.equal(await page.locator('[data-reply-body]').inputValue(),'');assert.deepEqual(page.errors,[]);checks.push({known_sent_reload_recovers_by_reads_only:true});await page.close();
+   const page=await pageAt({width:390,height:844});await draft(page,'Known receipt survives reload');await approve(page);const before=sendCount();failRead=true;await page.locator('[data-reply-send]').click();await page.getByText('送信済み／履歴の更新待ち',{exact:true}).waitFor();await page.reload();await page.waitForLoadState('networkidle');await page.getByText('送信済み／履歴の更新待ち',{exact:true}).waitFor();failRead=false;await page.locator('[data-reply-recheck]').click();await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();assert.equal(sendCount(),before+1);assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);await page.locator('[data-reply-message="source"]').click();assert.equal(await page.locator('[data-reply-body]').inputValue(),'');assert.deepEqual(page.errors,[]);checks.push({known_sent_reload_recovers_by_reads_only:true});await page.close();
   }
   {
    const page=await pageAt({width:1440,height:1000});await draft(page,'Auth lost while waiting for response');await approve(page);const before=sendCount();holdSend=true;releaseSend=null;
@@ -169,21 +169,21 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await page.locator('#login-form input[name="password"]').fill('fixture-only');
    await page.locator('#login-form button').click();
    await page.waitForLoadState('networkidle');
-   await page.getByText('送信済み・履歴更新未確認',{exact:true}).waitFor();
+   await page.getByText('送信済み／履歴の更新待ち',{exact:true}).waitFor();
    assert.equal(await page.locator('.reply-composer').isVisible(),false);
    assert.equal(await page.locator('[data-reply-send]').isDisabled(),true);
    failRead=false;await page.locator('[data-reply-recheck]').click();
-   await page.getByText('送信しました',{exact:true}).waitFor();
+   await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();
    assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);
    assert.equal(sendCount(),before+1);assert.deepEqual(page.errors,[]);
    checks.push({auth_lost_after_known_send_hides_private_data:true,known_receipt_recovers_after_login:true,no_resend:true});await page.close();
   }
   // Reproduce Owner's old close/tab-switch workaround, now on a forced read failure.
   {
-   const page=await pageAt({width:1440,height:1000});await draft(page,'Known sent read unavailable');await approve(page);failRead=true;const before=sendCount();await page.locator('[data-reply-send]').click();await page.getByText('送信済み・履歴更新未確認',{exact:true}).waitFor();assert.equal(await page.locator('.reply-composer').isVisible(),true);await page.locator('[data-reply-close]').click();await page.locator('[data-tab="estimate"]').click();await page.locator('[data-tab="conversation"]').click();assert.equal(sendCount(),before+1);failRead=false;await page.locator('[data-reply-recheck]').click();await page.getByText('送信しました',{exact:true}).waitFor();assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);assert.equal(sendCount(),before+1);await page.locator('[data-reply-message="source"]').click();assert.equal(await page.locator('[data-reply-body]').inputValue(),'');assert.deepEqual(page.errors,[]);checks.push({readback_failure:'sent-unverified',safe_read_retry:true,old_close_tab_workaround_regression:true});await page.close();
+   const page=await pageAt({width:1440,height:1000});await draft(page,'Known sent read unavailable');await approve(page);failRead=true;const before=sendCount();await page.locator('[data-reply-send]').click();await page.getByText('送信済み／履歴の更新待ち',{exact:true}).waitFor();assert.equal(await page.locator('.reply-composer').isVisible(),false);await page.locator('[data-tab="estimate"]').click();await page.locator('[data-tab="conversation"]').click();assert.equal(sendCount(),before+1);failRead=false;await page.locator('[data-reply-recheck]').click();await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);assert.equal(sendCount(),before+1);await page.locator('[data-reply-message="source"]').click();assert.equal(await page.locator('[data-reply-body]').inputValue(),'');assert.deepEqual(page.errors,[]);checks.push({readback_failure:'sent-unverified',safe_read_retry:true,old_close_tab_workaround_regression:true});await page.close();
   }
   {
-   const page=await pageAt({width:1440,height:1000});holdSync=true;releaseSync=null;await page.locator('[data-action="mail-sync"]').click();await waitForRelease('sync');await draft(page,'Send during old auto sync');await approve(page);await page.locator('[data-reply-send]').click();await page.getByText('送信済みです。履歴を確認中…',{exact:true}).first().waitFor();assert.equal(await page.locator('.reply-composer').isVisible(),true);holdSync=false;releaseSync();await page.getByText('送信しました',{exact:true}).waitFor();assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);assert.deepEqual(page.errors,[]);checks.push({old_auto_sync_flight_waited:true,no_stale_overwrite:true});await page.close();
+   const page=await pageAt({width:1440,height:1000});holdSync=true;releaseSync=null;await page.locator('[data-action="mail-sync"]').click();await waitForRelease('sync');await draft(page,'Send during old auto sync');await approve(page);await page.locator('[data-reply-send]').click();await page.getByText('送信しました。履歴を更新しています…',{exact:true}).first().waitFor();assert.equal(await page.locator('.reply-composer').isVisible(),false);holdSync=false;releaseSync();await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);assert.deepEqual(page.errors,[]);checks.push({old_auto_sync_flight_waited:true,no_stale_overwrite:true});await page.close();
   }
   {
    const page=await pageAt({width:1440,height:1000});
@@ -195,7 +195,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
     await approve(page);
     const before=sendCount();
     await page.locator('[data-reply-send]').click();
-    const notice=page.getByText('送信しました',{exact:true});
+    const notice=page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u});
     await notice.waitFor();
     const response=page.waitForResponse(r=>new URL(r.url()).searchParams.get('path')==='/data/mail-live/'+A);
     failLive();
@@ -246,12 +246,12 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    failFollowUpRead=true;
    await form.getByRole('button',{name:'確認した内容で送信する'}).click();
    await form.waitFor({state:'hidden'});
-   await page.getByText('送信は完了しましたが、履歴表示を更新できませんでした。',{exact:false}).waitFor();
+   await page.locator('[data-intake-notice]').filter({hasText:'送信済み／履歴の更新待ち'}).waitFor();
    failFollowUpRead=false;
    await page.getByRole('button',{name:'履歴を再取得'}).click();
    const sentCard=page.locator('[data-delivery-id="follow-up"]');
    await sentCard.getByText('Edited fixture follow-up',{exact:true}).waitFor();
-   await page.getByText('送信しました。',{exact:true}).waitFor();
+   await page.locator('[data-intake-notice]').filter({hasText:/^送信しました。$/u}).waitFor();
    await page.waitForFunction(()=>{
     const box=document.querySelector('[data-delivery-id="follow-up"]')?.getBoundingClientRect();
     return box && box.top>=0 && box.top<innerHeight;
@@ -274,6 +274,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    await receipt.locator('summary').first().click();
    await receipt.locator('article .mail-heading').filter({hasText:'受付確認メール・送信済み'}).waitFor();
    await page.locator('[data-tab="history"]').click();
+   await page.getByText('監査記録・内部通知',{exact:true}).click();
    await page.getByText('内部通知・送信済み',{exact:true}).waitFor();
    await page.locator('[data-tab="conversation"]').click();
    holdSend=false;releaseSend();
@@ -313,7 +314,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
     assert(await preview.getByRole('link',{name:'原本をダウンロード',exact:true}).isVisible());
     await preview.getByRole('button',{name:'閉じる',exact:true}).click();
     await page.locator('[data-tab="conversation"]').click();
-    await page.getByText('送信しました',{exact:true}).waitFor();
+    await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();
     assert.equal(await page.locator('[data-message="'+latestSent+'"]').count(),1);
     assert.equal(sendCount(),before+1);
     assert.deepEqual(page.errors,[]);

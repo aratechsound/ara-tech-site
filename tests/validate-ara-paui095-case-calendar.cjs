@@ -103,8 +103,8 @@ async function main(){
     await dialog.getByText('確保日',{exact:true}).waitFor();
     assert.equal(await dialog.getByRole('button',{name:'2026-12-02 1件',exact:true}).count(),1);
     await page.setViewportSize({width:1366,height:900});
-    for(const theme of ['dark','light']){
-      await page.locator(`[data-theme-choice="${theme}"]`).click();
+    for(const theme of ['dark','console','light']){
+      await page.locator('#desk-skin').selectOption(theme);
       const styles=await dialog.evaluate(root=>{
         const style=date=>{const n=root.querySelector(`[aria-label^="${date} "]`),s=getComputedStyle(n);return {color:s.color,background:s.backgroundColor};};
         return {event:style('2026-12-02'),sundayEvent:style('2026-12-06'),sunday:style('2026-12-13'),saturday:style('2026-12-05')};

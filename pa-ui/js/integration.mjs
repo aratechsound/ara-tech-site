@@ -61,6 +61,10 @@ export function readUrl(path){
   if(path==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
   const caseId=/^\/data\/desk-commercial-case\/([a-f0-9-]{36})$/iu.exec(path)?.[1];
   if(caseId)return '/api/pa-mail?'+new URLSearchParams({surface:'commercial',view:'case',case_id:caseId});
+  const sent=/^\/data\/sent-commercial\/([a-f0-9-]{36})\/([a-f0-9-]{36})(?:\/(\d{1,2}))?$/iu.exec(path);
+  if(sent)return '/api/pa-mail?'+new URLSearchParams({surface:'commercial',view:'sent-commercial',case_id:sent[1],job_id:sent[2],...(sent[3]!==undefined&&{attachment:sent[3]})});
+  const archive=/^\/data\/archived-confirmation\/([a-f0-9-]{36})\/([a-f0-9-]{36})\/([1-9][0-9]*)\/(issued|accepted)$/iu.exec(path);
+  if(archive)return '/api/pa-mail?'+new URLSearchParams({surface:'commercial',view:'archived-confirmation',case_id:archive[1],offer_id:archive[2],version:archive[3],copy:archive[4]});
   if(!path.startsWith('/data/'))throw Error('read_route_refused');
   return '/api/pa-workspace-read?path='+encodeURIComponent(path);
 }

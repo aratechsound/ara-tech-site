@@ -1,3 +1,5 @@
+import {mountDateTime} from './date-time-input.mjs';
+
 const field=(name,label,options={})=>{
   const wrapper=document.createElement('label');
   wrapper.className='field';
@@ -9,7 +11,12 @@ const field=(name,label,options={})=>{
   input.required=options.required!==false;
   input.value=options.value||'';
   if(options.max)input.maxLength=options.max;
-  wrapper.append(text,input);
+  if(options.type==='date'){
+    const value=document.createElement('span');
+    value.id='schedule-date-'+name;
+    input.dataset.deskDate=value.id;
+    wrapper.append(text,value,input);
+  }else wrapper.append(text,input);
   return wrapper;
 };
 
@@ -39,7 +46,7 @@ export function createScheduleLinkEditor(){
     form.append(hint);
     if(issuing){
       const now=new Date();
-      const expiry=new Date(now.valueOf()-now.getTimezoneOffset()*60000+7*86400000).toISOString().slice(0,16);
+      const expiry=new Date(now.valueOf()-now.getTimezoneOffset()*60000+7*86400000).toISOString().slice(0,13)+':00';
       form.append(
         field('event_name','公開するイベント名',{value:inquiry.public_event_name||inquiry.event_name,max:240}),
         field('event_date','開催希望日',{type:'date',value:String(inquiry.public_event_date||inquiry.event_date||'').slice(0,10)}),
@@ -86,6 +93,7 @@ export function createScheduleLinkEditor(){
       }
     };
     document.body.append(current);
+    mountDateTime(current);
     current.showModal();
   }};
 }

@@ -813,9 +813,9 @@ export async function renderDeskConfirmationActions(root, context) {
             const pdfRoot=element('div','pa-order-original-pages','見積原本を読み込んでいます…');
             original.append(title,element('p','pa-order-filename',filename||'原本名未取得'),pdfRoot);
             orderLayout.append(original);
-            if(blob)showOrderPdf(pdfRoot,blob,'今回の見積原本',context.signal);
+            if(blob)showOrderPdf(pdfRoot,blob,'今回の見積原本',context.signal,{thumbnail:true});
             else if(filename)void context.readOrderOriginal(estimate.document_id).then(bytes=>{
-                if(!context.signal.aborted)showOrderPdf(pdfRoot,bytes,'今回の見積原本',context.signal);
+                if(!context.signal.aborted)showOrderPdf(pdfRoot,bytes,'今回の見積原本',context.signal,{thumbnail:true});
             }).catch(()=>{pdfRoot.textContent='見積原本を取得できません。';});
             else pdfRoot.textContent='原本との紐付けを取得できません。';
         };
@@ -974,6 +974,24 @@ export async function renderDeskConfirmationActions(root, context) {
             void readRentalPeriod();
             if(context.readOnly&&context.orderPreviewEvidence)tools.append(button('正式受注メールを確認',()=>editOrder(),'action quiet'));
         }
+        if(tools&&(active||accepted)){
+            const offer=accepted||active;
+            const job=accepted?data.outbox.find(row=>row.job_kind==='confirmation'&&row.aggregate_id===offer.id&&row.state==='sent'):delivery;
+            const facts=element('div','pa-order-delivery-facts');
+            appendLine(facts,'対象版',`第${offer.version}版`);
+            if(job?.state==='sent'){
+                appendLine(facts,'送信日時',dateTime(job.sent_at||job.finished_at));
+                appendLine(facts,'宛先',job.recipient||'未取得');
+                appendLine(facts,'件名',job.subject||'未取得');
+                appendLine(facts,'添付',String((job.attachment_ids||[]).length+(job.reply_binding?.paui132_reference_attachments||[]).length)+'件');
+                if(context.showSavedSentCommercial)tools.append(button('送信メールを見る',()=>context.showSavedSentCommercial(job)));
+            }
+            if(context.openArchivedDocument){
+                tools.append(button('発行済み確認書を見る',()=>context.openArchivedDocument(offer,'issued')));
+                if(accepted)tools.append(button('成立控えを見る',()=>context.openArchivedDocument(offer,'accepted')));
+            }
+            status.after(facts);
+        }
         if(context.readOnly){
             return;
         }
@@ -1051,7 +1069,7 @@ export async function renderDeskConfirmationActions(root, context) {
                 }));
             }
             if (!data.production_e2e_test) {
-                if(tools)action('この確認だけを失効',async()=>{
+                if(tools)supplementary.append(button('この確認だけを失効',async()=>{
                     const values=await formDialog('発行済みの確認を失効',[{name:'reason',label:'失効理由',type:'textarea',required:true,maxLength:2000}],
                         '確認を失効する',context);
                     if(!values)return;
@@ -1059,9 +1077,9 @@ export async function renderDeskConfirmationActions(root, context) {
                         await api(context,'revoke_confirmation',{offer_id:active.id,operation_id:crypto.randomUUID(),reason:values.reason});
                         await context.refreshCommercial();
                     }catch{if(!context.signal.aborted)status.textContent='失効できません。配送状況と現在の確認状態を確認してください。';}
-                });
+                }));
                 else action('この確認を失効して再発行準備',()=>openConfirmationPreview(context,null,{offer_id:active.id,version:active.version}));
-                action("確認を失効して見積を改訂", async () => {
+                supplementary.append(button("確認を失効して見積を改訂", async () => {
                     const values=await formDialog("正式受注確認の失効と見積改訂",[
                         {name:"reason",label:"改訂理由",type:"textarea",required:true,maxLength:2000,
                             hint:`見積 第${current.revision_number}版の正式受注確認 第${active.version}版のURLを失効します。`}
@@ -1074,7 +1092,7 @@ export async function renderDeskConfirmationActions(root, context) {
                     }catch{
                         if(!context.signal.aborted)status.textContent="見積の改訂を開始できません。最新の確認状態を取得してください。";
                     }
-                });
+                }));
             }
         }
         if (!tools&&actions.childElementCount) root.append(actions);

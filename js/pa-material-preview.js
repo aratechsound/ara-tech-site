@@ -53,7 +53,7 @@ const hasPrintedContent = (canvas) => {
     return false;
 };
 
-export async function renderPdfPages(root, blob, {signal, label = "PDF", maxHeight, maxWidth = Infinity, requiredContentPages = 0} = {}) {
+export async function renderPdfPages(root, blob, {signal, label = "PDF", maxHeight, maxWidth = Infinity, requiredContentPages = 0, maxPages = Infinity} = {}) {
     const pdfjs = await loadPdfJs();
     if (signal?.aborted) return;
     const task = pdfjs.getDocument({data: await blob.arrayBuffer(), isEvalSupported: false});
@@ -62,7 +62,7 @@ export async function renderPdfPages(root, blob, {signal, label = "PDF", maxHeig
         if (signal?.aborted) return;
         root.replaceChildren();
         const width = Math.min(Math.max(1, root.clientWidth - 4), maxWidth);
-        for (let number = 1; number <= pdf.numPages; number++) {
+        for (let number = 1; number <= Math.min(pdf.numPages,maxPages); number++) {
             if (signal?.aborted) return;
             const canvas = element("canvas", "pa-order-page");
             canvas.setAttribute("aria-label", `${label} ${number}ページ目`);

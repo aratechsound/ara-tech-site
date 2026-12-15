@@ -1,4 +1,5 @@
 import { createMailDraftStore, remainingDraftAttachments } from './mail-drafts.mjs';
+import { readSentHistory } from './send-completion.mjs';
 
 const MAIL_ID=/^[A-Za-z0-9_-]{1,200}$/;
 const deliveryIdPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -73,7 +74,7 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
   function boundContext(c){return c&&c.inquiry_id===state.caseId&&c.gmail_thread_id===state.source.gmail_thread_id&&c.reply_source_message_id===state.source.gmail_message_id&&c.reply_source_explicit===true&&c.reply_source_delivery_id===state.deliveryId&&(!state.formRecipient||sameAddress(c.recipient,state.formRecipient))&&typeof c.recipient==='string'&&c.recipient&&typeof c.subject==='string'&&c.subject&&typeof c.reply_source_authority_hash==='string';}
   function blocked(){try{return attempts.blocked(state.caseId);}catch{return true;}}
   const pending=id=>Boolean(sentJobs.get(id)&&sentJobs.get(id).phase!=='sent');
-  function reflect(job){if(state.caseId!==job.receipt.caseId)return;state.phase=job.phase;state.receipt=job.receipt;state.error=null;invalidate();}
+  function reflect(job){if(state.caseId!==job.receipt.caseId)return;state.phase=job.phase;state.receipt=job.receipt;state.error=null;state.open=false;invalidate();}
   async function refreshSent(caseId){
     const job=sentJobs.get(caseId);if(!job||job.phase==='sent')return;if(job.promise)return job.promise;
     const auth=authGeneration;
@@ -90,7 +91,7 @@ export function createReplyState({request,attempts,draftFor,readSent=async()=>{t
             ||result.gmail_thread_id!==job.receipt.threadId||result.readback_pending!==false)throw Error('sent_readback_unavailable');
           job.receipt={...job.receipt,repairPending:false};
         }
-        const value=verifiedSentMail(job.receipt,await readSent(job.receipt));
+        const value=await readSentHistory(async()=>verifiedSentMail(job.receipt,await readSent(job.receipt)),{current:isCurrent});
         if(!isCurrent())return;
         await applySent(caseId,value,job.receipt);
         if(auth!==authGeneration||sentJobs.get(caseId)!==job)return;

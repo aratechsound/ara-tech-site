@@ -165,7 +165,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       return pixels.some((value,index)=>index%4!==3&&value<160);
     }),'the conditions page contains visible printed content');
   }
-  assert.equal(await composer.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
+  assert.equal(await documentDialog.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
   await documentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
   assert.equal(await direct.evaluate(node=>document.activeElement===node),true);
   if(process.argv.includes('--paui132-history-check')){
@@ -221,10 +221,11 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       await readOnly.getByRole('dialog',{name:'正式受注確認書（確認用）'}).getByRole('button',{name:'閉じる',exact:true}).click();
       await readOnly.getByRole('button',{name:'正式受注メールを確認',exact:true}).click();
       const audit=readOnly.locator('.pa-order-editor');
+      const auditReview=readOnly.getByRole('dialog',{name:'送信前の確認',exact:true});
       await audit.getByRole('button',{name:'送信内容を確認'}).click();
-      await audit.frameLocator('[data-order-email]').locator('a[href="#formal-order-customer-preview"]').waitFor();
-      assert.match(await audit.frameLocator('[data-order-email]').locator('body').innerText(),/見積書と正式受注確認書の内容をご確認ください。/u);
-      assert.equal(await audit.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
+      await auditReview.frameLocator('[data-order-email]').locator('a[href="#formal-order-customer-preview"]').waitFor();
+      assert.match(await auditReview.frameLocator('[data-order-email]').locator('body').innerText(),/見積書と正式受注確認書の内容をご確認ください。/u);
+      assert.equal(await auditReview.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
       assert.deepEqual(commercialWrites,[]);
     }finally{await readOnly.close();}
     await page.setViewportSize({width,height:900});
@@ -258,12 +259,13 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await composer.getByLabel(/原本を確認し、登録済みの税込/u).check();
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
-  await composer.getByText('確認リンクは発行時に自動で入ります。').waitFor();
-  const emailContent=composer.frameLocator('[data-order-email]');
+  const fullReview=page.getByRole('dialog',{name:'送信前の確認',exact:true});
+  await fullReview.waitFor();
+  const emailContent=fullReview.frameLocator('[data-order-email]');
   await emailContent.getByText('隔離試験の正式受注内容',{exact:true}).waitFor();
-  assert.match(await composer.locator('[data-order-email]').getAttribute('srcdoc'),/ara-tech-line-official-qr\.png/u);
+  assert.match(await fullReview.locator('[data-order-email]').getAttribute('srcdoc'),/ara-tech-line-official-qr\.png/u);
   await emailContent.locator('a[href="#formal-order-customer-preview"]').click();
-  const customerPreview=composer.frameLocator('[data-order-customer]');
+  const customerPreview=fullReview.frameLocator('[data-order-customer]');
   await customerPreview.locator('#agree:disabled').waitFor({state:'visible'});
   await customerPreview.locator('#conditions').getByText('対象見積書記載の業務',{exact:true}).waitFor();
   assert.equal(await customerPreview.locator('#submit').isDisabled(),true);
@@ -271,25 +273,75 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     assert.equal(await customerPreview.locator('#conditions dd.multiline').textContent(),noteSample);
     assert(!(await emailContent.locator('body').innerText()).includes('第二受付'));
   }
-  await composer.getByRole('button',{name:'編集に戻る'}).click();
+  await fullReview.getByRole('button',{name:'編集に戻る'}).click();
   assert.equal(await composer.getByLabel('本文',{exact:true}).inputValue(),'隔離試験の正式受注内容');
   assert.equal(await composer.locator('[data-files] li').count(),process.argv.includes('--paui132-history-check')?6:1);
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
-  await composer.getByRole('button',{name:'確認した内容で送信する'}).waitFor();
-  await capture('isolated-mail-send-review',composer.getByRole('button',{name:'確認した内容で送信する'}));
+  await fullReview.getByRole('button',{name:'確認した内容で送信する'}).waitFor();
+  await capture('isolated-mail-send-review',fullReview.getByRole('button',{name:'確認した内容で送信する'}));
   if(process.argv.includes('--paui134-changed-to')){
-    assert.match(await composer.innerText(),/alternate-customer@example\.invalid/u);
-    assert.match(await composer.innerText(),/隔離正式受注/u);
+    assert.match(await fullReview.locator('[data-review-facts]').innerText(),/alternate-customer@example\.invalid/u);
+    assert.match(await composer.getByLabel('件名',{exact:true}).inputValue(),/隔離正式受注/u);
   }
   assert.equal(sent.length,before);
-  await composer.getByRole('button',{name:'確認した内容で送信する'}).click();
-  await composer.getByText(/送信済みです|送信しました/u).waitFor({timeout:30000}).catch(async error=>{console.error('formal composer diagnostic:',JSON.stringify({count:await composer.count(),sent:sent.length,visibleText:(await page.locator('body').innerText()).slice(-3500)}));throw error;});
+  await fullReview.getByRole('button',{name:'確認した内容で送信する'}).click();
+  await fullReview.waitFor({state:'detached',timeout:30000}).catch(async error=>{console.error('formal composer diagnostic:',JSON.stringify({count:await composer.count(),sent:sent.length,visibleText:(await page.locator('body').innerText()).slice(-3500)}));throw error;});
   assert.equal(sent.length,before+1);assert.equal(sent.at(-1).recipient,destination);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
   const htmlPart=/Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([A-Za-z0-9+/=\r\n]+)/u.exec(sent.at(-1).mime);
   const deliveredHtml=Buffer.from(htmlPart[1],'base64').toString('utf8');
   assert.match(deliveredHtml,/ara-tech-logo-horizontal-white\.png/u);
   assert.match(deliveredHtml,/ara-tech-line-official-qr\.png/u);
   assert.match(deliveredHtml,/隔離試験の正式受注内容/u);
+  if(process.env.PAUI186_EVIDENCE_DIR){
+    const [job]=await rows("select id,aggregate_id,state,provider_message_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
+    assert.equal(job.state,'sent');
+    const isFixture=(process.env.ARA_CI_FIXTURE==='isolated-container');
+    assert(isFixture);
+    for(const width of [1440,950,390]){
+      await page.setViewportSize({width,height:width===390?844:1000});
+      await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
+      await page.getByRole('button',{name:'発行済み確認書を見る',exact:true}).waitFor();
+      await page.locator('.pa-order-delivery-facts').scrollIntoViewIfNeeded();
+      await page.screenshot({path:path.join(process.env.PAUI186_EVIDENCE_DIR,'186-order-'+width+'.png')});
+      await page.locator('[data-tab="conversation"]').click();
+      const msg=page.locator('[data-message="'+job.provider_message_id+'"]');
+      await msg.waitFor();
+      assert.equal(await msg.count(),1);
+      await page.waitForFunction(()=>Boolean(document.querySelector('[data-mail-sync-state="success"],[data-mail-sync-state="unlinked"],[data-mail-sync-state="error"]')));
+      await msg.scrollIntoViewIfNeeded();
+      await page.screenshot({path:path.join(process.env.PAUI186_EVIDENCE_DIR,'186-mail-'+width+'.png')});
+      await page.locator('[data-tab="documents"]').click();
+      await page.locator('[data-archive-offer="'+job.aggregate_id+'"]').click();
+      const archive=page.getByRole('dialog',{name:/発行時条件から再生成した確認書 第1版/u});
+      await archive.locator('canvas').nth(3).waitFor();
+      await page.screenshot({path:path.join(process.env.PAUI186_EVIDENCE_DIR,'186-issued-'+width+'.png')});
+      await archive.getByRole('button',{name:'閉じる',exact:true}).click();
+      await page.locator('[data-tab="history"]').click();
+      await page.getByRole('heading',{name:'業務履歴',exact:true}).waitFor();
+      assert.equal(await page.locator('[data-archive-offer="'+job.aggregate_id+'"]').count(),1);
+      await page.locator('[data-tab="schedule"]').click();
+      await page.locator('[data-appointment-new]').click();
+      const schedule=page.locator('#appointment-form');
+      await schedule.locator('[name=appointment_date]').fill('2026-12-26');
+      assert.equal(await schedule.locator('#appointment-written-date').textContent(),'2026-12-26（土）');
+      await schedule.locator('[name=appointment_date]').fill('2026-12-28');
+      assert.equal(await schedule.locator('#appointment-written-date').textContent(),'2026-12-28（月）');
+      await schedule.locator('[name=start_time]').fill('1510');
+      await schedule.locator('[name=end_time]').fill('17');
+      await schedule.locator('[name=end_time]').press('Tab');
+      assert.equal(await schedule.locator('[name=start_time]').inputValue(),'15:10');
+      assert.equal(await schedule.locator('[name=end_time]').inputValue(),'17:00');
+      await schedule.locator('[name=end_time]').press('ArrowDown');
+      const quarter=schedule.locator('#clock-options-end_time').getByRole('button',{name:'17:15',exact:true});
+      await quarter.scrollIntoViewIfNeeded();
+      await page.screenshot({path:path.join(process.env.PAUI186_EVIDENCE_DIR,'186-schedule-'+width+'.png')});
+      await quarter.click();
+      assert.equal(await schedule.locator('[name=end_time]').inputValue(),'17:15');
+      await schedule.locator('[data-appointment-cancel]').click();
+    }
+    await page.setViewportSize({width:1440,height:900});
+    console.log('PAUI-186 candidate browser evidence: 3 widths, one indexed message, one immutable offer, appointment inputs');
+  }
   if(process.argv.includes('--paui132-history-check')){
     const [savedOffer]=await rows('select snapshot from pa_contract_offers where inquiry_id=$1',[caseId]);
     assert.equal(savedOffer.snapshot.customer_acknowledgement.special_notes,noteSample);
@@ -301,7 +353,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     const foreignCase=randomUUID();await rows("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-FOREIGN-HISTORY','隔離別案件',$2,'PA_EVENT','new_inquiry')",[foreignCase,email]);
     const foreignPath='/data/mail-attachment-download/'+foreignCase+'/'+job.provider_message_id+'/'+encodeURIComponent(indexed[0].attachment_metadata[1].id);
     const foreign=await page.request.get(origin+'/api/pa-workspace-read?path='+encodeURIComponent(foreignPath),{headers:{authorization:'Bearer '+readonlyToken}});assert.equal(foreign.status(),403);
-    await composer.getByRole('button',{name:'閉じる'}).click();await page.reload();
+    await page.reload();
     await page.locator('.tabs [data-tab=conversation]').click();
     const historyCard=page.locator('[data-message="'+job.provider_message_id+'"]');await historyCard.waitFor({timeout:10000});
     assert.match(await historyCard.innerText(),/隔離正式受注/u);
@@ -357,7 +409,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       values($1,$2,1,$3,$4,110000,'no_separate_invoice','not_required','2026-12-20','{"status":"agreed","evidence":"fixture original"}','2026-12-15','{}',$5,$6)`,[randomUUID(),caseId,refs.contract_id,refs.estimate_id,randomUUID(),process.env.PA_MAIL_OWNER_USER_ID]);
   }
   const delayed=process.argv.includes('--paui134-read-race')?armDelayedReads(caseId):null;
-  if(await composer.isVisible())await composer.getByRole('button',{name:'閉じる'}).click();await page.reload();
+  await page.reload();
   if(delayed)await Promise.all([delayed.payments.started,delayed.audit.started]);
   if(delayed)await rows("insert into pa_payment_records(id,inquiry_id,payment_date,amount,payment_method,confirmation_memo,confirmed_by,confirmed_by_label) values($1,$2,'2026-12-01',50000,'cash','fixture legacy record',$3,'fixture owner')",[randomUUID(),caseId,process.env.PA_MAIL_OWNER_USER_ID]);
   await page.getByRole('button',{name:'請求・入金',exact:true}).click();await page.getByRole('button',{name:'請求・入金の操作',exact:true}).click();
@@ -1217,6 +1269,14 @@ async function main() {
         export function readUrl(p){
           if(p==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
           if(p.startsWith('/data/desk-commercial-case/'))return '/api/pa-mail?surface=commercial&view=case&case_id='+p.split('/').at(-1);
+          if(p.startsWith('/data/sent-commercial/')){
+            const [caseId,jobId,index]=p.split('/').slice(3);
+            return '/api/pa-mail?'+new URLSearchParams({surface:'commercial',view:'sent-commercial',case_id:caseId,job_id:jobId,...(index!==undefined&&{attachment:index})});
+          }
+          if(p.startsWith('/data/archived-confirmation/')){
+            const [caseId,offerId,version,copy]=p.split('/').slice(3);
+            return '/api/pa-mail?'+new URLSearchParams({surface:'commercial',view:'archived-confirmation',case_id:caseId,offer_id:offerId,version,copy});
+          }
           return '/api/pa-workspace-read?path='+encodeURIComponent(p);
         }
         export async function updateScheduleLink({ownerId,stillCurrent,input}){

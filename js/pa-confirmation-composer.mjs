@@ -1,5 +1,6 @@
 import {encodeAttachments,validateAttachmentSizes} from '../pa-ui/js/reply-state.mjs';
 import {remainingDraftAttachments} from '../pa-ui/js/mail-drafts.mjs';
+import {sentReceipt} from '../pa-ui/js/send-completion.mjs';
 import {mountOrderReview,showOrderPdf} from './pa-order-review.mjs';
 
 // Session-only drafts: attachment bytes are never silently reconstructed after reload.
@@ -57,6 +58,80 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   const form=dialog.querySelector('form'), field=form.elements, editor=dialog.querySelector('[data-editor]'),review=dialog.querySelector('[data-review]');
   const status=dialog.querySelector('[data-status]'),sendButton=dialog.querySelector('[data-send]');
   const previewButton=dialog.querySelector('[data-preview]');
+  let fullReview;
+  const closeReview=()=>{if(fullReview?.open)fullReview.close();fullReview?.remove();fullReview=null;};
+  const showFullReview=(model,receipt,documentOnly)=>{
+    closeReview();
+    const modal=document.createElement('dialog');
+    fullReview=modal;
+    modal.className='pa-order-full-review';
+    modal.setAttribute('aria-label',documentOnly?'正式受注確認書':'送信前の確認');
+    modal.innerHTML=`<header><div class="inlinebtns" aria-label="確認する内容">
+      ${documentOnly?'':'<button type="button" data-order-view="email">完成メール</button>'}
+      <button type="button" data-order-view="customer">顧客の確認画面</button>
+      <button type="button" data-order-view="receipt">確認書PDF</button></div><button type="button" data-review-close>閉じる</button></header>
+      <div data-review-scroll tabindex="0"><div data-order-content>
+        <div class="facts" data-review-facts></div>
+        <div data-order-email-panel><iframe data-order-email title="完成メール" sandbox="allow-same-origin"></iframe>
+        <button type="button" data-open-order-customer>顧客の確認画面を見る</button></div>
+        <iframe data-order-customer title="顧客の確認画面"></iframe><div data-order-receipt></div>
+      </div></div>
+      <footer><button type="button" data-review-edit>編集に戻る</button>
+        <div class="inlinebtns"><label>表示倍率 <select data-review-scale>
+          <option value="fit">全体</option><option value="1">原寸</option><option value="1.25">125%</option><option value="1.5">150%</option>
+        </select></label><button type="button" data-review-prev>前頁</button><output data-review-page></output><button type="button" data-review-next>次頁</button></div>
+        <button type="button" class="action blue" data-review-send>確認した内容で送信する</button>
+        <p data-review-status role="status"></p></footer>`;
+    document.body.append(modal);
+    const scroll=modal.querySelector('[data-review-scroll]'), content=modal.querySelector('[data-order-content]');
+    const facts=modal.querySelector('[data-review-facts]');
+    if(!documentOnly){
+      const headings=[['宛先',model.recipient],['件名',model.subject],['添付',(model.attachments||[]).map(file=>file.filename).join(' ／ ')]];
+      for(const [label,value] of headings){const row=document.createElement('p');row.textContent=label+'　'+(value||'なし');facts.append(row);}
+    }
+    const pdf=modal.querySelector('[data-order-receipt]'), scale=modal.querySelector('[data-review-scale]');
+    const prev=modal.querySelector('[data-review-prev]'), next=modal.querySelector('[data-review-next]'), pageLabel=modal.querySelector('[data-review-page]');
+    const submit=modal.querySelector('[data-review-send]'), back=modal.querySelector('[data-review-edit]'), close=modal.querySelector('[data-review-close]');
+    let kind=documentOnly?'receipt':'email',page=0;
+    const pages=()=>[...pdf.querySelectorAll('canvas')];
+    const go=delta=>{
+      const available=pages();page=Math.max(0,Math.min(available.length-1,page+delta));
+      if(available[page])scroll.scrollTop+=available[page].getBoundingClientRect().top-scroll.getBoundingClientRect().top;
+      pageLabel.value=available.length?`${page+1} / ${available.length}`:'';
+      prev.disabled=page===0;next.disabled=page>=available.length-1;
+    };
+    const fit=()=>{
+      const width=Math.min(800,Math.max(1,scroll.clientWidth-16));
+      content.style.width=scale.value==='fit'?width+'px':Math.round(794*Number(scale.value))+'px';
+      for(const canvas of pages()){
+        if(!canvas.dataset.fitWidth)canvas.dataset.fitWidth=canvas.style.width;
+        canvas.style.width=scale.value==='fit'?canvas.dataset.fitWidth:Math.round(794*Number(scale.value))+'px';
+        canvas.style.height='auto';
+      }
+      const frame=kind==='customer'?modal.querySelector('[data-order-customer]'):modal.querySelector('[data-order-email]');
+      if(kind!=='receipt'){
+        try{
+          const body=frame.contentDocument?.body;
+          if(body)frame.style.height=Math.max(scroll.clientHeight-44,body.scrollHeight+16)+'px';
+        }catch{}
+      }
+      prev.hidden=next.hidden=pageLabel.hidden=kind!=='receipt';
+    };
+    const observers=new MutationObserver(()=>{if(kind==='receipt'){fit();go(0);}});
+    observers.observe(pdf,{childList:true,subtree:true});
+    scale.onchange=()=>{fit();if(kind==='receipt')go(0);};
+    prev.onclick=()=>go(-1);next.onclick=()=>go(1);
+    for(const frame of modal.querySelectorAll('iframe'))frame.addEventListener('load',fit);
+    const returnToEdit=()=>{if(sending)return;invalidate();field.body.focus();};
+    close.onclick=back.onclick=returnToEdit;
+    modal.addEventListener('cancel',event=>{event.preventDefault();returnToEdit();});
+    modal.addEventListener('close',()=>observers.disconnect(),{once:true});
+    submit.hidden=documentOnly||order.previewOnly;
+    submit.onclick=()=>form.requestSubmit();
+    modal.showModal();
+    mountOrderReview(modal,{model,receipt,signal:reviewController.signal,kind,
+      maxHeight:Math.max(160,scroll.clientHeight-22),onView:view=>{kind=view;page=0;facts.hidden=view!=='email';scroll.scrollTop=0;fit();}});
+  };
   let files=[...saved.attachments], missing=[...(saved.missingAttachments||[])], persisted=saved.persisted, revision=0, snapshot=null, busy=false, sending=false, locked=false, operationId=null;
   let currentEstimate=estimate || null, quoteUrl=null, registeredHere=false, refreshOnClose=false, pendingRefresh=null;
   let documentFingerprint=draft?.reviewedDocument?.()||saved.documentFingerprint||'', quoteGeneration=0, extraction=null, reviewController;
@@ -73,7 +148,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   const original=dialog.querySelector('[data-original]'),quoteFrame=original.querySelector('iframe'),registerButton=dialog.querySelector('[data-register]');
   const renderEstimate=()=>{original.hidden=Boolean(currentEstimate);text(dialog.querySelector('[data-estimate]'),currentEstimate?`対象${documentLabel}：第${currentEstimate.revision_number}版 ${currentEstimate.original_filename || ''}`:`対象${documentLabel}が未登録です。原本を登録してください。`);};
   renderEstimate();
-  const message=value=>text(status,value);
+  const message=value=>{text(status,value);const live=fullReview?.querySelector('[data-review-status]');if(live)text(live,value);};
   const store=()=>{
     if(order?.registerOnly||order?.previewOnly)return;
     const value={recipient:field.recipient.value,subject:field.subject.value,body:field.body.value,attachments:files,missingAttachments:missing,documentFingerprint};
@@ -81,7 +156,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     const hint=dialog.querySelector('[data-draft-status]');
     text(hint,missing.length?'添付情報だけが復元されました。ファイルを再選択するか、一覧から外してください。':persisted===false?'下書きを保存できません。タブを閉じると内容が失われます。':'');hint.hidden=!hint.textContent;
   };
-  const invalidate=()=>{revision++;snapshot=null;reviewController?.abort();dialog.querySelector('[data-order-review]')?.replaceChildren();field.confirmed.checked=false;sendButton.disabled=true;review.hidden=true;editor.hidden=false;message('');store();};
+  const invalidate=()=>{revision++;snapshot=null;closeReview();reviewController?.abort();dialog.querySelector('[data-order-review]')?.replaceChildren();field.confirmed.checked=false;sendButton.disabled=true;review.hidden=true;editor.hidden=false;message('');store();};
   dialog.addEventListener('order-profile-change',()=>{
     const old=defaultsFor(activeProfile);
     activeProfile=order?.profileFields?.().contract_type||'';
@@ -99,7 +174,7 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     missing.forEach((file,index)=>{const li=document.createElement('li'),remove=document.createElement('button');
       text(li,`${file.filename}（再選択が必要） `);remove.type='button';text(remove,'外す');remove.setAttribute('aria-label',`${file.filename}の添付情報を外す`);
       remove.onclick=()=>{missing.splice(index,1);invalidate();renderFiles();};li.append(remove);missingList.append(li);});
-    previewButton.disabled=Boolean(missing.length)||busy;
+    previewButton.disabled=busy;
   };
   for(const control of [field.recipient,field.subject,field.body])control.addEventListener('input',invalidate);
   const updateQuoteGate=()=>{field.quoteMatched.checked=false;registerButton.disabled=order ? !extraction||!field.quoteAmount.checkValidity()||!field.quoteAmount.value : true;};
@@ -183,7 +258,11 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     }catch{message('添付は空でないファイルを選び、見積原本を含め合計3 MiB以内にしてください。');}
   });
   const showReview=async(documentOnly=false,replaceDocument=false)=>{
-    if(busy||locked||!documentOnly&&(missing.length||!form.reportValidity()))return;
+    if(busy||locked||!documentOnly&&!form.reportValidity())return;
+    if(!documentOnly&&missing.length){
+      message('タブの再読込などで添付の実ファイルを保持できていません。再選択が必要な添付をご確認ください。');
+      return;
+    }
     if(!currentEstimate){message('先にこの画面で見積原本と金額を確認・登録してください。');return;}
     if(order?.profileFields&&!order.profileFields().contract_type){message('先に契約区分を選択してください。');return;}
     const version=++revision;busy=true;previewButton.disabled=true;message(documentOnly?'確認用の書類を準備しています…':'送信内容を確認しています…');
@@ -231,24 +310,16 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
         review.querySelector('h3').textContent=documentOnly?'正式受注確認書（確認用）':'送信前の確認';
         reviewController?.abort();
         reviewController=new AbortController();
-        const host=dialog.querySelector('[data-order-review]');
-        host.innerHTML=`<div class="inlinebtns" role="group" aria-label="送信前確認">
-          ${documentOnly?'':'<button type="button" data-order-view="email">完成メール</button>'}
-          <button type="button" data-order-view="customer">顧客の確認画面</button>
-          <button type="button" data-order-view="receipt">確認書PDF</button></div>
-          <div data-order-email-panel><iframe data-order-email title="完成メール" sandbox="allow-same-origin"></iframe>
-          <button type="button" data-open-order-customer>確認ボタンの遷移先を見る</button></div>
-          <iframe data-order-customer title="顧客の確認画面"></iframe><div data-order-receipt></div>`;
-        mountOrderReview(host,{model:result,receipt,signal:reviewController.signal,kind:documentOnly?'receipt':'email'});
+        showFullReview(result,receipt,documentOnly);
         sendButton.hidden=documentOnly||order.previewOnly;
         sendButton.disabled=documentOnly||order.previewOnly;
         dialog.querySelector('[data-recipient]').hidden=documentOnly;
         dialog.querySelector('[data-subject]').hidden=documentOnly;
         dialog.querySelector('[data-body]').hidden=true;
       }
-      message('');review.querySelector('h3').tabIndex=-1;review.querySelector('h3').focus();
+      message('');if(!order){review.querySelector('h3').tabIndex=-1;review.querySelector('h3').focus();}
     }catch(error){message(error.message==='case_details_incomplete'?'正式受注確認には、案件名・開催日・会場・依頼概要・担当者の入力が必要です。案件の基本情報を確認してください。':error.message==='request_too_large'?'添付を含むデータが大きすぎます。添付を減らしてください。':error.message==='reply_attachments_too_large'?`${documentLabel}原本を含む添付の合計が3 MiBを超えています。添付を減らしてください。`:`確認できません：${error.message}`);}
-    finally{busy=false;previewButton.disabled=Boolean(missing.length);}
+    finally{busy=false;previewButton.disabled=false;}
   };
   function showAmountCheck(contract){
     dialog.querySelector('[data-order-amount-check]')?.remove();
@@ -268,17 +339,26 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   form.onsubmit=async event=>{
     event.preventDefault();if(!send||order?.previewOnly||!snapshot||(!order&&!field.confirmed.checked)||busy||locked)return;
     busy=true;sending=true;refreshOnClose=true;sendButton.disabled=true;dialog.querySelector('[data-edit]').disabled=true;operationId ||= crypto.randomUUID();
+    const final=fullReview?.querySelector('[data-review-send]');
+    if(final)final.disabled=true;
     message('送信結果を確認しています…');
     try{
       const result=await send({...snapshot.payload,preview_fingerprint:snapshot.model.fingerprint,operation_id:operationId});
       locked=true;
-      if(result.state==='sent'){draft?.clear();drafts.delete(draftKey);refreshOnClose=true;message(result.readback_pending?'送信済みです。履歴への反映を確認中です。':'送信しました。');}
-      else message('送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。');
+      const receipt=sentReceipt(caseId,result);
+      if(!receipt){
+        message('送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。');
+        return;
+      }
+      draft?.clear();drafts.delete(draftKey);refreshOnClose=false;
+      if(order)closeInline();else dialog.close('sent');
+      if(context.sentCommercial)context.sentCommercial(receipt);
+      else if(!context.signal?.aborted&&context.getCurrentCase()?.id===caseId)void context.refreshCommercial();
     }catch(error){locked=true;message(error.message==='stale_confirmation_preview'?'内容が変更されています。画面を閉じ、最新状態を確認してください。':'送信結果を確認できません。再送せず、この案件の配送履歴を確認してください。');}
     finally{busy=false;sending=false;if(!dialog.isConnected&&!context.signal?.aborted&&context.getCurrentCase()?.id===caseId){if(pendingRefresh)await pendingRefresh;if(!context.signal?.aborted&&context.getCurrentCase()?.id===caseId)context.refreshCommercial();}}
   };
   dialog.querySelector('[data-close]').onclick=()=>order?closeInline():dialog.close();
-  const closeInline=()=>{if(!locked&&!context.signal?.aborted)store();reviewController?.abort();dialog.remove();context.signal?.removeEventListener('abort',abort);if((refreshOnClose||registeredHere)&&!sending&&!context.signal?.aborted)void context.refreshCommercial();};
+  const closeInline=()=>{closeReview();if(!locked&&!context.signal?.aborted)store();reviewController?.abort();dialog.remove();context.signal?.removeEventListener('abort',abort);if((refreshOnClose||registeredHere)&&!sending&&!context.signal?.aborted)void context.refreshCommercial();};
   const abort=()=>{if(order)closeInline();else if(dialog.open)dialog.close();};context.signal?.addEventListener('abort',abort,{once:true});
   dialog.addEventListener('close',()=>{context.signal?.removeEventListener('abort',abort);if(quoteUrl)URL.revokeObjectURL(quoteUrl);if(!locked&&!context.signal?.aborted)store();dialog.remove();if((refreshOnClose||registeredHere&&!locked)&&!context.signal?.aborted&&context.getCurrentCase()?.id===caseId){const result=context.refreshCommercial();if(sending)pendingRefresh=Promise.resolve(result).catch(()=>{});}},{once:true});
   renderFiles();if(missing.length)store();if(!order)dialog.showModal();return dialog;
