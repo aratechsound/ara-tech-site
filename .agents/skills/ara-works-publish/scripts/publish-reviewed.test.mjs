@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {publishReviewed,resolveExisting,restoreWorksAdministrator} from './publish-reviewed.mjs';
 import {assessWorksRuntime,prepareWorksHandoff} from './runtime-routing.mjs';
 const hash='a'.repeat(64),sha='b'.repeat(64);
-const base={id:99,title:'Fixture concert',event_date:'2026-11-21',venue:'Fixture Hall',area:'Hiroshima',performer_name:'Fixture artist',lifecycle_status:'upcoming',assignment_items:['pa_operation'],official_announcement_url:'https://venue.example/event',candidate_hash:hash,is_published:false,publication_review_status:'publication_pending_approval',flyer_path:'flyers/existing.jpg',public_image_source_url:'https://venue.example/image.jpg',public_image_sha256:sha,image_usage_status:'confirmed',use_image_on_public_page:true,image_publication_confirmed_at:'2026-11-05',image_publication_confirmed_by:'admin',slug:'actual-slug'};
+const base={id:99,title:'Fixture concert',event_date:'2026-11-21',venue:'Fixture Hall',area:'Hiroshima',performer_name:'Fixture artist',lifecycle_status:'upcoming',assignment_items:['pa_operation'],official_announcement_url:'https://venue.example/event',candidate_hash:hash,is_published:false,publication_review_status:'publication_pending_approval',flyer_path:'flyers/existing.jpg',public_image_source_url:'https://venue.example/image.jpg',public_image_sha256:sha,image_usage_status:'unknown',use_image_on_public_page:true,image_publication_confirmed_at:'2026-11-05',image_publication_confirmed_by:'admin',slug:'actual-slug'};
 function harness(options={}) {
     const pin={...base,...options.fields};
     let row=structuredClone(pin), reads=0, calls=0;
@@ -24,14 +24,11 @@ test('existing candidate reused: client has no insert, update, delete or upload 
 test('duplicate search reuses one existing draft and holds ambiguous identities',()=>{const e={event_date:'2026-11-21',venue:'LIVE VANQUISH',performer_name:'AK-69',title:'AK-69 TOUR'};const p={...e,id:99,is_published:false};assert.equal(resolveExisting([p],e).id,99);assert.equal(resolveExisting([],e),null);assert.throws(()=>resolveExisting([p,{...p,id:100}],e),/duplicate_candidates/);assert.throws(()=>resolveExisting([{...p,title:'Different tour'}],e),/identity_conflict/);});
 test('missing authenticated execution runtime fails closed without network',async()=>{assert.equal((await publishReviewed({pin:base})).reason,'authenticated_runtime_missing');});
 
-test('explicit image omission needs no image approval, bytes, or SHA', async () => {
-    const fixture = harness({ fields: { use_image_on_public_page: false, image_usage_status: 'unknown', public_image_sha256: null } });
-    const result = await fixture.run({ verifyImage: async () => assert.fail('must skip image verification') });
-    assert.equal(result.status, 'published');
-    assert.equal(result.image_included, false);
-    assert.equal(fixture.calls(), 1);
+test('missing image blocks publication even when omission was recorded', async () => {
+    const h = harness({fields:{use_image_on_public_page:false,image_usage_status:'not_permitted'}});
+    assert.equal((await h.run()).status, 'held');
+    assert.equal(h.calls(), 0);
 });
-
 test('missing event fields still prevent image-free publication', async () => {
     const fixture = harness({ fields: { use_image_on_public_page: false, venue: '' } });
     assert.equal((await fixture.run()).reason, 'validation_failed');
