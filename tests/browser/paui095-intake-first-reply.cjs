@@ -504,11 +504,11 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       await invoice.getByLabel('To',{exact:true}).fill(email);await invoice.getByRole('button',{name:'送信内容を確認'}).click();
       await invoice.getByText('送信前の確認').waitFor();assert.equal(sent.length,beforeInvoice);
       await invoice.getByLabel('宛先・件名・本文・添付・請求書を確認しました').check();await invoice.getByRole('button',{name:'確認した内容で送信する'}).click();
-      await invoice.getByText('送信済みです。履歴への反映を確認中です。').waitFor();
+      await invoice.waitFor({state:'detached'});
       assert.equal(sent.length,beforeInvoice+1);assert.equal(sent.at(-1).recipient,email);assert.deepEqual(sentPdf(sent.at(-1).mime),quote);
       const [job]=await rows("select state,provider_message_id,provider_thread_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='invoice'",[caseId]);
       assert.equal(job.state,'sent');assert.equal(job.provider_message_id,sent.at(-1).id);assert.equal(job.provider_thread_id,sent.at(-1).threadId);
-      await invoice.getByRole('button',{name:'閉じる'}).click();await invoice.waitFor({state:'detached'});
+      assert.equal(await invoice.count(),0,'confirmed invoice closes without manual dismissal');
     }
   }else{
     await page.getByRole('button',{name:'見積 第1版を支払い基準にする'}).click();const dialog=page.getByRole('dialog',{name:'支払い基準を確認'});
