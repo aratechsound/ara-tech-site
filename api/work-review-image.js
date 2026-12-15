@@ -1,13 +1,15 @@
 const { createHash } = require('node:crypto');
 const { lookup } = require('node:dns').promises;
 const { isIP } = require('node:net');
+const { get } = require('node:https');
+const { Readable } = require('node:stream');
 const { supabaseRequest, verifyAdmin } = require('./_pa-mail.cjs');
 const { applyOriginPolicy } = require('./_request-security.cjs');
 
 const MAX_BODY_BYTES = 2_048;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
-const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp', 'image/avif']);
 const DEFAULT_SUPABASE_URL = 'https://kogbnremsouajxxsgxro.supabase.co';
 const WORKS_BUCKET = 'work-flyers';
 
@@ -28,6 +30,12 @@ const parseBody = (request) => {
     }
     if (!input || Array.isArray(input) || Buffer.byteLength(JSON.stringify(input), 'utf8') > MAX_BODY_BYTES) {
         throw new Error('invalid_input');
+    }
+    if (Object.hasOwn(input, 'image_url')) {
+        if (typeof input.image_url !== 'string' || !input.image_url || input.image_url.length > 2000) {
+            throw new Error('invalid_input');
+        }
+        return { imageUrl: input.image_url };
     }
     const id = Number(input.id);
     const candidateHash = String(input.candidate_hash || '').trim();
@@ -130,30 +138,38 @@ const matchesImageSignature = (buffer, contentType) => {
     if (contentType === 'image/jpeg') return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
     if (contentType === 'image/png') return buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
     if (contentType === 'image/webp') return buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+    if (contentType === 'image/gif') return ['GIF87a', 'GIF89a'].includes(buffer.toString('ascii', 0, 6));
+    if (contentType === 'image/bmp') return buffer.length >= 26 && buffer.toString('ascii', 0, 2) === 'BM';
+    if (contentType === 'image/avif') return buffer.length >= 16 && buffer.toString('ascii', 4, 8) === 'ftyp'
+        && ['avif', 'avis'].includes(buffer.toString('ascii', 8, 12));
     return false;
 };
 
 const responseImage = async (response) => {
     if (!response.ok) throw new Error('image_download_failed');
     const contentType = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-    if (!ALLOWED_IMAGE_TYPES.has(contentType)) throw new Error('image_type_invalid');
+    if (contentType && contentType !== 'application/octet-stream' && !ALLOWED_IMAGE_TYPES.has(contentType)) {
+        throw new Error('image_type_invalid');
+    }
     const buffer = await readLimitedBody(response);
-    if (!matchesImageSignature(buffer, contentType)) throw new Error('image_type_invalid');
+    const actualType = [...ALLOWED_IMAGE_TYPES].find((type) => matchesImageSignature(buffer, type));
+    if (!actualType) throw new Error('image_type_invalid');
     return {
         buffer,
-        contentType,
+        contentType: actualType,
         sha256: createHash('sha256').update(buffer).digest('hex')
     };
 };
 
-const downloadImage = async ({ imageUrl, officialUrl, fetchImpl = fetch, resolver = lookup }) => {
+const downloadImage = async ({ imageUrl, officialUrl, fetchImpl = fetchPublicImage, resolver = lookup }) => {
+    const signal = AbortSignal.timeout(12000);
     let current = await validateImageUrl(imageUrl, officialUrl, resolver);
     for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
         const response = await fetchImpl(current, {
             method: 'GET',
-            redirect: 'manual',
+            redirect: 'manual', signal,
             headers: {
-                accept: 'image/webp,image/png,image/jpeg;q=0.9,*/*;q=0.1',
+                accept: 'image/webp,image/png,image/jpeg,image/gif,image/bmp,image/avif;q=0.9,*/*;q=0.1',
                 'user-agent': 'ARA-TECH-Admin-Image-Import/1.0'
             }
         });
@@ -167,6 +183,38 @@ const downloadImage = async ({ imageUrl, officialUrl, fetchImpl = fetch, resolve
         return responseImage(response);
     }
     throw new Error('image_redirect_invalid');
+};
+
+// Connect to the DNS-checked address while retaining hostname TLS verification.
+const fetchPublicImage = async (url, options) => {
+    if (isIP(url.hostname.replace(/^\[|\]$/gu, ''))) throw new Error('image_source_invalid');
+    const addresses = await lookup(url.hostname, { all: true, verbatim: true });
+    const isGlobal = ({ address, family }) => family === 4
+        ? !isPrivateAddress(address)
+        : /^[23][0-9a-f]{3}:/iu.test(address) && !isPrivateAddress(address);
+    if (!addresses.length || addresses.some((entry) => !isGlobal(entry))) throw new Error('image_source_invalid');
+    return new Promise((resolve, reject) => {
+        const request = get(url, {
+            headers: options.headers,
+            agent: false,
+            signal: options.signal,
+            lookup: (_hostname, params, callback) => {
+                const address = addresses[0];
+                if (params.all) callback(null, [address]);
+                else callback(null, address.address, address.family);
+            }
+        }, (response) => {
+            const status = response.statusCode;
+            const headers = new Headers(response.headers);
+            if (status !== 200) {
+                response.destroy();
+                resolve(new Response(null, { status, headers }));
+                return;
+            }
+            resolve(new Response(Readable.toWeb(response), { status, headers }));
+        });
+        request.on('error', reject);
+    });
 };
 
 const storageObjectUrl = (storagePath) => {
@@ -205,15 +253,21 @@ module.exports = async (request, response) => {
     }
     if (!applyOriginPolicy(request, response)) return sendText(response, 403, 'Forbidden');
     try {
-        const { id, candidateHash } = parseBody(request);
+        const { id, candidateHash, imageUrl } = parseBody(request);
         await verifyAdmin(bearerToken(request));
-        const work = await loadPendingWork(id);
-        if (work.candidate_hash !== candidateHash) return sendText(response, 409, 'Candidate changed');
-        const stored = Boolean(work.flyer_path && work.public_image_sha256
-            && (work.use_image_on_public_page || !work.review_image_url));
-        const image = stored
-            ? await downloadStoredImage({ storagePath: work.flyer_path, expectedSha256: work.public_image_sha256 })
-            : await downloadImage({ imageUrl: work.review_image_url, officialUrl: work.official_announcement_url });
+        let stored = false;
+        let image;
+        if (imageUrl) {
+            image = await downloadImage({ imageUrl, officialUrl: imageUrl });
+        } else {
+            const work = await loadPendingWork(id);
+            if (work.candidate_hash !== candidateHash) return sendText(response, 409, 'Candidate changed');
+            stored = Boolean(work.flyer_path && work.public_image_sha256
+                && (work.use_image_on_public_page || !work.review_image_url));
+            image = stored
+                ? await downloadStoredImage({ storagePath: work.flyer_path, expectedSha256: work.public_image_sha256 })
+                : await downloadImage({ imageUrl: work.review_image_url, officialUrl: work.official_announcement_url });
+        }
         response.setHeader('Content-Type', image.contentType);
         response.setHeader('Content-Length', String(image.buffer.length));
         response.setHeader('Content-Disposition', 'inline');
