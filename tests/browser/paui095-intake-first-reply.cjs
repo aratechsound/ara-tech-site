@@ -143,12 +143,12 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   const direct=page.getByRole('button',{name:'正式受注確認書を確認',exact:true});
   const documentDialog=page.getByRole('dialog',{name:'正式受注確認書（確認用）'});
   await direct.click();
-  await documentDialog.locator('[data-order-receipt] canvas').nth(2).waitFor();
+  await documentDialog.locator('[data-order-receipt] canvas').nth(3).waitFor();
   const receiptPages=await documentDialog.locator('[data-order-receipt] canvas').all();
-  assert.equal(receiptPages.length,3);
+  assert.equal(receiptPages.length,4,'V4.2 sample has a summary, two terms pages and the original estimate');
   const widthOfReceipt=(await receiptPages[0].boundingBox()).width;
   if(page.viewportSize().width>=1200)assert(widthOfReceipt>=600,'conditions readable directly on desktop');
-  for(const receiptPage of receiptPages.slice(0,2)){
+  for(const receiptPage of receiptPages.slice(0,-1)){
     assert(await receiptPage.evaluate(canvas=>{
       const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
       return pixels.some((value,index)=>index%4!==3&&value<160);
@@ -186,7 +186,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     const documentResponse=page.waitForResponse(response=>response.url().includes('view=draft-document')&&response.ok());
     await direct.click();
     const documentVersion=(await (await documentResponse).json()).result.fingerprint;
-    await documentDialog.locator('[data-order-receipt] canvas').nth(2).waitFor();
+    await documentDialog.locator('[data-order-receipt] canvas').nth(3).waitFor();
     const readOnly=await page.context().newPage();
     try{
       await readOnly.setViewportSize({width:390,height:844});
@@ -206,7 +206,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       const readback=readOnly.waitForResponse(response=>response.url().includes('view=draft-document')&&response.ok());
       await readOnly.getByRole('button',{name:'正式受注確認書を確認',exact:true}).click();
       assert.equal((await (await readback).json()).result.fingerprint,documentVersion);
-      await readOnly.locator('[data-order-receipt] canvas').nth(2).waitFor();
+      await readOnly.locator('[data-order-receipt] canvas').nth(3).waitFor();
       await readOnly.getByRole('dialog',{name:'正式受注確認書（確認用）'}).getByRole('button',{name:'閉じる',exact:true}).click();
       await readOnly.getByRole('button',{name:'正式受注メールを確認',exact:true}).click();
       const audit=readOnly.locator('.pa-order-editor');
