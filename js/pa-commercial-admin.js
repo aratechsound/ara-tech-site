@@ -816,7 +816,7 @@ export async function renderDeskConfirmationActions(root, context) {
         };
         if(current)showOriginal(current,data.documents.find(row=>row.id===current.document_id)?.original_filename);
         const draftEstimate=data.state.estimate_change_state==='ready'?current:null;
-        const currentDigest=()=>data.documents.find(row=>row.id===current?.document_id)?.sha256||'';
+        const currentDigest=()=>current ? data.documents?.find(row=>row.id===current.document_id)?.sha256||'' : '';
         const profiles=new Set(['PA_EVENT','EQUIPMENT_RENTAL']);
         const saved=context.confirmationDraft?.contractProfile();
         let selected=profiles.has(saved?.type)?saved.type:'';
