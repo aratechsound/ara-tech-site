@@ -790,11 +790,20 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const saved=estimate.conditions_snapshot?.rental_dates;
     const isBound=saved&&saved.case_id===inquiry.id&&saved.estimate_id===estimate.id&&saved.sha256===digest;
     const quote=estimateAmount.estimateRentalDates(lines);
+    const eventDate=String(inquiry.event_date||'');
+    const derived=!isBound&&estimateAmount.deriveRentalDatesFromEvent(quote,eventDate);
+    if(derived){
+      const {start,end}=quote;
+      return {...confirmationTerms(type,derived,approved),rental_dates:{...quoteBinding,...derived,
+        source:'event_date_derived',event_date:eventDate,method_version:1,
+        quote_start:{month:start.month,day:start.day},quote_end:{month:end.month,day:end.day}}};
+    }
     const years=isBound?{start:String(saved.start).slice(0,4),end:String(saved.end).slice(0,4)}
       :{start:input.rental_start_year||null,end:input.rental_end_year||null};
     if(!isBound&&quote.status==='year_required'&&(years.start||years.end)&&input.rental_quote_sha256!==digest)throw Error('stale_confirmation_preview');
     const dates=estimateAmount.estimateRentalDates(lines,years);
-    if(dates.status==='year_required')return {rental_year_required:{start:dates.start,end:dates.end,estimate_id:estimate.id,sha256:digest}};
+    if(dates.status==='year_required')return {rental_year_required:{start:dates.start,end:dates.end,estimate_id:estimate.id,sha256:digest,
+      reason:quote.start.year!==null||quote.end.year!==null?'partial_year':'event_date_unresolved'}};
     if(dates.status!=='ready')throw Error(['year_mismatch','date_order_invalid'].includes(dates.status)?'rental_dates_mismatch':'rental_dates_unreadable');
     if(isBound&&(saved.start!==dates.start||saved.end!==dates.end))throw Error('rental_dates_mismatch');
     return {...confirmationTerms(type,dates,approved),rental_dates:{...quoteBinding,start:dates.start,end:dates.end,
@@ -850,7 +859,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     if(draft.pendingRentalYear)return {rental_year_required:draft.pendingRentalYear};
     const amount=await estimateAmount.extractEstimateAmount(draft.original.bytes);
     return {fingerprint:draft.documentFingerprint, customer_snapshot:customerOrderPreview(draft.customerSnapshot),
-      estimate:draft.customerSnapshot.estimate,amount_extraction:amount};
+      estimate:draft.customerSnapshot.estimate,amount_extraction:amount,
+      ...(draft.agreement.rental_dates&&{rental_period:{start:draft.agreement.rental_dates.start,end:draft.agreement.rental_dates.end}})};
   }
   async function confirmationDraftReceipt(input) {
     const draft=await readConfirmationDraft(input);

@@ -221,4 +221,24 @@ function estimateRentalDates(lines, years = {}) {
     return first<=last?{status:'ready',start:first,end:last}:{status:'date_order_invalid'};
 }
 
-module.exports = { estimateRentalDates, estimateRentalPeriod, LABELS, EXCLUDED_LABELS, candidatesFromLines, extractEstimateAmount, extractEstimateAmountFromText, parseYen, pdfTextLines, labelPattern, hasExcludedLabel };
+function deriveRentalDatesFromEvent(period, eventDate) {
+    if (period.status !== 'year_required') return null;
+    const {start, end} = period;
+    if (start.year !== null || end.year !== null || !/^[1-9]\d{3}-\d{2}-\d{2}$/u.test(eventDate)) return null;
+    const [eventYear,eventMonth,eventDay] = eventDate.split('-').map(Number);
+    const iso = (year, month, day) => {
+        if (year < 1000 || year > 9999) return null;
+        const date = new Date(Date.UTC(year,month-1,day));
+        return date.getUTCFullYear() === year && date.getUTCMonth() === month-1 && date.getUTCDate() === day
+            ? date.toISOString().slice(0,10) : null;
+    };
+    if (!iso(eventYear,eventMonth,eventDay)) return null;
+    const crossesYear = end.month*32+end.day < start.month*32+start.day;
+    const candidates = [eventYear-1,eventYear].map(year=>({
+        start:iso(year,start.month,start.day),
+        end:iso(year+Number(crossesYear),end.month,end.day)
+    })).filter(dates=>dates.start && dates.end && dates.start <= eventDate && eventDate <= dates.end);
+    return candidates.length === 1 ? candidates[0] : null;
+}
+
+module.exports = { deriveRentalDatesFromEvent, estimateRentalDates, estimateRentalPeriod, LABELS, EXCLUDED_LABELS, candidatesFromLines, extractEstimateAmount, extractEstimateAmountFromText, parseYen, pdfTextLines, labelPattern, hasExcludedLabel };

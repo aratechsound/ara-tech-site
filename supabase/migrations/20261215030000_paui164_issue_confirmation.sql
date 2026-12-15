@@ -22,6 +22,15 @@ declare
  v_mode text:=coalesce(p_snapshot->>'confirmation_mode','LEGACY');
  v_contract_type text:=p_snapshot->>'contract_type';
  v_rental_dates jsonb:=p_snapshot->'rental_dates';
+ v_start_month integer;
+ v_start_day integer;
+ v_end_month integer;
+ v_end_day integer;
+ v_event_year integer;
+ v_year_offset integer;
+ v_matching_periods integer;
+ v_matching_start date;
+ v_matching_end date;
  v_prior_job public.pa_commercial_outbox%rowtype;
 begin
  perform public.pa_v5_assert_admin(p_actor);
@@ -82,7 +91,7 @@ begin
        or v_rental_dates->>'case_id' is distinct from p_case::text
        or v_rental_dates->>'estimate_id' is distinct from p_estimate::text
        or v_rental_dates->>'sha256' is distinct from p_snapshot->'preview_binding'->>'sha256'
-       or coalesce(v_rental_dates->>'source','') not in ('quote','operator_confirmed','confirmed_estimate')
+       or coalesce(v_rental_dates->>'source','') not in ('quote','operator_confirmed','confirmed_estimate','event_date_derived')
        or (v_rental_dates->>'source'='operator_confirmed' and (v_rental_dates->>'confirmed_by' is distinct from p_actor::text or v_rental_dates->>'confirmed_at' is null))
        or v_rental_dates->>'start' is distinct from p_snapshot->>'cancellation_basis_date'
        or v_rental_dates->>'end' is distinct from p_snapshot->>'payment_basis_date'))
@@ -93,6 +102,38 @@ begin
    or jsonb_typeof(p_reply_binding->'paui132_reference_attachments') is distinct from 'array'
    or (length(p_body)-length(replace(p_body,'{{CONFIRMATION_URL}}',''))) <> length('{{CONFIRMATION_URL}}')
  then raise exception 'invalid_contract'; end if;
+
+ if v_contract_type='EQUIPMENT_RENTAL' and v_rental_dates->>'source'='event_date_derived' then
+   if v_rental_dates->>'event_date' is distinct from v_case.event_date::text
+      or v_case.event_date is null
+      or v_rental_dates->'method_version' is distinct from '1'::jsonb
+      or v_rental_dates ?| array['confirmed_by','confirmed_at']
+      or not coalesce((v_rental_dates->'quote_start'->>'month') ~ '^(0?[1-9]|1[0-2])$'
+        and (v_rental_dates->'quote_end'->>'month') ~ '^(0?[1-9]|1[0-2])$'
+        and (v_rental_dates->'quote_start'->>'day') ~ '^(0?[1-9]|[12][0-9]|3[01])$'
+        and (v_rental_dates->'quote_end'->>'day') ~ '^(0?[1-9]|[12][0-9]|3[01])$',false)
+   then raise exception 'invalid_contract'; end if;
+
+   v_start_month:=(v_rental_dates->'quote_start'->>'month')::integer;
+   v_start_day:=(v_rental_dates->'quote_start'->>'day')::integer;
+   v_end_month:=(v_rental_dates->'quote_end'->>'month')::integer;
+   v_end_day:=(v_rental_dates->'quote_end'->>'day')::integer;
+   v_event_year:=extract(year from v_case.event_date)::integer;
+   v_year_offset:=((v_end_month,v_end_day)<(v_start_month,v_start_day))::integer;
+
+   select count(*),min(d.start_date),min(d.end_date)
+     into v_matching_periods,v_matching_start,v_matching_end
+     from generate_series(v_event_year-1,v_event_year) as y(start_year)
+     cross join lateral (select make_date(y.start_year,v_start_month,1)+v_start_day-1 as start_date,
+       make_date(y.start_year+v_year_offset,v_end_month,1)+v_end_day-1 as end_date) d
+    where y.start_year>=1000 and y.start_year+v_year_offset<=9999
+      and extract(month from d.start_date)=v_start_month and extract(month from d.end_date)=v_end_month
+      and v_case.event_date between d.start_date and d.end_date;
+   if v_matching_periods<>1 or v_matching_start::text is distinct from v_rental_dates->>'start'
+      or v_matching_end::text is distinct from v_rental_dates->>'end'
+   then raise exception 'invalid_contract'; end if;
+ end if;
+
  if p_reply_binding->'formal_offer_ids' is distinct from (select coalesce(jsonb_agg(o.id::text order by o.id::text),'[]'::jsonb)
    from public.pa_contract_offers o where o.inquiry_id=p_case) then raise exception 'stale_confirmation_preview'; end if;
  if coalesce(char_length(btrim(v_case.event_name)),0)=0 or v_case.event_date is null

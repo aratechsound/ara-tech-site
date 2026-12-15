@@ -833,6 +833,12 @@ export async function renderDeskConfirmationActions(root, context) {
             inlineHost?.firstElementChild?.dispatchEvent(new CustomEvent('order-profile-change'));
         };
         const contractFields=()=>({contract_type:selected,...(selected==='EQUIPMENT_RENTAL'&&yearInputs?yearInputs:{})});
+        const showRentalPeriod=({start,end})=>{
+            const [startYear,startMonth,startDay]=start.split('-').map(Number);
+            const [endYear,endMonth,endDay]=end.split('-').map(Number);
+            const endLabel=(startYear===endYear?'':endYear+'年')+endMonth+'月'+endDay+'日';
+            years.replaceChildren(element('p','hint',`レンタル期間 ${startYear}年${startMonth}月${startDay}日〜${endLabel}`));
+        };
         const needsRentalYear=pending=>{
             if(!years||selected!=='EQUIPMENT_RENTAL'||pending.sha256!==currentDigest())return;
             years.replaceChildren();
@@ -840,7 +846,9 @@ export async function renderDeskConfirmationActions(root, context) {
             const monthDay=part=>part.month+'月'+part.day+'日';
             const crossYear=start.month*32+start.day>end.month*32+end.day;
             const heading=element('p','hint','レンタル期間の年を指定（原本 '+monthDay(start)+'〜'+monthDay(end)+'）');
-            years.append(heading);
+            const reason=pending.reason==='partial_year'?'原本で片方の年が省略されています。'
+                :'開催日からレンタル期間の年を一意に確定できません。';
+            years.append(heading,element('p','hint',reason));
             const makeYear=(title,value)=>{
                 const label=element('label','field',title), input=element('input','');
                 input.type='number';input.min='1000';input.max='9999';input.step='1';input.required=true;
@@ -862,9 +870,24 @@ export async function renderDeskConfirmationActions(root, context) {
             const label=element('label','field','契約区分');
             select.append(new Option('選択してください',''),new Option('PA・現場技術業務','PA_EVENT'),new Option('機材レンタル','EQUIPMENT_RENTAL'));
             select.value=selected;label.append(select);choices.append(label);overview.insertBefore(choices,tools);overview.insertBefore(years,tools);
-            select.onchange=()=>{selected=select.value;yearInputs=null;years.replaceChildren();refreshProfile();};
+            select.onchange=()=>{
+                selected=select.value;yearInputs=null;years.replaceChildren();refreshProfile();
+                void readRentalPeriod();
+            };
         }
-        const orderContext=tools?{...context,contractFields,needsRentalYear}:context;
+        const orderContext=tools?{...context,contractFields,needsRentalYear,showRentalPeriod}:context;
+        async function readRentalPeriod(){
+            if(selected!=='EQUIPMENT_RENTAL'||!draftEstimate||!documentStatus)return;
+            const generation=selectedGeneration;
+            try{
+                const model=await orderReads(orderContext).document();
+                if(context.signal.aborted||generation!==selectedGeneration)return;
+                if(model.rental_year_required)needsRentalYear(model.rental_year_required);
+                else if(model.rental_period)showRentalPeriod(model.rental_period);
+            }catch{
+                // The document action reports failures and can be used to retry.
+            }
+        }
         const editOrder=(registerOnly=false)=>{
             if(inlineHost?.firstElementChild){
                 inlineHost.querySelector('[name=recipient]:not([disabled])')?.focus({preventScroll:true});
@@ -892,6 +915,7 @@ export async function renderDeskConfirmationActions(root, context) {
                     const model=await reads.document();
                     if(context.signal.aborted||generation!==selectedGeneration)return;
                     if(model.rental_year_required){needsRentalYear(model.rental_year_required);documentStatus.textContent='見積原本のレンタル期間に年を指定してください。';return;}
+                    if(model.rental_period)showRentalPeriod(model.rental_period);
                     const receipt=await reads.receipt(model.fingerprint);
                     if(context.signal.aborted||generation!==selectedGeneration)return;
                     documentStatus.textContent='';
@@ -917,6 +941,7 @@ export async function renderDeskConfirmationActions(root, context) {
         }
         if(tools&&draftEstimate&&readback==='complete'&&!accepted&&!active&&unresolved===false){
             addDocumentEntry();
+            void readRentalPeriod();
             if(context.readOnly&&context.orderPreviewEvidence)tools.append(button('正式受注メールを確認',()=>editOrder(),'action quiet'));
         }
         if(context.readOnly){
