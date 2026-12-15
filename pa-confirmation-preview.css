@@ -214,6 +214,10 @@ body:has(#detail-card) .pa-commercial-mail-review iframe {
     height: auto;
     background: #fff;
 }
+/* The shared PDF renderer sets a fixed inline height before the dialog can resize. */
+[data-order-receipt] .pa-order-pages canvas {
+    height: auto !important;
+}
 .pa-order-editor [data-editor] button, .pa-order-editor [data-review] button { margin-block: .45rem; }
 .pa-order-editor [data-order-view] {
     border: 1px solid var(--border);

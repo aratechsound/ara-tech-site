@@ -148,6 +148,17 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   assert.equal(receiptPages.length,4,'V4.2 sample has a summary, two terms pages and the original estimate');
   const widthOfReceipt=(await receiptPages[0].boundingBox()).width;
   if(page.viewportSize().width>=1200)assert(widthOfReceipt>=600,'conditions readable directly on desktop');
+    const initialViewport=page.viewportSize();
+    for(const viewport of [{width:390,height:844},initialViewport]){
+      await page.setViewportSize(viewport);
+      for(const receiptPage of receiptPages){
+        assert(await receiptPage.evaluate(canvas=>{
+          const {width,height}=canvas.getBoundingClientRect();
+          return width>0 && width<=window.innerWidth && Math.abs(height-width*canvas.height/canvas.width)<1;
+        }),'each confirmation page keeps its own PDF aspect ratio after resizing');
+      }
+    }
+    assert(Math.abs((await receiptPages[0].boundingBox()).width-widthOfReceipt)<1,'receipt width restored');
   for(const receiptPage of receiptPages.slice(0,-1)){
     assert(await receiptPage.evaluate(canvas=>{
       const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
