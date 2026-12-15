@@ -822,11 +822,13 @@ export async function renderDeskConfirmationActions(root, context) {
         let selected=profiles.has(saved?.type)?saved.type:'';
         let yearInputs=saved?.sha256===currentDigest()?saved.years:null;
         let selectedGeneration=0;
+        let documentStatus;
         const choices=tools?element('div','inlinebtns pa-order-profile'):null;
         const years=tools?element('div','pa-order-rental-years'):null;
         const select=tools?element('select',''):null;
         const refreshProfile=()=>{
             selectedGeneration++;
+            if(documentStatus)documentStatus.textContent='';
             if(!context.readOnly)context.confirmationDraft?.saveContractProfile({type:selected,sha256:currentDigest(),years:yearInputs});
             inlineHost?.firstElementChild?.dispatchEvent(new CustomEvent('order-profile-change'));
         };
@@ -851,7 +853,8 @@ export async function renderDeskConfirmationActions(root, context) {
                 if(!startYear.reportValidity()||!endYear.reportValidity())return;
                 yearInputs={rental_start_year:startYear.value,rental_end_year:endYear.value,rental_quote_sha256:pending.sha256};
                 refreshProfile();
-                heading.textContent='原本の期間 '+startYear.value+'年'+monthDay(start)+'〜'+endYear.value+'年'+monthDay(end)+'。確認書を開いて内容を確認してください。';
+                const endLabel=(startYear.value===endYear.value?'':endYear.value+'年')+monthDay(end);
+                heading.textContent='レンタル期間 '+startYear.value+'年'+monthDay(start)+'〜'+endLabel+'（年は担当者が指定）';
             },'action quiet');
             years.append(apply);
         };
@@ -877,7 +880,7 @@ export async function renderDeskConfirmationActions(root, context) {
             inlineHost?.scrollIntoView({block:'nearest'});
         };
         function addDocumentEntry(){
-            const documentStatus=element('div','hint','');
+            documentStatus=element('div','hint','');
             documentStatus.setAttribute('role','status');
             const open=button('正式受注確認書を確認',async()=>{
                 open.disabled=true;
