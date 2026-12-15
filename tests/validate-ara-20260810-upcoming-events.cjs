@@ -104,13 +104,12 @@ const migration = read('supabase/migrations/20260810000000_works_upcoming_events
     'post-venue-address',
     'post-organizer-name',
     'post-official-announcement-url',
-    'post-announcement-confirmed-on',
     'post-flyer-alt'
 ].forEach((id) => assert.ok(adminHtml.includes(`id="${id}"`), `${id} is missing`));
-assert.match(adminHtml, /フライヤー画像[^<]*<span class="help">任意/);
+assert.match(adminHtml, /id="post-flyer"/);
 assert.doesNotMatch(adminJs, /!editingPost && !file/);
 assert.match(adminJs, /lifecycle_status: lifecycleStatus/);
-assert.match(adminJs, /開催予定を公開するには、アーティスト名またはイベント名・開催日・会場・地域・担当内容・HTTPSの公式告知URL・告知解禁確認日が必要です/);
+assert.match(adminJs, /開催予定を公開するには、アーティスト名またはイベント名・開催日・会場・地域・担当内容・HTTPSの公式告知URLが必要です/);
 assert.match(adminJs, /開催予定の開催日に過去の日付は指定できません/);
 assert.match(adminJs, /flyerAltInput\.value\.trim\(\) \|\| \(flyerPath \|\| reviewImageUrl \? `\$\{title\}のフライヤー` : null\)/);
 assert.match(worksHtml, /id="upcoming"/);

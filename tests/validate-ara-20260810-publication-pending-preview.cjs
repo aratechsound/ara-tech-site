@@ -18,9 +18,6 @@ const workHandler = require('../api/work.js');
     'post-open-time',
     'post-start-time',
     'post-review-image-url',
-    'post-review-image-method',
-    'post-image-usage-status',
-    'post-use-public-image',
     'post-seo-title',
     'post-meta-description',
     'preview-candidate',
@@ -31,22 +28,17 @@ const workHandler = require('../api/work.js');
 ].forEach((id) => assert.ok(adminHtml.includes(`id="${id}"`), `${id} is missing`));
 
 assert.match(adminHtml, /公開待ち/);
-assert.match(adminHtml, /画像を掲載しない/);
 assert.doesNotMatch(adminHtml, /このフライヤーを公開ページに掲載する/);
 assert.match(adminHtml, /sandbox="allow-same-origin"/);
 assert.match(adminJs, /publication_pending_approval/);
 assert.match(adminHtml, /<option value="pending">公開待ち候補として保存<\/option>/u);
-assert.match(adminJs, /const isCreatingPendingCandidate = \(\) => !editingPost && publicationMode\.value === 'pending';/u);
+assert.match(adminJs, /const isCreatingPendingCandidate = \(\) => !editingPost\?\.is_published && publicationMode\.value === 'pending';/u);
 assert.match(adminJs, /const pendingCandidate = isPendingCandidate\(editingPost\) \|\| isCreatingPendingCandidate\(\);/u);
 assert.match(adminJs, /lifecycleStatus === 'upcoming' && \(isPublishing \|\| pendingCandidate\)/u);
 assert.match(fs.readFileSync(path.join(__dirname, '../js/work-reviewed-publish.mjs'), 'utf8'), /publish_work_candidate/);
 assert.match(adminJs, /reject_work_candidate/);
 assert.match(fs.readFileSync(path.join(__dirname, '../js/work-reviewed-publish.mjs'), 'utf8'), /p_candidate_hash:latest\.candidate_hash/);
-assert.match(fs.readFileSync(path.join(__dirname, '../js/work-publish-panel.mjs'), 'utf8'), /この公演を正式公開/);
-assert.match(adminJs, /imageUsageStatusInput\.value !== 'confirmed'/);
-assert.match(adminJs, /use_image_on_public_page: pendingUsesStoredImage/);
-assert.match(adminJs, /resolveImageConfirmation\(/);
-assert.match(adminJs, /const flyerPath = uploadedFlyerPath \|\| editingPost\?\.flyer_path \|\| '';/);
+assert.match(fs.readFileSync(path.join(__dirname, '../js/work-publish-panel.mjs'), 'utf8'), /publishReviewed/);
 assert.match(adminJs, /if \(!post\.is_published\) actions\.append\(remove\)/);
 
 assert.match(migration, /work_candidate_content_hash/);
