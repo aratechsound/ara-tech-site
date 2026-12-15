@@ -136,7 +136,7 @@ const root=path.resolve(__dirname,'..');
  await page.getByText('日程確定の通知',{exact:true}).waitFor();
  assert.equal(await page.getByText('配送結果未確定 / 再送前に履歴を確認',{exact:true}).count(),1);
  assert.equal(await page.getByText('日程調整の案内',{exact:true}).count(),1);
- assert.match(await page.locator('.record').filter({hasText:'日程確定の通知'}).innerText(),/2026\/11\/15 8:55:00 JST/u);
+ assert.match(await page.locator('.record').filter({hasText:'日程確定の通知'}).innerText(),/2026\/11\/15\(日\) 08:55:00 JST/u);
  assert.equal(await page.getByText('回答済み・期限切れ',{exact:true}).count(),1);
  assert.equal(await page.getByText('条件に同意し、日程調整を依頼',{exact:true}).count(),1);
  for(const [fixture,expected] of [
