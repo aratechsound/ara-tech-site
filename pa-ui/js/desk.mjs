@@ -1554,7 +1554,12 @@ async function loadDeskCommercial(id,epoch,{force=false}={}){
       if(tab==='estimate'&&$('formal-commercial'))$('formal-commercial').innerHTML=estimateCommercial(current(),'formal');
     }
     if(['estimate','invoice'].includes(tab))renderEstimateOriginals();
-    if(['documents','history'].includes(tab))render();
+    if(tab==='documents'){
+      // A late offer read only changes gallery entries. Preserve the controls and any open original.
+      if(gallery?.previewSource())detail.materialIndexPending=true;
+      else renderGallery();
+    }
+    if(tab==='history')render();
     if(detail.deskCommercial.state==='error')throw detail.deskCommercial.error;
     return value;
   })();

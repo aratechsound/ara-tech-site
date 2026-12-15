@@ -64,6 +64,9 @@ const root=path.resolve(__dirname,'..');
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX8sAAAAASUVORK5CYII=','base64');
   const reads=[];
   let transientReads=0;
+  let holdOfferRead=false,releaseOfferRead,offerReadStarted;
+  const offerGate=new Promise(resolve=>{releaseOfferRead=resolve;});
+  const offerStarted=new Promise(resolve=>{offerReadStarted=resolve;});
   let releasePayments,releaseCommercial,releaseMaterials,failOtherMaterials;
   const paymentsPending=new Promise(resolve=>{releasePayments=resolve;});
   const commercialPending=new Promise(resolve=>{releaseCommercial=resolve;});
@@ -73,6 +76,7 @@ const root=path.resolve(__dirname,'..');
   await page.route('**/api/pa-workspace-read?**',async r=>{
    const p=new URL(r.request().url()).searchParams.get('path');let value=[];
    reads.push({path:p,method:r.request().method()});
+   if(holdOfferRead&&p==='/data/desk-commercial-case/'+C){offerReadStarted();await offerGate;}
    if(p==='/data/cases')value={cases:[
     {id:C,event_name:'Fixture Event',inquiry_number:'PA-20261002-00015',status:'new'},
     {id:D,event_name:'Other Fixture Event',inquiry_number:'PA-20261002-00016',status:'new'}
@@ -121,9 +125,13 @@ const root=path.resolve(__dirname,'..');
   assert(body.length>650);assert.equal(body.display,'block');assert.equal(body.overflow,'visible');
   assert.equal(await page.locator('[data-quoted-body]').count(),1);
   assert.deepEqual(errors,[]);console.log('PASS fetched full body visibly expands beyond three-line excerpt and separates quotation');
+  holdOfferRead=true;
   await page.locator('[data-tab="documents"]').click();
   const materialSearch=page.getByRole('searchbox',{name:'資料名で検索'});
   await materialSearch.fill('現場');
+  await offerStarted;
+  const offerDone=page.waitForResponse(r=>new URL(r.url()).searchParams.get('path')==='/data/desk-commercial-case/'+C);
+  releaseOfferRead();await offerDone;
   releaseMaterials();
   const trigger=page.getByRole('button',{name:'現場写真.png の拡大プレビュー',exact:true});await trigger.waitFor();
   await page.evaluate(()=>{const spacer=document.createElement('div');spacer.style.height='1200px';spacer.dataset.fixtureScrollSpacer='true';document.querySelector('#material-grid').before(spacer);});
