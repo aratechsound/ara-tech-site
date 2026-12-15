@@ -23,7 +23,14 @@ assert.match(adminHtml, /id="payment-section"/);
 assert.match(adminHtml, /id="payment-mismatch-confirmed"/);
 assert.match(adminHtml, /id="payment-confirmation-panel"/);
 assert.match(adminHtml, /id="confirm-payment-close"/);
-assert.match(adminHtml, /入金確認とケースクローズを同一トランザクションで確定/);
+// PAUI-133 separates receipt confirmation from case closure; old controls and
+// history remain for compatibility but the old form is not a normal entry.
+assert.match(adminHtml, /新しい入金確認と案件完了はCASE DESKで行います/);
+assert.match(adminJs, /paymentForm\.classList\.add\("hidden"\)/);
+const paymentBasisMigration=read('supabase/migrations/20261210191538_paui133_payment_basis.sql');
+assert.match(paymentBasisMigration,/business_completion_required/);
+assert.match(paymentBasisMigration,/create function public\.paui133_confirm_payment/);
+assert.match(paymentBasisMigration,/create function public\.paui133_close_business_case/);
 for (const [tag, attribute, pathname] of [["link","href","/pa-admin.css"],["script","src","/js/pa-admin.js"]]) {
     const references = [...adminHtml.matchAll(new RegExp(`<${tag}\\b[^>]*>`, 'gi'))]
         .map(([element]) => ({ element, value: element.match(new RegExp(`\\b${attribute}="([^"]+)"`))?.[1] }))

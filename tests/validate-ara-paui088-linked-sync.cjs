@@ -40,6 +40,14 @@ const migration=fs.readFileSync(path.join(__dirname,'../supabase/migrations/2026
  const version=(await f.db.query('select cursor_version from ara_mail_sync_state')).rows[0].cursor_version;
  fail=true;await assert.rejects(syncUnlinkedMail({actorId:f.actor},fetchImpl),/fixture_provider_failure/);fail=false;
  assert.equal((await f.db.query('select cursor_version from ara_mail_sync_state')).rows[0].cursor_version,version);pass('linked provider failure preserves global cursor for retry');
+ const otherMail=f.raw('other_independent','other_thread','other@example.invalid');
+ f.state.messages.set(otherMail.id,otherMail);f.state.threadMessages.set('other_thread',[otherMail]);f.state.pages=[[mail.id,otherMail.id]];
+ fail=true;await assert.rejects(syncUnlinkedMail({actorId:f.actor},fetchImpl),/fixture_provider_failure/);fail=false;
+ assert.equal((await f.db.query('select count(*)::int n from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[D,otherMail.id])).rows[0].n,1);
+ assert.equal((await f.db.query('select cursor_version from ara_mail_sync_state')).rows[0].cursor_version,version,'failure must not advance page coverage');
+ await syncCase({inquiryId:D,actorId:f.actor,linkedOnly:true},fetchImpl);
+ assert.equal((await f.db.query('select count(*)::int n from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[D,otherMail.id])).rows[0].n,1,'independent replay remains idempotent');
+ f.state.pages=[[mail.id]];pass('a failed linked case does not block a separate case; coverage remains pending');
  await assert.rejects(f.db.query("select ara_commit_mail_page_v2($1,now()-interval '1 day',now(),$2,'',$3)",[f.actor,version,JSON.stringify([{gmail_message_id:mail.id,gmail_thread_id:'thread_1'}])]),/mail_link_conflict/);
  assert.equal((await f.db.query('select cursor_version from ara_mail_sync_state')).rows[0].cursor_version,version);pass('concurrent link at DB page commit rejects without advancing coverage');
  await f.db.query("update pa_gmail_message_index set inquiry_id=$1,gmail_thread_id='other_thread' where gmail_message_id=$2",[D,mail.id]);

@@ -2,7 +2,7 @@
     "use strict";
     const renderer = window.PAContractRenderer;
     const byId = (id) => document.getElementById(id);
-    const messages = { expired_link: "このURLの有効期限が切れています。ARA-TECHへ再発行をご依頼ください。", revoked_link: "この確認は失効しています。最新のご案内をご確認ください。", invalid_link: "このURLは利用できません。ARA-TECHへお問い合わせください。", case_unavailable: "現在この案件の回答を受け付けていません。ARA-TECHへお問い合わせください。", contract_changed: "確認内容が一致しません。案内されたURLを開き直してください。", consent_required: "同意と確認者氏名をご入力ください。", receipt_unavailable: "正式受注確認書は準備中です。時間をおいてお試しください。", rate_limited: "操作が集中しています。しばらくしてからお試しください。" };
+    const messages = { contract_operations_paused: "正式受注の受付は一時停止中です。時間をおいて同じ案内URLからご確認ください。", expired_link: "このURLの有効期限が切れています。ARA-TECHへ再発行をご依頼ください。", revoked_link: "この確認は失効しています。最新のご案内をご確認ください。", invalid_link: "このURLは利用できません。ARA-TECHへお問い合わせください。", case_unavailable: "現在この案件の回答を受け付けていません。ARA-TECHへお問い合わせください。", contract_changed: "確認内容が一致しません。案内されたURLを開き直してください。", consent_required: "同意と確認者氏名をご入力ください。", receipt_unavailable: "正式受注確認書は準備中です。時間をおいてお試しください。", rate_limited: "操作が集中しています。しばらくしてからお試しください。" };
     const previewMode = new URLSearchParams(location.search).get("mode") === "admin-pre-issue";
     let token = "", offer, busy = false, quoteFile = null, dialogReturn = null;
 
@@ -56,7 +56,7 @@
         byId("accepted-at").textContent = datetime(offer.confirmed_at || snapshot.acceptance.confirmed_at);
         byId("accepted-estimate").textContent = `見積 第${snapshot.estimate.revision_number || "—"}版／${renderer.money(snapshot.estimate.amount_minor, snapshot.estimate.currency)}`;
         byId("accepted-due").textContent = snapshot.terms.payment_due_date ? renderer.date(snapshot.terms.payment_due_date) : snapshot.terms.payment_terms;
-        byId("save-receipt").onclick = () => save("customer_receipt", `正式受注確認書_${snapshot.case.event_name.replace(/[\\/:*?"<>|]/gu, "").replace(/\s+/gu, "")}.pdf`, byId("accepted-download-status"));
+        byId("save-receipt").onclick = () => save("customer_receipt", `${snapshot.terms.confirmation_title||"正式受注確認書"}_${snapshot.case.event_name.replace(/[\\/:*?"<>|]/gu, "").replace(/\s+/gu, "")}.pdf`, byId("accepted-download-status"));
         byId("save-accepted-quote").onclick = () => save("quote", snapshot.estimate.original_filename, byId("accepted-download-status"));
     }
     async function load() {
@@ -75,7 +75,13 @@
         event.preventDefault(); if (byId("submit").disabled) return;
         const root = byId("dialog-facts"), snapshot = offer.snapshot; root.replaceChildren();
         renderer.addPair(root, "イベント", snapshot.case.event_name);
-        renderer.addPair(root, "開催日時", renderer.date(snapshot.case.event_date) + (snapshot.case.event_time ? ` ${snapshot.case.event_time}` : ""));
+        if(snapshot.terms.contract_type==='EQUIPMENT_RENTAL')renderer.addPair(root,'レンタル期間',renderer.date(snapshot.terms.cancellation_basis_date)+'〜'+renderer.date(snapshot.terms.payment_basis_date));
+        else renderer.addPair(root, "開催日時", renderer.date(snapshot.case.event_date) + (snapshot.case.event_time ? ` ${snapshot.case.event_time}` : ""));
+        if(snapshot.customer_acknowledgement?.special_notes){
+            renderer.addPair(root,'特記事項',snapshot.customer_acknowledgement.special_notes);
+            root.lastElementChild.classList.add('multiline');
+        }
+        if(snapshot.terms.terms_title)renderer.addPair(root,'適用条件',snapshot.terms.terms_title);
         renderer.addPair(root, "見積版", `第${snapshot.estimate.revision_number || "—"}版`);
         renderer.addPair(root, "金額", renderer.money(snapshot.estimate.amount_minor, snapshot.estimate.currency));
         renderer.addPair(root, "支払期限", snapshot.terms.payment_due_date ? renderer.date(snapshot.terms.payment_due_date) : snapshot.terms.payment_terms);

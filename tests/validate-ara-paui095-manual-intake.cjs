@@ -111,14 +111,14 @@ async function main(){
     page.on('pageerror',error=>errors.push(error.message));
     await page.goto(origin+'/pa-admin.html');
     const add=page.getByRole('button',{name:'＋ 新規'});
+    const openAdd=async()=>{if(!await add.isVisible())await page.locator('#mobile-case-list').click();await add.click();};
     const dialog=page.getByRole('dialog',{name:'問い合わせを手入力'});
     const status=dialog.getByRole('status');
     const fill=async(name,kind)=>{
       await dialog.getByLabel('案件種別').selectOption(kind);
       await dialog.getByLabel('お客様名・担当者名').fill(name);
-      await dialog.getByLabel('メールアドレス').fill('customer@example.invalid');
     };
-    await add.click();
+    await openAdd();
     assert.equal(context.pages().length,1);
     const box=await dialog.boundingBox();
     assert(box.x>=0&&box.x+box.width<=390);
@@ -134,7 +134,7 @@ async function main(){
 
     readUnavailable=false;
     await page.reload();
-    await add.click();
+    await openAdd();
     await status.getByText('前回の登録結果を確認してください。').waitFor();
     await dialog.getByRole('button',{name:'登録結果を確認'}).click();
     await dialog.waitFor({state:'hidden'});
@@ -144,7 +144,7 @@ async function main(){
     assert.equal(await page.evaluate(id=>sessionStorage.getItem('pa-desk-manual-intake:'+id),actor),null);
 
     nextWrite='reject-before-insert';
-    await add.click();
+    await openAdd();
     await fill('架空の施工依頼','AV_INSTALL');
     await dialog.getByRole('button',{name:'問い合わせを登録'}).click();
     await status.getByText(/同じ問い合わせの内容で登録/).waitFor();
@@ -156,7 +156,8 @@ async function main(){
     assert.notEqual(attempts[0],attempts[1]);
 
     await page.goto(origin+'/pa-admin.html?mail-view=readonly');
-    await page.locator('#case-count').getByText('(2)',{exact:true}).waitFor();
+    await page.locator('#case-count').getByText('(2)',{exact:true}).waitFor({state:'attached'});
+    await page.locator('#mobile-case-list').click();
     assert.equal(await add.isEnabled(),false);
     assert.equal(await dialog.count(),0);
     const saved=await results('select id,case_type,created_by,status,submission_source from pa_inquiries order by case_type');
@@ -166,6 +167,8 @@ async function main(){
     ]);
     assert.deepEqual(await results('select inquiry_id from pa_case_progress'),[{inquiry_id:attempts[0]}]);
     const [received]=await results('select received_at from pa_inquiries where id=$1',[attempts[0]]);
+    assert.equal((await results('select email from pa_inquiries where id=$1',[attempts[0]]))[0].email,null);
+    await assert.rejects(()=>db.query("insert into pa_inquiries(customer_name,email,submission_source,submission_key) values ('Fixture',null,'public_form','77777777-7777-4777-8777-777777777777')"),{code:'23514',constraint:'pa_inquiries_public_email_required'});
     assert.equal(new Date(received.received_at).toISOString(),'2026-11-17T22:30:00.000Z');
     assert.equal((await results('select * from pa_inquiry_audit')).length,2);
     assert.equal((await results('select * from pa_email_deliveries')).length,0);

@@ -38,21 +38,29 @@ function replyFixture({inquiry=OWNER,messages=[yRaw(),kRaw()], mutate}={}) {
     if(method==='GET'&&u.pathname.endsWith('/pa_gmail_message_index')) {
       state.indexReads++;if(mutate)mutate(state,'index');
       assert.equal(u.searchParams.has('inquiry_id'),false,'case filter must never hide other-case attribution');
-      assert.equal(u.searchParams.get('select'),'gmail_message_id,gmail_thread_id,inquiry_id');
+      const fields = u.searchParams.get('select');
+      assert(['gmail_message_id,gmail_thread_id,inquiry_id',
+        'gmail_message_id,gmail_thread_id,inquiry_id,message_source'].includes(fields), 'only ownership and source metadata are read');
       if(state.indexFailure)throw Error('fake_index_read_failure');
       if(state.indexMalformed)return json({});
       const ids=u.searchParams.get('gmail_message_id').slice(4,-1).split(',');
       return json(state.index.filter(r=>ids.includes(r.gmail_message_id)));
     }
     if(method==='GET'&&u.pathname.endsWith('/pa_email_deliveries'))return json([]);
+    if(method==='GET'&&u.pathname.endsWith('/pa_case_progress'))return json([]);
     if(method==='GET'&&u.pathname.endsWith('/pa_inquiry_audit'))return json([]);
+    if(method==='GET'&&u.pathname.endsWith('/pa_case_mail_attention'))return json(state.attention?[state.attention]:[]);
+    if(method==='PATCH'&&u.pathname.endsWith('/pa_case_mail_attention')){
+      if(!state.attention||u.searchParams.get('updated_at')!=='eq.'+state.attention.updated_at)return json([]);
+      const data=JSON.parse(opts.body);Object.assign(state.attention,data);state.writes.push({table:'pa_case_mail_attention',data});return json([state.attention]);
+    }
     if(method==='POST'&&u.pathname.endsWith('/rpc/paui041_record_linked_sync')) {
       const data=JSON.parse(opts.body);assert.equal(data.p_case,inquiry.id);assert.equal(data.p_actor,ACTOR);
       assert(data.p_threads.every(id=>state.links.some(link=>link.gmail_thread_id===id)));
       return json(null);
     }
     if(method==='POST'&&u.pathname.endsWith('/messages/send')) {state.sends.push(JSON.parse(opts.body));return json({id:'fake-sent',threadId:T});}
-    if(method==='POST'&&['/pa_inquiry_audit','/pa_case_mail_attention','/pa_gmail_message_index'].some(p=>u.pathname.endsWith(p))) {const data=JSON.parse(opts.body);state.writes.push({table:u.pathname.split('/').at(-1),data});return json([data]);}
+    if(method==='POST'&&['/pa_inquiry_audit','/pa_case_mail_attention','/pa_gmail_message_index'].some(p=>u.pathname.endsWith(p))) {const data=JSON.parse(opts.body);state.writes.push({table:u.pathname.split('/').at(-1),data});if(u.pathname.endsWith('/pa_case_mail_attention'))state.attention={...data};return json([data]);}
     throw Error('UNEXPECTED_FAKE_BOUNDARY '+method+' '+u.pathname);
   };
   return {state,fetchImpl};

@@ -75,7 +75,12 @@ function main() { try {
   const [prefix, suffix] = path.basename(glob).split('*');
   const validators = fs.readdirSync(path.join(root, path.dirname(glob))).filter(name => name.startsWith(prefix) && name.endsWith(suffix)).sort();
   if (!validators.length) throw Error('Empty validator selection');
-  for (const file of validators) run(file, process.execPath, ['tests/' + file]);
+  for (const file of validators) {
+    // PAUI-133/136/137 adds several end-to-end scenarios to this aggregate.
+    // Each child keeps its own timeout; the aggregate needs time for all of them.
+    const timeout=file==='validate-ara-paui095-full-browser.cjs'?600000:240000;
+    run(file, process.execPath, ['tests/' + file], timeout);
+  }
   const tracked = spawnSync('git', ['ls-files', '-z', '*.js', '*.cjs'], { cwd: root, encoding: 'utf8' });
   if (tracked.status !== 0 || tracked.error) throw Error('Git source enumeration failed');
   const syntax = command('ARA_CI_SYNTAX', 'node --check');

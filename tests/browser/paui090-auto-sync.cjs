@@ -4,7 +4,7 @@ const {chromium}=require('playwright'),{createFixture}=require('../helpers/ara-c
 const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-111111111111',B='22222222-2222-4222-8222-222222222222';
 (async()=>{const f=await createFixture();await f.db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261106090000_paui088_linked_mail_sync.sql'),'utf8'));
  const {values,pdf}=await import('../paui027-fixture.mjs');
- const {syncCase,replyContext,normalizeMessage}=require('../../api/_pa-gmail.cjs');
+ const {syncCase,markMailHandled,replyContext,normalizeMessage}=require('../../api/_pa-gmail.cjs');
  await f.db.query("insert into pa_inquiries(id,inquiry_number,customer_name,email,case_type,status) values($1,'PA-AUTO-A','Fixture A','customer@example.invalid','PA_EVENT','new_inquiry'),($2,'PA-AUTO-B','Fixture B','other@example.invalid','AV_INSTALL','new_inquiry')",[A,B]);
  await f.db.query("insert into pa_gmail_thread_links(inquiry_id,gmail_thread_id,link_source,conversation_role) values($1,'thread_1','manual','primary_conversation'),($1,'thread_2','manual','secondary_conversation')",[A]);
  await f.db.query("insert into pa_case_mail_attention(inquiry_id,attention_state) values($1,'waiting_customer')",[A]);
@@ -24,6 +24,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
   if(u.pathname==='/pa-ui/js/integration.mjs'){res.writeHead(200,{'content-type':'text/javascript'});return res.end(integration);}
   if(u.pathname==='/api/pa-gmail'){let raw='';for await(const c of req)raw+=c;const p=JSON.parse(raw);assert.equal(req.headers.authorization,'Bearer fixture-only');posts.push(p);assert.equal(p.inquiry_id,A,'only selected linked fixture may write');
    if(p.action==='sync'){assert.equal(p.linked_only,true);startSync();if(paused)await new Promise(r=>{releaseSync=r;});try{return json({ok:true,result:await syncCase({inquiryId:p.inquiry_id,actorId:f.actor,linkedOnly:p.linked_only},transport)});}catch{return json({ok:false,code:'service_unavailable'},503);}}
+   if(p.action==='mark_handled')return json({ok:true,result:await markMailHandled({inquiryId:p.inquiry_id,actorId:f.actor,lastSeenInboundAt:p.last_seen_inbound_at,visibleInboundIds:p.visible_inbound_ids},transport)});
    if(p.action==='reply_context')return json({ok:true,context:await replyContext({inquiryId:p.inquiry_id,replySourceMessageId:p.reply_source_message_id,replySourceThreadId:p.reply_source_thread_id},transport)});
    throw Error('FORBIDDEN_ACTION '+p.action);
   }
@@ -121,6 +122,7 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
   await backgroundSyncStarted;
   try{
    await page.locator('[data-tab="estimate"]').click();
+   await page.getByText('見積・正式受注の履歴',{exact:true}).click();
    await page.getByRole('button',{name:'見積書_Gmail.pdf の拡大プレビュー',exact:true}).click();
    const preview=page.locator('dialog[open].pa-material-preview-dialog');
    await preview.getByRole('button',{name:'次のページ',exact:true}).click();
@@ -160,6 +162,18 @@ const root=path.resolve(__dirname,'../..'),A='11111111-1111-4111-8111-1111111111
    console.log('PASS CASE DESK opens the Gmail original after its initial index read, with no write');
   }finally{finishIndex();await readonly.close();providerOnlyMail=null;}
   await page.setViewportSize({width:390,height:844});await page.reload();await page.locator('[data-mail-sync-state="success"]').waitFor();assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);await page.locator('[data-reply-message="new_received_2"]').click();await page.waitForFunction(()=>document.querySelector('[data-reply-to]').value==='customer@example.invalid');
+  let openedLegacy=false;page.on('popup',()=>{openedLegacy=true;});
+  await page.locator('[data-action="mark-read"]').click();
+  await page.locator('#mobile-case-list').click();
+  await page.locator('#case-list [aria-pressed="true"]').getByText('確認済み',{exact:true}).waitFor();
+  await page.locator('#mobile-case-close').click();
+  assert.equal((await f.db.query('select attention_state from pa_case_mail_attention where inquiry_id=$1',[A])).rows[0].attention_state,'handled');
+  assert.equal(openedLegacy,false);assert.equal(posts.filter(p=>p.action==='mark_handled').length,1);
+  await page.reload();await page.locator('[data-mail-sync-state="success"]').waitFor();
+  await page.locator('#mobile-case-list').click();
+  await page.locator('#case-list [aria-pressed="true"]').getByText('確認済み',{exact:true}).waitFor();
+  await page.locator('#mobile-case-close').click();
+  console.log('PASS acknowledgement stays in new desk and survives reload and sync');
   const beforeRevoke=posts.length;await page.evaluate(()=>window.revokeAutoFixture());await page.locator('[data-action="mail-sync"]').click();await page.locator('#login-screen').waitFor({state:'visible'});assert.equal(posts.length,beforeRevoke);
   assert.deepEqual(errors,[]);assert.deepEqual((await f.db.query('select to_jsonb(i) row from pa_inquiries i order by id')).rows,protectedBefore.rows);assert.deepEqual((await f.db.query('select to_jsonb(t) row from pa_gmail_thread_links t order by id')).rows,linkedBefore.rows);assert.equal((await f.db.query('select count(*)::int n from pa_gmail_message_index where inquiry_id=$1',[B])).rows[0].n,0);assert.equal(f.state.sendCount,0);
   assert(providerCalls.filter(c=>c.url.includes('gmail.googleapis.com')).every(c=>c.method==='GET'&&!c.url.includes('/messages?')));assert.equal((await f.db.query('select count(*)::int n from pa_gmail_message_index where gmail_message_id=$1',['new_received_2'])).rows[0].n,1);

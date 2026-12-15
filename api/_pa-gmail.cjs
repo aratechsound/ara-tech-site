@@ -1,11 +1,13 @@
 const crypto = require("node:crypto");
 const { isPaCase, requirePaCase } = require("./_ara-case.cjs");
+const {allowsOrderConfirmation}=require("./_pa-contract-paui164.cjs");
 const {
     OFFICIAL_EMAIL,
     buildRawMessage,
     buildCustomerHtml,
     cleanBody,
     cleanHeader,
+    finalizeContentHearingDelivery,
     getGmailAccessToken,
     getInquiry,
     isUuid,
@@ -21,6 +23,7 @@ const {
     originalFilenameFromPart
 } = require("./_pa-filename.cjs");
 const { detectCandidates } = require("./_pa-portal-candidates.cjs");
+const { mailAttempt, matchSentAttempt, readMailAttempt, readMailResult, recordAcceptedMail, reserveMailAttempt } = require("./_pa-send-once.cjs");
 
 const GMAIL_ID = /^[A-Za-z0-9_-]{1,200}$/u;
 // Gmail attachment IDs are opaque values.  Their URL-safe-looking examples are
@@ -132,18 +135,21 @@ const decodeAttachmentData = (value) => {
     return bytes.length ? bytes : null;
 };
 const attachmentReference = (part) => String(part?.body?.attachmentId || part?.partId || "");
-const collectParts = (part, result = { plain: "", html: "", attachments: [] }) => {
-    if (!part || typeof part !== "object") return result;
+const MAIL_BODY_PREVIEW_LIMIT = 50_000;
+const boundedBodyText = (body) => body.slice(0, MAIL_BODY_PREVIEW_LIMIT).replace(/[\uD800-\uDBFF]$/u, "");
+const collectParts = (part, attachments, bodyAllowed = true, missing = new Set()) => {
+    if (!part || typeof part !== "object") return { plain: "", html: "" };
     const mime = String(part.mimeType || "").toLowerCase();
     const partHeaders = Object.fromEntries((part.headers || []).map((header) => [String(header.name || "").toLowerCase(), String(header.value || "")]));
     const reference = attachmentReference(part);
     const originalFilename = originalFilenameFromPart(part);
+    const contentId = String(partHeaders["content-id"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
+    const contentDisposition = String(partHeaders["content-disposition"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
+    const attached = Boolean(originalFilename) || /^attachment(?:;|$)/iu.test(contentDisposition) || mime === "message/rfc822";
+    const inline = /^inline(?:;|$)/iu.test(contentDisposition) || Boolean(contentId);
     if (originalFilename && part.body && validGmailAttachmentReference(reference)
-        && (part.body.attachmentId || part.body.data) && !result.attachments.some((attachment) => attachment.id === reference)) {
-        const contentId = String(partHeaders["content-id"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
-        const contentDisposition = String(partHeaders["content-disposition"] || "").replace(/[\r\n]/gu, " ").trim().slice(0, 500);
-        const inline = /^inline(?:;|$)/iu.test(contentDisposition) || Boolean(contentId);
-        result.attachments.push({
+        && (part.body.attachmentId || part.body.data) && !attachments.some((attachment) => attachment.id === reference)) {
+        attachments.push({
             id: reference,
             gmail_attachment_id: String(part.body.attachmentId || ""),
             part_id: String(part.partId || ""),
@@ -156,12 +162,30 @@ const collectParts = (part, result = { plain: "", html: "", attachments: [] }) =
             ...(contentDisposition ? { content_disposition: contentDisposition } : {})
         });
     }
-    if (part.body?.data) {
-        if (mime === "text/plain") result.plain += decodeBase64Url(part.body.data);
-        if (mime === "text/html") result.html += decodeBase64Url(part.body.data);
+    const body = { plain: "", html: "" };
+    if(attached)return body;
+    if (bodyAllowed && part.body?.data) {
+        if (mime === "text/plain") body.plain = decodeBase64Url(part.body.data);
+        if (mime === "text/html") body.html = decodeBase64Url(part.body.data);
     }
-    (part.parts || []).forEach((child) => collectParts(child, result));
-    return result;
+    if (bodyAllowed && part.body?.attachmentId && !part.body.data && ["text/plain","text/html"].includes(mime)) {
+        missing.add(mime);
+    }
+    const children = part.parts || [];
+    const related = mime === "multipart/related";
+    const alternative = mime === "multipart/alternative";
+    const relatedStart = partHeaders["content-type"]?.match(/;\s*start\s*=\s*"?([^";\s]+)"?/iu)?.[1];
+    const rootIndex = relatedStart ? children.findIndex(child => (child.headers || []).some(header =>
+        String(header.name).toLowerCase() === "content-id" && String(header.value).trim() === relatedStart)) : 0;
+    children.forEach((child,index)=>{
+        const useBody = bodyAllowed && (!related || index === rootIndex);
+        const childBody = collectParts(child,attachments,useBody,missing);
+        for(const format of ["plain","html"]){
+            if(!childBody[format])continue;
+            body[format] = alternative || !body[format] ? childBody[format] : body[format] + "\n" + childBody[format];
+        }
+    });
+    return body;
 };
 
 const attachmentPart = (part, attachmentId) => {
@@ -180,7 +204,10 @@ const attachmentPart = (part, attachmentId) => {
 
 const normalizeMessage = (message) => {
     const headers = headerMap(message);
-    const parts = collectParts(message?.payload);
+    const attachments = [];
+    const missing = new Set();
+    const parts = collectParts(message?.payload, attachments, true, missing);
+    const plain = parts.plain || htmlToText(parts.html);
     const from = safeAddress(headers.from);
     const sender = from.toLowerCase();
     const official = OFFICIAL_EMAIL.toLowerCase();
@@ -201,11 +228,14 @@ const normalizeMessage = (message) => {
         }),
         subject: String(headers.subject || "").replace(/[\r\n]/gu, " ").slice(0, 500),
         occurred_at: occurredAt,
-        body_text: String(parts.plain || htmlToText(parts.html)).slice(0, 50_000),
+        body_text: boundedBodyText(plain),
         // Gmail remains the message authority.  The client receives the HTML only
         // for its allowlist-based renderer; it must never insert this value directly.
-        body_html: String(parts.html || "").slice(0, 50_000),
-        attachments: parts.attachments.slice(0, 100),
+        body_html: boundedBodyText(parts.html),
+        has_plain_body: Boolean(parts.plain),
+        body_text_truncated: plain.length > MAIL_BODY_PREVIEW_LIMIT || missing.has("text/plain"),
+        body_html_truncated: parts.html.length > MAIL_BODY_PREVIEW_LIMIT || missing.has("text/html"),
+        attachments,
         rfc_message_id: String(headers["message-id"] || "").trim(),
         references: String(headers.references || "").replace(/[\r\n]/gu, " ").trim().slice(0, 998)
     };
@@ -261,6 +291,38 @@ const writeRow = (table, values, conflict, fetchImpl, preserveExisting = false) 
         body: JSON.stringify(values)
     }, fetchImpl);
 };
+// Compare-and-swap prevents a sync and an explicit acknowledgement from
+// silently overwriting one another. No client receives service credentials.
+const attentionRow = async (inquiryId, fetchImpl) => {
+    const rows = await selectRows('pa_case_mail_attention', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,select:'*',limit:'1'}), fetchImpl);
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('mail_attention_unavailable');
+    return rows[0] || null;
+};
+const nextAttentionRevision = row => new Date(Math.max(Date.now(), Date.parse(row?.updated_at || '') + 1 || 0)).toISOString();
+const replaceAttention = async (inquiryId, previous, values, fetchImpl) => {
+    if (!previous) return writeRow('pa_case_mail_attention', {inquiry_id:inquiryId,...values}, 'inquiry_id', fetchImpl, true);
+    const query = new URLSearchParams({inquiry_id:`eq.${inquiryId}`,updated_at:`eq.${previous.updated_at}`,select:'*'});
+    return supabaseRequest(`/rest/v1/pa_case_mail_attention?${query}`, {
+        method:'PATCH',prefer:'return=representation',body:JSON.stringify(values)
+    }, fetchImpl);
+};
+const markMailHandled = async ({inquiryId, actorId, lastSeenInboundAt, visibleInboundIds}, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || typeof lastSeenInboundAt !== 'string' || !Number.isFinite(Date.parse(lastSeenInboundAt)) || !Array.isArray(visibleInboundIds) || visibleInboundIds.length > 1000 || visibleInboundIds.some(id => !validGmailId(id)) || new Set(visibleInboundIds).size !== visibleInboundIds.length) throw new Error('invalid_input');
+    await getInquiry(inquiryId, fetchImpl);
+    const row = await attentionRow(inquiryId, fetchImpl);
+    if (!row || row.attention_state !== 'new_customer_reply' || !row.last_seen_inbound_at || Date.parse(row.last_seen_inbound_at) !== Date.parse(lastSeenInboundAt)) throw new Error('mail_attention_changed');
+    const indexed = await selectRows('pa_gmail_message_index', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,direction:'eq.inbound',select:'gmail_message_id',limit:'1001'}), fetchImpl);
+    if (!Array.isArray(indexed) || indexed.length > 1000 || indexed.length !== visibleInboundIds.length || indexed.some(item => !visibleInboundIds.includes(item.gmail_message_id))) throw new Error('mail_attention_changed');
+    const now = nextAttentionRevision(row);
+    // The snapshot is written before the state change. If the conditional
+    // update loses a race, its unused audit record cannot acknowledge mail.
+    const marker = new Date(Date.now() + crypto.randomInt(1000)).toISOString();
+    await audit(inquiryId, actorId, 'gmail_attention_snapshot', {handled_at:marker,inbound_ids:visibleInboundIds}, fetchImpl);
+    const updated = await replaceAttention(inquiryId, row, {attention_state:'handled',handled_at:marker,updated_at:now}, fetchImpl);
+    if (!Array.isArray(updated) || updated.length !== 1) throw new Error('mail_attention_changed');
+    await audit(inquiryId, actorId, 'gmail_attention_handled', {}, fetchImpl);
+    return {inquiry_id:inquiryId,attention_state:'handled'};
+};
 const audit = (inquiryId, actorId, action, details, fetchImpl) => supabaseRequest("/rest/v1/pa_inquiry_audit", {
     method: "POST",
     // A minimal PostgREST insert can return 201 with no body. The shared
@@ -304,7 +366,10 @@ const deliveryThreadCandidates = async (inquiryId, fetchImpl) => {
     return Array.isArray(rows) ? rows : [];
 };
 const equalText = (left, right) => String(left || "").replace(/\s+/gu, " ").trim() === String(right || "").replace(/\s+/gu, " ").trim();
-const sameAddress = (left, right) => safeAddress(left).toLowerCase() === safeAddress(right).toLowerCase();
+const sameAddress = (left, right) => {
+    const a = safeAddress(left), b = safeAddress(right);
+    return EMAIL.test(a) && EMAIL.test(b) && a.toLowerCase() === b.toLowerCase();
+};
 const deliveryMatchesMessage = (delivery, message) => {
     const normalized = normalizeMessage(message);
     const deliveryTime = Date.parse(String(delivery.sent_at || ""));
@@ -328,28 +393,34 @@ const exactDelivery = (deliveries, messageType) => {
     const matches = deliveries.filter((delivery) => delivery.message_type === messageType);
     return matches.length === 1 ? matches[0] : null;
 };
+const replyCaseEnded = inquiry => inquiry.deleted_at ||
+    ["closed", "cancelled", "declined", "schedule_unavailable"].includes(inquiry.status);
+const replyProgressQuery = inquiryId => new URLSearchParams({
+    inquiry_id: `eq.${inquiryId}`, select: "inquiry_id,closed_at", limit: "2"
+});
+const replyProgressEnded = (progress, inquiryId) => !Array.isArray(progress) || progress.length > 1 ||
+    progress.some(row => row.inquiry_id !== inquiryId || row.closed_at);
 // Shared authority for the exact, already-sent first follow-up. Reads use
 // either the normal mail service or the authenticated workspace projection.
 const readIntakeFollowUp = async ({ inquiry, deliveryId, readRows, readMessage }) => {
     const inquiryId = inquiry?.id;
     const customer = String(inquiry?.email || "").trim();
     if (!isUuid(inquiryId) || !isUuid(deliveryId) || inquiry.submission_source !== "public_form"
-        || inquiry.deleted_at || ["closed", "cancelled", "declined", "schedule_unavailable"].includes(inquiry.status)
+        || replyCaseEnded(inquiry)
         || !EMAIL.test(customer)) throw new Error("intake_follow_up_not_linkable");
     const [deliveries, progress] = await Promise.all([
         readRows("pa_email_deliveries", new URLSearchParams({
             inquiry_id: `eq.${inquiryId}`, message_type: "eq.content_hearing_follow_up", status: "eq.sent", limit: "2",
-            select: "id,inquiry_id,recipient,subject,sent_at,gmail_message_id,gmail_thread_id,error_summary,message_type,status"
+            select: "id,inquiry_id,recipient,subject,sent_at,gmail_message_id,gmail_thread_id,error_summary,message_type,status,attachment_manifest,attachment_readback_state"
         })),
-        readRows("pa_case_progress", new URLSearchParams({inquiry_id:`eq.${inquiryId}`, select:"inquiry_id,closed_at", limit:"2"}))
+        readRows("pa_case_progress", replyProgressQuery(inquiryId))
     ]);
     const delivery = deliveries?.[0];
     if (deliveries?.length !== 1 || delivery?.id !== deliveryId || delivery.inquiry_id !== inquiryId
         || delivery.message_type!=="content_hearing_follow_up" || delivery.status!=="sent"
         || delivery.error_summary || !sameAddress(delivery.recipient, customer) || !delivery.subject?.trim()
         || !validGmailId(delivery.gmail_message_id) || !validGmailId(delivery.gmail_thread_id)
-        || !Number.isFinite(Date.parse(delivery.sent_at)) || !Array.isArray(progress) || progress.length > 1
-        || progress.some(row => row.inquiry_id !== inquiryId || row.closed_at)) {
+        || !Number.isFinite(Date.parse(delivery.sent_at)) || replyProgressEnded(progress, inquiryId)) {
         throw new Error("intake_follow_up_not_linkable");
     }
     const raw = await readMessage(delivery.gmail_message_id);
@@ -400,6 +471,68 @@ const linkIntakeFollowUp = async ({ inquiryId, deliveryId, actorId }, fetchImpl 
     if (inquiry.id !== inquiryId) throw new Error("intake_follow_up_not_linkable");
     const {source} = await intakeFollowUpProof({inquiry,deliveryId},fetchImpl);
     return bindIntakeFollowUp({inquiryId,source,actorId},fetchImpl);
+};
+
+const writeIntakeAttachmentReadback = async ({ inquiryId, deliveryId, messageId, threadId, matches }, fetchImpl) => {
+    const state = matches ? "verified" : "fetch_failed";
+    const query = new URLSearchParams({
+        id: `eq.${deliveryId}`, inquiry_id: `eq.${inquiryId}`,
+        gmail_message_id: `eq.${messageId}`, gmail_thread_id: `eq.${threadId}`,
+        status: "eq.sent", message_type: "eq.content_hearing_follow_up",
+        attachment_readback_state: "neq.verified", select: "attachment_readback_state"
+    });
+    const updated = await supabaseRequest(`/rest/v1/pa_email_deliveries?${query}`, {
+        method: "PATCH", prefer: "return=representation", body: JSON.stringify({
+            attachment_readback_state: state,
+            attachment_matches: matches || null
+        })
+    }, fetchImpl);
+    if (updated?.length === 1 && updated[0].attachment_readback_state === state) return state;
+    query.set("attachment_readback_state", "eq.verified");
+    const concurrent = await selectRows("pa_email_deliveries", query, fetchImpl);
+    if (concurrent?.length === 1 && concurrent[0].attachment_readback_state === "verified") return "verified";
+    throw new Error("mail_attachment_readback_unavailable");
+};
+
+const reconcileIntakeFollowUp = async ({ inquiryId, deliveryId, actorId }, fetchImpl = fetch) => {
+    if (![inquiryId, deliveryId, actorId].every(isUuid)) throw new Error("invalid_input");
+    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    if (inquiry.id !== inquiryId) throw new Error("intake_follow_up_not_linkable");
+    const { source, delivery } = await intakeFollowUpProof({ inquiry, deliveryId }, fetchImpl);
+    const link = await bindIntakeFollowUp({ inquiryId, source, actorId }, fetchImpl);
+    const manifest = delivery.attachment_manifest;
+    const names = Array.isArray(manifest?.files) ? manifest.files.map(file => file.filename) : null;
+    const indexed = await indexThread({ inquiry, inquiryId, threadId: source.thread_id,
+        managedMetadata: new Map([[source.id, names]]) }, fetchImpl);
+    if (!indexed.messages.some(message => message.id === source.id && message.direction === "outbound")) {
+        throw new Error("mail_index_pending");
+    }
+    let attachmentState = delivery.attachment_readback_state;
+    if (manifest && attachmentState !== "verified") {
+        const binding = { inquiryId, deliveryId, messageId: source.id, threadId: source.thread_id };
+        try {
+            if (!names || manifest.files.length !== source.attachments.length) throw new Error("mail_attachment_mismatch");
+            const matches = await Promise.all(source.attachments.map(async (attachment, index) => {
+                const file = manifest.files[index];
+                if (attachment.filename !== file.filename || attachment.mime_type !== file.mime_type
+                    || attachment.size !== file.size) throw new Error("mail_attachment_mismatch");
+                const original = await getAttachmentBinary({ inquiryId, gmailMessageId: source.id,
+                    gmailAttachmentId: attachment.id }, fetchImpl);
+                if (original.size !== file.size || original.mime_type !== file.mime_type
+                    || crypto.createHash("sha256").update(original.bytes).digest("hex") !== file.sha256) {
+                    throw new Error("mail_attachment_mismatch");
+                }
+                return attachment.id;
+            }));
+            attachmentState = await writeIntakeAttachmentReadback({ ...binding, matches }, fetchImpl);
+        } catch {
+            attachmentState = await writeIntakeAttachmentReadback(binding, fetchImpl);
+        }
+    }
+    const caseState = ["new", "new_inquiry", "follow_up_pending"].includes(inquiry.status)
+        ? await finalizeContentHearingDelivery({ inquiryId, delivery }, fetchImpl)
+        : null;
+    return { link, caseState, attachment_readback_state: attachmentState };
 };
 const fallbackCandidates = async (inquiry, delivery, fetchImpl) => {
     if (!delivery || !caseReference(inquiry.inquiry_number)) return [];
@@ -484,25 +617,32 @@ const replySourceHash = (source) => crypto.createHash("sha256").update(JSON.stri
     to: source.to_addresses, cc: source.cc_addresses, rfc: source.rfc_message_id, references: source.references
 })).digest("hex");
 
-const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata }, fetchImpl) => {
-    const thread = await gmailThread(threadId, fetchImpl);
+const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata, snapshot, trustedOutboundId, closedCutoff, closedAt, closedCustomers=[] }, fetchImpl) => {
+    const thread = snapshot || await gmailThread(threadId, fetchImpl);
+    if (closedCutoff && (!Array.isArray(thread.messages) || thread.messages.length > 850)) throw Error('closed_reply_check_unavailable');
     const bounded = !isPaCase(inquiry) || ["gmail_owner_confirmed", "general_public_form"].includes(inquiry.first_form_data?.import_source);
     const messages = (thread.messages || []).filter(raw => !(raw.labelIds || []).some(id => ['DRAFT', 'SPAM', 'TRASH'].includes(id))).map(normalizeMessage).filter((message) => {
         if (!validGmailId(message.id) || message.thread_id !== threadId) return false;
+        if (trustedOutboundId && message.id === trustedOutboundId && message.direction === 'outbound') return true;
         if (!bounded) return true;
         try { guardReplySource(inquiry, message); return true; } catch { return false; }
     });
+    const previouslyManaged = new Set();
     // Check global ownership before an upsert can overwrite another case.
     for (let offset = 0; offset < messages.length; offset += 100) {
         const ids = new Map(messages.slice(offset, offset + 100).map(message => [message.id, message.thread_id]));
         const rows = await selectRows('pa_gmail_message_index', new URLSearchParams({
-            gmail_message_id: `in.(${[...ids.keys()].join(',')})`, select: 'gmail_message_id,gmail_thread_id,inquiry_id', limit: '101'
+            gmail_message_id: `in.(${[...ids.keys()].join(',')})`, select: 'gmail_message_id,gmail_thread_id,inquiry_id,message_source', limit: '101'
         }), fetchImpl);
         if (!Array.isArray(rows) || rows.some(row => !ids.has(row.gmail_message_id) || row.inquiry_id !== inquiryId || row.gmail_thread_id !== ids.get(row.gmail_message_id))) throw new Error('mail_link_conflict');
+        for (const row of rows) {
+            if (row.message_source === 'pa_case_manager') previouslyManaged.add(row.gmail_message_id);
+        }
     }
     for (let index = 0; index < messages.length; index += 1) {
         let message = messages[index];
-        const source = message.direction === "inbound" ? "gmail_received" : managedMetadata?.has(message.id) ? "pa_case_manager" : "gmail_direct";
+        const managed = managedMetadata?.has(message.id) || previouslyManaged.has(message.id);
+        const source = message.direction === "inbound" ? "gmail_received" : managed ? "pa_case_manager" : "gmail_direct";
         if (source === "pa_case_manager") message = restoreManagedOriginalFilenames(message, managedMetadata.get(message.id));
         messages[index] = message;
         await writeRow("pa_gmail_message_index", {
@@ -522,21 +662,176 @@ const indexThread = async ({ inquiry, inquiryId, threadId, managedMetadata }, fe
         }, "gmail_message_id", fetchImpl);
         message.source = source;
     }
-    return { messages };
+    const indexedIds = new Set(messages.map(message => message.id));
+    const closedReplies = closedCutoff ? (thread.messages || []).map(raw => closedCustomers.map(customer => recontactMail(raw, customer, OFFICIAL_EMAIL)).find(Boolean))
+        .filter(item => item && Date.parse(item.receivedAt) >= closedCutoff && indexedIds.has(item.id))
+        .map(item => ({...item,authenticated:item.authenticated && Date.parse(item.receivedAt)>closedAt})) : [];
+    return { messages, closedReplies };
 };
+
+const recontactRoles = new Set(['primary_conversation', 'secondary_conversation']);
+const recontactRpc = (name, input, fetchImpl) => supabaseRequest('/rest/v1/rpc/paui124_' + name, {
+    method: 'POST', body: JSON.stringify(input)
+}, fetchImpl);
+
+function recontactMail(raw, customer, trustedMailbox) {
+    const labels = raw.labelIds || [];
+    if (labels.some(label => ['DRAFT', 'SPAM', 'TRASH', 'SENT'].includes(label))) return null;
+    const headers = raw.payload?.headers || [];
+    const all = name => headers.filter(h => h.name?.toLowerCase() === name).map(h => String(h.value || ''));
+    const one = name => all(name).length === 1 ? all(name)[0] : '';
+    const from = one('from');
+    if (!from || /[\r\n]/u.test(from) || addressList(from).length !== 1 || !sameAddress(safeAddress(from), customer)
+        || sameAddress(customer, trustedMailbox)) return null;
+    if (all('auto-submitted').some(value => value.trim().toLowerCase() !== 'no')
+        || ['x-autoreply','x-autorespond','x-auto-response','list-id'].some(name => all(name).length)
+        || all('return-path').some(value => value.trim() === '<>')
+        || all('precedence').some(value => /^(bulk|junk|list|auto_reply)$/iu.test(value.trim()))
+        || /multipart\/report|message\/delivery-status/iu.test(raw.payload?.mimeType || '')) return null;
+    const fromDomain = customer.trim().toLowerCase().split('@')[1];
+    const auth = all('authentication-results')[0] || '';
+    const authenticated = /^mx\.google\.com\s*;/iu.test(auth)
+        && /(?:^|;)\s*dmarc=pass\b[^;]*\bheader\.from=([^\s;]+)/iu.exec(auth)?.[1]?.toLowerCase() === fromDomain;
+    const stamp = Number(raw.internalDate);
+    if (!Number.isSafeInteger(stamp) || stamp <= 0 || stamp > Date.now() + 300000) throw new Error('recontact_mail_check_changed');
+    return {id:raw.id, threadId:raw.threadId, receivedAt:new Date(stamp).toISOString(), authenticated};
+}
+
+async function readRecontactThreads(inquiry, fetchImpl, includeHistory = false) {
+    const links = (await getLinks(inquiry.id, fetchImpl)).filter(link =>
+        includeHistory ? CONVERSATION_ROLES.has(link.conversation_role) : recontactRoles.has(link.conversation_role));
+    if (!links.length || links.length > 30 || links.some(link => link.inquiry_id !== inquiry.id || !validGmailId(link.gmail_thread_id))
+        || !EMAIL.test(inquiry.email || '')) throw new Error('recontact_mail_check_changed');
+    if (!(await mailboxProfile(fetchImpl)).matchesOfficialMailbox) throw new Error('gmail_mailbox_mismatch');
+    const threads = [];
+    let messageCount = 0;
+    for (const link of links) {
+        const thread = await gmailThread(link.gmail_thread_id, fetchImpl);
+        if (!Array.isArray(thread.messages) || !thread.messages.length
+            || thread.messages.some(m => typeof m.id !== 'string' || !validGmailId(m.id) || m.threadId !== link.gmail_thread_id)
+            || new Set(thread.messages.map(m => m.id)).size !== thread.messages.length) throw new Error('recontact_mail_check_changed');
+        messageCount += thread.messages.length;
+        if (messageCount > 850) throw new Error('recontact_mail_check_changed');
+        threads.push({link,thread});
+    }
+    return threads;
+}
+
+async function closeForRecontact({inquiryId, actorId, revision}, fetchImpl = fetch) {
+    if (!isUuid(inquiryId) || !Number.isSafeInteger(revision) || revision < 1) throw new Error('invalid_input');
+    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    if (inquiry.id !== inquiryId || inquiry.revision !== revision) throw new Error('recontact_case_changed');
+    const checkedAt = new Date().toISOString();
+    const threads = await readRecontactThreads(inquiry, fetchImpl);
+    const previous = await attentionRow(inquiryId, fetchImpl);
+    const acknowledged = new Set();
+    if (previous?.handled_at) {
+        const rows = await selectRows('pa_inquiry_audit', new URLSearchParams({
+            inquiry_id: `eq.${inquiryId}`, action: 'eq.gmail_attention_snapshot', select:'details', order:'occurred_at.desc', limit:'1000'
+        }), fetchImpl);
+        for (const row of rows) {
+            if (Date.parse(row.details?.handled_at) === Date.parse(previous.handled_at)
+                && Array.isArray(row.details.inbound_ids)) for (const id of row.details.inbound_ids) acknowledged.add(id);
+        }
+    }
+    const messages = threads.flatMap(({thread}) => thread.messages);
+    const latestOutgoing = messages.filter(m => m.labelIds?.includes('SENT') && sameAddress(safeAddress(headerMap(m).from), OFFICIAL_EMAIL))
+        .reduce((last, m) => Math.max(last, Number(m.internalDate) || 0), 0);
+    const inbound = messages.map(m => recontactMail(m, inquiry.email, OFFICIAL_EMAIL)).filter(Boolean);
+    if (inbound.some(m => Date.parse(m.receivedAt) >= latestOutgoing && !acknowledged.has(m.id))) throw new Error('recontact_new_reply');
+    const snapshot = Object.fromEntries(threads.map(({link,thread}) => [link.gmail_thread_id, thread.messages.map(m => m.id)]));
+    return recontactRpc('close_for_recontact', {
+        p_actor:actorId, p_case:inquiryId, p_revision:revision, p_checked_at:checkedAt, p_snapshot:snapshot
+    }, fetchImpl);
+}
+
+async function syncRecontactCase(inquiry, actorId, fetchImpl, includeHistory = false) {
+    const id = inquiry.id;
+    if (!inquiry.recontact_closed_at) return null;
+    const records = await selectRows('pa_inquiry_audit', new URLSearchParams({
+        inquiry_id:`eq.${id}`, action:'eq.case_closed_for_recontact', occurred_at:`eq.${inquiry.recontact_closed_at}`, select:'details', limit:'2'
+    }), fetchImpl);
+    const evidence = records?.length === 1 ? records[0].details : null;
+    if (evidence?.closed_revision !== inquiry.revision || !evidence.mail_snapshot || !Number.isFinite(Date.parse(evidence.checked_at))) {
+        throw new Error('recontact_case_changed');
+    }
+    const threads = await readRecontactThreads(inquiry, fetchImpl, includeHistory);
+    const candidates = [];
+    for (const {link,thread} of threads) {
+        if (!recontactRoles.has(link.conversation_role)) continue;
+        const baseline = Object.hasOwn(evidence.mail_snapshot, link.gmail_thread_id)
+            ? evidence.mail_snapshot[link.gmail_thread_id] : null;
+        const cutoff = Date.parse(baseline ? evidence.checked_at : inquiry.recontact_closed_at);
+        for (const raw of thread.messages) {
+            if (baseline?.includes(raw.id)) continue;
+            const message = recontactMail(raw, inquiry.email, OFFICIAL_EMAIL);
+            if (message?.authenticated && Date.parse(message.receivedAt) >= cutoff) candidates.push({message});
+        }
+    }
+    candidates.sort((a,b) => Date.parse(b.message.receivedAt) - Date.parse(a.message.receivedAt) || b.message.id.localeCompare(a.message.id));
+    if (!candidates.length && !includeHistory) return {state:'unchanged'};
+    const links = threads.map(t => t.link);
+    const managedMetadata = await managedReplyMetadata(id, fetchImpl);
+    const indexed = await Promise.all(threads.filter(({link}) => includeHistory || link.gmail_thread_id === candidates[0]?.message.threadId)
+        .map(({link,thread}) => indexThread({inquiry,inquiryId:id,threadId:link.gmail_thread_id,managedMetadata,snapshot:thread}, fetchImpl)));
+    const messages = indexed.flatMap(result => result.messages);
+    if (!candidates.length) return {state:'unchanged',links,messages};
+    const {message} = candidates[0];
+    const result = await recontactRpc('reopen_from_reply', {
+        p_actor:actorId,p_case:id,p_revision:inquiry.revision,p_thread:message.threadId,p_message:message.id,p_received_at:message.receivedAt
+    }, fetchImpl);
+    return {...result,links,messages};
+}
+
+async function syncRecontactCases({caseIds, actorId}, fetchImpl = fetch) {
+    if (!Array.isArray(caseIds) || !caseIds.length || caseIds.length > 4 || caseIds.some(id => !isUuid(id))
+        || new Set(caseIds).size !== caseIds.length) throw new Error('invalid_input');
+    // Each case has its own revision guard and failure result. The existing
+    // four-case input limit also bounds concurrent Gmail and database reads.
+    const outcomes = await Promise.all(caseIds.map(async id => {
+        try {
+            const inquiry = await getInquiry(id, fetchImpl);
+            if (inquiry.id === id && inquiry.status === 'closed' && (await syncRecontactCase(inquiry, actorId, fetchImpl))?.state === 'reopened') return 'reopened';
+            return 'unchanged';
+        } catch {
+            return 'failed';
+        }
+    }));
+    const reopened = caseIds.filter((_, index) => outcomes[index] === 'reopened');
+    const failed = caseIds.filter((_, index) => outcomes[index] === 'failed');
+    return {reopened,failed};
+}
 const recordSync = async ({ inquiryId, actorId, links, messages }, fetchImpl) => {
     const latest = [...messages].sort((a, b) => String(a.occurred_at || "").localeCompare(String(b.occurred_at || ""))).at(-1);
     const latestInbound = [...messages].filter((message) => message.direction === "inbound")
         .sort((a, b) => String(a.occurred_at || "").localeCompare(String(b.occurred_at || ""))).at(-1);
-    const attention = latest?.direction === "inbound" ? "new_customer_reply" : messages.length ? "waiting_customer" : "none";
-    await writeRow("pa_case_mail_attention", {
-        inquiry_id: inquiryId,
-        attention_state: attention,
-        last_seen_inbound_at: latestInbound?.occurred_at || null,
-        last_synced_at: new Date().toISOString(),
-        last_sync_error: null,
-        updated_at: new Date().toISOString()
-    }, "inquiry_id", fetchImpl);
+    const derived = latest?.direction === "inbound" ? "new_customer_reply" : messages.length ? "waiting_customer" : "none";
+    let attention, saved = false;
+    for (let attempt = 0; attempt < 5 && !saved; attempt++) {
+        const previous = await attentionRow(inquiryId, fetchImpl);
+        const observed = latestInbound?.occurred_at || null;
+        const oldTime = Date.parse(previous?.last_seen_inbound_at || '');
+        const newTime = Date.parse(observed || '');
+        // A delayed sync must never erase a newer indexed inbound message.
+        const stale = Number.isFinite(oldTime) && (!Number.isFinite(newTime) || oldTime > newTime);
+        attention = stale ? previous.attention_state : derived;
+        if (previous?.attention_state === 'handled') {
+            const snapshots = await selectRows('pa_inquiry_audit', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,action:'eq.gmail_attention_snapshot',select:'details',order:'occurred_at.desc',limit:'1000'}), fetchImpl);
+            const matches = Array.isArray(snapshots) ? snapshots.filter(entry => Number.isFinite(Date.parse(entry?.details?.handled_at || '')) && Date.parse(entry.details.handled_at) === Date.parse(previous.handled_at || '')) : [];
+            const ids = matches.length === 1 && Array.isArray(matches[0].details.inbound_ids) ? matches[0].details.inbound_ids : null;
+            const indexed = await selectRows('pa_gmail_message_index', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,direction:'eq.inbound',select:'gmail_message_id',limit:'1001'}), fetchImpl);
+            if (!ids || !Array.isArray(indexed) || indexed.length > 1000 || indexed.some(row => !ids.includes(row.gmail_message_id))) attention = 'new_customer_reply';
+            else if (stale || derived === 'new_customer_reply') attention = 'handled';
+        }
+        const now = nextAttentionRevision(previous);
+        const rows = await replaceAttention(inquiryId, previous, {
+            attention_state:attention, last_seen_inbound_at:stale ? previous.last_seen_inbound_at : observed,
+            last_synced_at:now,last_sync_error:null,updated_at:now
+        }, fetchImpl);
+        if (!Array.isArray(rows)) throw new Error('mail_attention_unavailable');
+        saved = rows.length === 1;
+    }
+    if (!saved) throw new Error('mail_attention_changed');
     await audit(inquiryId, actorId, "gmail_threads_synced", {
         gmail_thread_ids: links.map((link) => link.gmail_thread_id),
         message_count: messages.length,
@@ -560,6 +855,10 @@ const detectCandidatesFailIsolated = ({ inquiryId, actorId, messages }, fetchImp
 
 const syncCase = async ({ inquiryId, actorId, linkedOnly = false }, fetchImpl = fetch) => {
     const inquiry = await getInquiry(inquiryId, fetchImpl);
+    if (inquiry.status === 'closed' && Number.isSafeInteger(inquiry.revision)) {
+        const recontact = await syncRecontactCase(inquiry, actorId, fetchImpl, true);
+        if (recontact) return {...recontact, linked:true, recontact:true};
+    }
     // Automatic desk refresh only imports already-approved links. It never
     // discovers/binds other threads or starts mailbox-wide intake.
     if (linkedOnly && inquiry.id !== inquiryId) throw new Error('mail_link_conflict');
@@ -568,9 +867,27 @@ const syncCase = async ({ inquiryId, actorId, linkedOnly = false }, fetchImpl = 
     const resolved = existing ? { links: existing, primary: existing.find(link => link.conversation_role === 'primary_conversation') || null, candidates: [] }
         : await resolveThread(inquiry, fetchImpl);
     if (!resolved.links.length) return { linked: false, ambiguous: resolved.candidates.length > 1, candidates: resolved.candidates, messages: [] };
+    let closedCutoff = null, closedAt = null, closedCustomers=[];
+    if (inquiry.status === 'closed' && isPaCase(inquiry) && !inquiry.recontact_closed_at) {
+        const [progress,contracts] = await Promise.all([
+            selectRows('pa_case_progress', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,select:'closed_at',limit:'2'}), fetchImpl),
+            selectRows('pa_contracts', new URLSearchParams({inquiry_id:`eq.${inquiryId}`,select:'snapshot',limit:'101'}), fetchImpl)
+        ]);
+        closedAt = Array.isArray(progress) && progress.length === 1 ? Date.parse(progress[0].closed_at || '') : NaN;
+        closedCutoff = closedAt-1000;
+        if (!Array.isArray(contracts) || contracts.length>100) throw Error('closed_reply_check_unavailable');
+        closedCustomers=[...new Set([inquiry.email,...contracts.map(row=>row.snapshot?.recipient)].filter(value=>EMAIL.test(value||'')).map(value=>value.toLowerCase()))];
+        if (!Number.isFinite(closedCutoff) || !closedCustomers.length || !(await mailboxProfile(fetchImpl)).matchesOfficialMailbox) throw Error('closed_reply_check_unavailable');
+    }
     const managedMetadata = await managedReplyMetadata(inquiryId, fetchImpl);
-    const indexed = await Promise.all(resolved.links.map((link) => indexThread({ inquiry, inquiryId, threadId: link.gmail_thread_id, managedMetadata }, fetchImpl)));
+    const indexed = await Promise.all(resolved.links.map((link) => indexThread({ inquiry, inquiryId, threadId: link.gmail_thread_id, managedMetadata,
+        closedCutoff: recontactRoles.has(link.conversation_role) ? closedCutoff : null,closedAt,closedCustomers }, fetchImpl)));
     const messages = [...new Map(indexed.flatMap((result) => result.messages).map((message) => [message.id, message])).values()];
+    const closedReplies = [...new Map(indexed.flatMap(result => result.closedReplies || []).map(item => [item.id,item])).values()];
+    if (closedReplies.length > 850) throw Error('closed_reply_check_unavailable');
+    for (const item of closedReplies) await supabaseRequest('/rest/v1/rpc/paui139_record_closed_reply', {
+        method:'POST', body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_message:item.id,p_received:item.receivedAt,p_verified:item.authenticated})
+    }, fetchImpl);
     const portalCandidateDetection = !linkedOnly && isPaCase(inquiry)
         ? await detectCandidatesFailIsolated({ inquiryId, actorId, messages }, fetchImpl)
         : { status: "not_applicable" };
@@ -585,6 +902,13 @@ const syncCase = async ({ inquiryId, actorId, linkedOnly = false }, fetchImpl = 
         portal_candidate_detection: portalCandidateDetection,
         ...summary
     };
+};
+
+const resolveClosedReply = async ({inquiryId, actorId, revision}, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !Number.isSafeInteger(revision) || revision < 1) throw Error('invalid_input');
+    return supabaseRequest('/rest/v1/rpc/paui139_resolve_closed_reply', {
+        method:'POST', body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_revision:revision})
+    }, fetchImpl);
 };
 
 const getAttachment = async ({ inquiryId, gmailMessageId, gmailAttachmentId, gmailPartId = "" }, fetchImpl = fetch) => {
@@ -729,8 +1053,8 @@ const previewSecret = () => {
     return secret;
 };
 const EMPTY_REPLY_ATTACHMENTS_HASH = replyAttachmentsHash([]);
-const replyPreviewToken = ({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, body, mode, attachmentsHash, attachmentAuthorityHash, expiresAt }) => {
-    const payload = JSON.stringify({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, bodyHash: crypto.createHash("sha256").update(body).digest("hex"), mode, attachmentsHash, attachmentAuthorityHash, expiresAt });
+const replyPreviewToken = ({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, body, mode, attachmentsHash, attachmentAuthorityHash, expiresAt, operationId }) => {
+    const payload = JSON.stringify({ inquiryId, actorId, threadId, replySourceMessageId, replySourceExplicit, replySourceAuthorityHash, recipient, ccAddresses, subject, bodyHash: crypto.createHash("sha256").update(body).digest("hex"), mode, attachmentsHash, attachmentAuthorityHash, expiresAt, operationId });
     const signature = crypto.createHmac("sha256", previewSecret()).update(payload).digest("base64url");
     return Buffer.from(payload).toString("base64url") + "." + signature;
 };
@@ -759,7 +1083,7 @@ const verifyPreviewToken = (token, fields) => {
         || values.recipient !== fields.recipient || JSON.stringify(values.ccAddresses || []) !== JSON.stringify(fields.ccAddresses || [])
         || values.subject !== fields.subject || values.bodyHash !== bodyHash || values.mode !== fields.mode || values.attachmentsHash !== fields.attachmentsHash
         || values.attachmentAuthorityHash !== fields.attachmentAuthorityHash
-        || values.replySourceAuthorityHash !== fields.replySourceAuthorityHash) {
+        || values.replySourceAuthorityHash !== fields.replySourceAuthorityHash || values.operationId !== fields.operationId) {
         throw new Error("invalid_confirmation");
     }
 };
@@ -884,11 +1208,22 @@ const replyContextFields = (inquiryId, source, recipient, authorityHash, explici
         from_address: source.from_address, reply_to: source.reply_to, recipient,
         subject: replySubject(source.subject), cc_addresses: cc, allowed_cc: cc };
 };
+const closedReplyInquiry = async (inquiry,actorId,messageId,fetchImpl) => {
+    if (inquiry.status !== 'closed') return inquiry;
+    if (!isPaCase(inquiry) || inquiry.deleted_at || inquiry.recontact_closed_at || !isUuid(actorId) || !validGmailId(messageId)) throw Error('reply_case_closed');
+    const proof=await supabaseRequest('/rest/v1/rpc/paui139_authorize_closed_reply',{
+        method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiry.id,p_message:messageId})
+    },fetchImpl);
+    const address=safeAddress(proof?.from_address);
+    if(proof?.inquiry_id!==inquiry.id||proof?.message_id!==messageId||!EMAIL.test(address))throw Error('reply_case_closed');
+    return {...inquiry,email:address};
+};
 // Composer initialization performs reads and never issues a send token.
-const replyContext = async ({ inquiryId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl = fetch) => {
+const replyContext = async ({ inquiryId, actorId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl = fetch) => {
     if (!replySourceMessageId || !replySourceThreadId) throw new Error("invalid_reply_source");
-    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    let inquiry = await getInquiry(inquiryId, fetchImpl);
     if (inquiry.id !== inquiryId) throw new Error("invalid_reply_source");
+    if(inquiry.status==='closed')inquiry=await closedReplyInquiry(inquiry,actorId,replySourceMessageId,fetchImpl);
     const { source, authorityHash, delivery } = await resolveReplySource({ inquiry, inquiryId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl);
     return replyContextFields(inquiryId,source,guardReplySource(inquiry,source),authorityHash,true,delivery);
 };
@@ -897,10 +1232,14 @@ const readIntakeReplyContext = async input => {
     const {inquiry} = input;
     return replyContextFields(inquiry.id,source,guardReplySource(inquiry,source),authorityHash,true,delivery);
 };
-const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, issueConfirmationToken = true }, fetchImpl = fetch) => {
+const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, issueConfirmationToken = true, operationProtocol = false }, fetchImpl = fetch) => {
     if (replySourceDeliveryId !== undefined && (mode !== "normal" || subjectOverride != null)) throw new Error("invalid_reply_mode");
-    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    let inquiry = await getInquiry(inquiryId, fetchImpl);
     if (inquiry.id !== inquiryId) throw new Error("invalid_reply_source");
+    if(inquiry.status==='closed'){
+        if(mode!=='normal'||!operationProtocol||replySourceDeliveryId!==undefined||!replySourceMessageId||!replySourceThreadId)throw Error('reply_case_closed');
+        inquiry=await closedReplyInquiry(inquiry,actorId,replySourceMessageId,fetchImpl);
+    }
     const { explicit, source, authorityHash, delivery } = await resolveReplySource({ inquiry, inquiryId, replySourceMessageId, replySourceThreadId, replySourceDeliveryId }, fetchImpl);
     const latest = source;
     // A thread may initially contain only our delivery.  In that case reply to
@@ -938,7 +1277,9 @@ const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], m
         attachments: normalizedAttachments.map(({ filename, mime_type, size }) => ({ filename, mime_type, size }))
     };
     if (issueConfirmationToken) {
-        preview.confirmation_token = replyPreviewToken({ inquiryId, actorId, threadId: source.thread_id, replySourceMessageId: source.id, replySourceExplicit: explicit, replySourceAuthorityHash: preview.reply_source_authority_hash, recipient, ccAddresses: requestedCc, subject, body: normalizedBody, mode: normalizedMode, attachmentsHash, expiresAt });
+        const operationId = operationProtocol ? crypto.randomBytes(32).toString("hex") : undefined;
+        if (operationId) preview.operation_id = operationId;
+        preview.confirmation_token = replyPreviewToken({ inquiryId, actorId, threadId: source.thread_id, replySourceMessageId: source.id, replySourceExplicit: explicit, replySourceAuthorityHash: preview.reply_source_authority_hash, recipient, ccAddresses: requestedCc, subject, body: normalizedBody, mode: normalizedMode, attachmentsHash, expiresAt, operationId });
         preview.expires_at = new Date(expiresAt).toISOString();
     }
     return preview;
@@ -1020,6 +1361,65 @@ const sendStandalone = async ({ inquiryId, actorId, body, attachments = [], atta
     return { gmail_message_id: sent.id, gmail_thread_id: sent.threadId, production_e2e_standalone: true, rfc_message_id: messageId };
 };
 
+// New commercial threads use the separately approved outbox as their authority.
+// The caller must claim and revalidate that outbox before invoking this helper.
+const sendNewCommercial = async ({ inquiryId, actorId, recipient, subject, body, attachments, jobId, deliveryTrace, allowCancelledInvoice = false, allowOrderCase = false }, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !isUuid(actorId) || !isUuid(jobId)) throw new Error('invalid_confirmation');
+    const inquiry = await getInquiry(inquiryId, fetchImpl);
+    if(!allowOrderCase||!allowsOrderConfirmation(inquiry))requirePaCase(inquiry);
+    if (inquiry.id !== inquiryId || (replyCaseEnded(inquiry) && !(allowCancelledInvoice && inquiry.status==='cancelled' && !inquiry.deleted_at))) throw new Error('reply_case_closed');
+    const normalizedAttachments = normalizeReplyAttachments(attachments);
+    const config = mailConfig();
+    updateDeliveryTrace(deliveryTrace, { phase: 'gmail_oauth' });
+    const token = await getGmailAccessToken(config, fetchImpl);
+    const messageId = `<pa-once-${crypto.createHash('sha256').update(`paui132:${jobId}`).digest('hex')}@ara-tech.cc>`;
+    const raw = buildRawMessage({to:recipient,subject,body,messageType:'customer_receipt',attachments:normalizedAttachments,messageId,config});
+    updateDeliveryTrace(deliveryTrace, { phase:'gmail_api_request',provider_request_started:true });
+    const response = await fetchImpl('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+        method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/json',accept:'application/json'},
+        body:JSON.stringify({raw})
+    });
+    updateDeliveryTrace(deliveryTrace,{phase:'gmail_api_response',provider_response_received:true,provider_http_status:response.status});
+    if (!response.ok) throw new Error(`gmail_send_${response.status}`);
+    const sent = await response.json();
+    updateDeliveryTrace(deliveryTrace,{phase:'gmail_response_validation'});
+    if (!validGmailId(sent?.id) || !validGmailId(sent?.threadId)) throw new Error('gmail_send_invalid');
+    return {gmail_message_id:sent.id,gmail_thread_id:sent.threadId,rfc_message_id:messageId,commercial_new_message:true};
+};
+
+const verifyNewCommercialDelivery = async ({inquiryId,actorId,recipient,subject,body,attachments,jobId,messageId,threadId,allowOrderCase=false}, fetchImpl = fetch) => {
+    if (![inquiryId,actorId,jobId].every(isUuid) || !validGmailId(messageId) || !validGmailId(threadId)) throw Error('invalid_confirmation');
+    const inquiry = await getInquiry(inquiryId,fetchImpl);
+    if(!allowOrderCase||!allowsOrderConfirmation(inquiry))requirePaCase(inquiry);
+    const raw = await gmailMessage(messageId,fetchImpl), message = normalizeMessage(raw);
+    const expectedRfc = `<pa-once-${crypto.createHash('sha256').update(`paui132:${jobId}`).digest('hex')}@ara-tech.cc>`;
+    const expectedAttachments = normalizeReplyAttachments(attachments);
+    if (message.id !== messageId || message.thread_id !== threadId || message.direction !== 'outbound'
+        || message.rfc_message_id.toLowerCase() !== expectedRfc || message.subject !== cleanHeader(subject,240)
+        || message.to_addresses.length !== 1 || !sameAddress(message.to_addresses[0],recipient)
+        || message.body_text_truncated || message.body_text.replace(/\r\n?/gu,'\n').trim() !== normalizeCustomerBody(body).replace(/\r\n?/gu,'\n').trim()
+        || message.attachments.length !== expectedAttachments.length) throw Error('mail_index_pending');
+    for (let index=0; index<expectedAttachments.length; index++) {
+        const actual = message.attachments[index], expected = expectedAttachments[index];
+        const part = attachmentPart(raw.payload,actual.id);
+        if (!part || safeAttachmentMimeType(part.mimeType) !== expected.mime_type) throw Error('mail_index_pending');
+        const encoded = part.body?.data || (part.body?.attachmentId && (await gmailJson(`/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(part.body.attachmentId)}`,{},fetchImpl)).data);
+        if (!encoded || !Buffer.from(encoded,'base64url').equals(Buffer.from(expected.data,'base64url'))) throw Error('mail_index_pending');
+    }
+    return {inquiry,raw,message,expectedAttachments};
+};
+
+// Only the confirmed outbox projects a thread. Reading its delivery never inserts a link.
+const projectNewCommercialDelivery = async (input, fetchImpl = fetch) => {
+    const {inquiryId,threadId,actorId,messageId}=input;
+    const {inquiry,raw,expectedAttachments}=await verifyNewCommercialDelivery(input,fetchImpl);
+    await linkThread({inquiryId,threadId,source:'gmail_message_id',role:'secondary_conversation',actorId,preserveExisting:true},fetchImpl);
+    const indexed = await indexThread({inquiry,inquiryId,threadId,snapshot:{messages:[raw]},
+        managedMetadata:new Map([[messageId,expectedAttachments.map(file=>file.filename)]]),trustedOutboundId:messageId},fetchImpl);
+    if (!indexed.messages.some(item=>item.id===messageId && item.direction==='outbound')) throw Error('mail_index_pending');
+    return {readback_pending:false};
+};
+
 const probeStandaloneDelivery = async ({ jobId, recipient, subject }, fetchImpl = fetch) => {
     if (!sameAddress(recipient, PRODUCTION_E2E_RECIPIENT)) throw new Error("invalid_production_e2e_test");
     const rfcMessageId = productionE2eMessageId(jobId);
@@ -1047,7 +1447,7 @@ const findStandaloneDelivery = async (input, fetchImpl = fetch) => {
     return evidence;
 };
 
-const verifyReplyPreview = ({ confirmationToken, preview, actorId, attachments }) => {
+const verifyReplyPreview = ({ confirmationToken, preview, actorId, attachments, operationId }) => {
     verifyPreviewToken(confirmationToken, {
         inquiryId: preview.inquiry_id,
         actorId,
@@ -1059,16 +1459,38 @@ const verifyReplyPreview = ({ confirmationToken, preview, actorId, attachments }
         subject: preview.subject,
         body: preview.body,
         mode: preview.mode,
+        operationId,
         attachmentsHash: replyAttachmentsHash(normalizeReplyAttachments(attachments))
     });
 };
 
-const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, confirmationToken, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, deliveryTrace }, fetchImpl = fetch) => {
+// The provider receipt is durable before these independently retryable
+// projections. Neither this helper nor its callers dispatch another email.
+const finishAcceptedReply = async (attempt, receipt, fetchImpl) => {
+    try {
+        const audited = await supabaseRequest("/rest/v1/rpc/paui114_record_reply_audit", {
+            method: "POST", body: JSON.stringify({ p_operation_key: attempt.operation_key })
+        }, fetchImpl);
+        if (audited !== true) throw Error("mail_audit_unavailable");
+        const synced = await syncCase({ inquiryId: attempt.inquiry_id, actorId: attempt.actor_id, linkedOnly: true }, fetchImpl);
+        if (!synced.messages.some(message => message.id === receipt.gmail_message_id
+            && message.thread_id === receipt.gmail_thread_id && message.direction === "outbound")) {
+            throw Error("mail_index_pending");
+        }
+        return { ...receipt, ...synced, readback_pending: false };
+    } catch {
+        return { ...receipt, readback_pending: true };
+    }
+};
+
+const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "normal", ccAddresses, confirmationToken, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride, deliveryTrace, verifyDispatchActor, deliveryOperation }, fetchImpl = fetch) => {
     updateDeliveryTrace(deliveryTrace, { phase: "preview_validation" });
     const normalizedAttachments = normalizeReplyAttachments(attachments);
     const normalizedMode = replyMode(mode);
-    const preview = await replyPreview({ inquiryId, actorId, body, attachments: normalizedAttachments, mode: normalizedMode, ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride }, fetchImpl);
-    verifyReplyPreview({ confirmationToken, preview, actorId, attachments: normalizedAttachments });
+    const operationId = deliveryOperation?.operationId;
+    if (deliveryOperation?.requireOperationId && !/^[a-f0-9]{64}$/u.test(operationId || "")) throw Error("invalid_mail_attempt");
+    const preview = await replyPreview({ inquiryId, actorId, body, attachments: normalizedAttachments, mode: normalizedMode, ccAddresses, replySourceMessageId, replySourceThreadId, replySourceDeliveryId, subjectOverride,operationProtocol:Boolean(deliveryOperation?.requireOperationId) }, fetchImpl);
+    verifyReplyPreview({ confirmationToken, preview, actorId, attachments: normalizedAttachments, operationId });
     updateDeliveryTrace(deliveryTrace, { phase: "reply_source_validation" });
     const implicitApproval = signedPreviewPayload(confirmationToken).replySourceExplicit === false;
     const thread = await gmailThread(preview.gmail_thread_id, fetchImpl);
@@ -1076,8 +1498,13 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
     const source = currentMessages
         .find((message) => message.id === preview.reply_source_message_id && message.thread_id === preview.gmail_thread_id);
     if (!source) throw new Error("invalid_reply_source");
-    const currentInquiry = await getInquiry(inquiryId, fetchImpl);
+    let currentInquiry = await getInquiry(inquiryId, fetchImpl);
     if (currentInquiry.id !== inquiryId) throw new Error("invalid_reply_source");
+    const closedReply=currentInquiry.status==='closed';
+    if(currentInquiry.status==='closed'){
+        if(normalizedMode!=='normal'||!deliveryOperation?.requireOperationId||!preview.reply_source_explicit||replySourceDeliveryId!==undefined)throw Error('reply_case_closed');
+        currentInquiry=await closedReplyInquiry(currentInquiry,actorId,preview.reply_source_message_id,fetchImpl);
+    }
     const currentRecipient = guardReplySource(currentInquiry, source);
     const original = replySourceDeliveryId === undefined ? null : await intakeFollowUpProof({
         inquiry:currentInquiry, deliveryId:replySourceDeliveryId,
@@ -1104,63 +1531,165 @@ const sendReply = async ({ inquiryId, actorId, body, attachments = [], mode = "n
         await guardMessageAttributions({inquiryId,messages:intakeMessages,allowMissing:true},fetchImpl);
         if (!original.link) await bindIntakeFollowUp({inquiryId,source:original.source,actorId},fetchImpl);
     }
-    const currentLinks = await getLinks(inquiryId, fetchImpl);
-    if (!currentLinks.some((link) => link.gmail_thread_id === preview.gmail_thread_id && link.inquiry_id === inquiryId)) throw new Error("gmail_thread_not_linked");
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_oauth" });
     const config = mailConfig();
     const token = await getGmailAccessToken(config, fetchImpl);
-    // Last awaited check before provider send, including the whole automatic
-    // approval scope even when the UI now supplies its resolved explicit ID.
+    let latestInquiry = await getInquiry(inquiryId, fetchImpl);
+    if((latestInquiry.status==='closed')!==closedReply)throw Error('reply_case_closed');
+    if(latestInquiry.status==='closed')latestInquiry=await closedReplyInquiry(latestInquiry,actorId,preview.reply_source_message_id,fetchImpl);
+    if (latestInquiry.id !== inquiryId || (replyCaseEnded(latestInquiry)&&latestInquiry.status!=='closed')) throw new Error("reply_case_closed");
+    if (!sameAddress(guardReplySource(latestInquiry, source), preview.recipient)) throw new Error("invalid_reply_source");
     if (original) {
-        const latestInquiry = await getInquiry(inquiryId,fetchImpl);
-        if (latestInquiry.id !== inquiryId) throw new Error("invalid_reply_source");
         const proof = await intakeFollowUpProof({inquiry:latestInquiry,deliveryId:original.delivery.id},fetchImpl);
         if (!proof.link || proof.authorityHash !== preview.reply_source_authority_hash) throw new Error("invalid_reply_source");
         await guardMessageAttributions({inquiryId,messages:intakeMessages,allowMissing:true},fetchImpl);
     } else {
-        await guardMessageAttributions({ inquiryId,
-            messages: !preview.reply_source_explicit || implicitApproval ? currentMessages : [source]
+        const [progress, links] = await Promise.all([
+            supabaseRequest("/rest/v1/pa_case_progress?" + replyProgressQuery(inquiryId), {}, fetchImpl),
+            getLinks(inquiryId, fetchImpl)
+        ]);
+        if (replyProgressEnded(progress, inquiryId) && latestInquiry.status!=='closed') throw new Error("reply_case_closed");
+        if (!links.some((link) => link.gmail_thread_id === preview.gmail_thread_id && link.inquiry_id === inquiryId)) {
+            throw new Error("gmail_thread_not_linked");
+        }
+        const approvedMessages = !preview.reply_source_explicit || implicitApproval ? currentMessages : [source];
+        if (approvedMessages.some(message => !sameAddress(guardReplySource(latestInquiry, message), preview.recipient))) {
+            throw new Error("invalid_reply_source");
+        }
+        await guardMessageAttributions({ inquiryId, messages: approvedMessages }, fetchImpl);
+    }
+    if (verifyDispatchActor) await verifyDispatchActor();
+    const attempt = deliveryOperation && mailAttempt({
+        inquiryId, actorId, lookupKey: operationId || deliveryOperation.lookupKey, preview, attachments: normalizedAttachments,
+        confirmationFingerprint: operationId ? crypto.createHash("sha256").update(confirmationToken).digest("hex") : undefined
+    });
+    const auditDetails = {
+        reply_mode: normalizedMode,
+        communication_kind: normalizedMode === "estimate_submission" ? "estimate_submission" : "reply",
+        reply_source_message_id: preview.reply_source_message_id,
+        attachment_count: normalizedAttachments.length,
+        cc_count: preview.cc_addresses.length,
+        attachment_filenames: normalizedAttachments.map((attachment) => attachment.filename)
+    };
+    const raw = buildRawMessage({
+        to: preview.recipient,
+        cc: preview.cc_addresses,
+        subject: preview.subject,
+        body: preview.body,
+        messageType: "customer_receipt",
+        messageId: attempt?.rfc_message_id,
+        replyHeaders: { inReplyTo: source.rfc_message_id, references: replyReferences(source.references, source.rfc_message_id) },
+        attachments: normalizedAttachments,
+        config
+    });
+    if (attempt) {
+        attempt.reply_audit_details = auditDetails;
+        attempt.paui144_protocol = 1;
+        updateDeliveryTrace(deliveryTrace, { operation_reserved_or_pending: true });
+        let reservation;
+        if(latestInquiry.status==='closed'){
+            const decision=await supabaseRequest('/rest/v1/rpc/paui139_reserve_closed_reply',{
+                method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_message:preview.reply_source_message_id,p_attempt:attempt})
+            },fetchImpl);
+            if(decision==='created'||decision==='existing')reservation={created:decision==='created',row:attempt};
+            else if(decision==='conflict')throw Error('mail_operation_conflict');
+            else if(decision==='unresolved')throw Error('case_reply_unresolved');
+            else throw Error('mail_outcome_unknown');
+        }else reservation = await reserveMailAttempt(attempt, fetchImpl);
+        if (!reservation.created) {
+            const result = await readMailResult(reservation.row, fetchImpl);
+            if (!result) throw Error("mail_outcome_unknown");
+            return finishAcceptedReply(reservation.row, result, fetchImpl);
+        }
+        // A lost or negative start response must never reach the provider.
+        const started = await supabaseRequest('/rest/v1/rpc/paui144_begin_reply', {
+            method:'POST', body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_operation:attempt.operation_key})
         }, fetchImpl);
+        if (started !== 'started') throw Error('mail_outcome_unknown');
     }
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_api_request", provider_request_started: true });
     const response = await fetchImpl("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({
-            threadId: preview.gmail_thread_id,
-            raw: buildRawMessage({
-                to: preview.recipient,
-                cc: preview.cc_addresses,
-                subject: preview.subject,
-                body: preview.body,
-                messageType: "customer_receipt",
-                replyHeaders: { inReplyTo: source.rfc_message_id, references: replyReferences(source.references, source.rfc_message_id) },
-                attachments: normalizedAttachments,
-                config
-            })
-        })
+        body: JSON.stringify({ threadId: preview.gmail_thread_id, raw })
     });
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_api_response", provider_response_received: true, provider_http_status: response.status });
     if (!response.ok) throw new Error(`gmail_send_${response.status}`);
     const sent = await response.json();
     updateDeliveryTrace(deliveryTrace, { phase: "gmail_response_validation" });
-    if (!validGmailId(sent?.id) || (original && sent.threadId!==preview.gmail_thread_id)) throw new Error("gmail_send_invalid");
-    await audit(inquiryId, actorId, "gmail_case_reply_sent", {
-        reply_mode: normalizedMode,
-        communication_kind: normalizedMode === "estimate_submission" ? "estimate_submission" : "reply",
-        gmail_thread_id: preview.gmail_thread_id,
-        reply_source_message_id: preview.reply_source_message_id,
-        gmail_message_id: sent.id,
-        attachment_count: normalizedAttachments.length,
-        cc_count: preview.cc_addresses.length,
-        attachment_filenames: normalizedAttachments.map((attachment) => attachment.filename)
-    }, fetchImpl);
+    if (!validGmailId(sent?.id) || ((original || attempt) && sent.threadId!==preview.gmail_thread_id)) throw new Error("gmail_send_invalid");
+    const receipt = { gmail_message_id: sent.id, gmail_thread_id: preview.gmail_thread_id };
+    if (attempt) {
+        const recorded=await recordAcceptedMail(attempt, receipt, fetchImpl);
+        if(latestInquiry.status==='closed'){
+            try{await releaseClosedReplyAfterReceipt(attempt,fetchImpl);}catch{return {...recorded,readback_pending:true,action_resolution_pending:true};}
+        }
+        return finishAcceptedReply(attempt,recorded,fetchImpl);
+    }
+    await audit(inquiryId, actorId, "gmail_case_reply_sent", { ...auditDetails, ...receipt }, fetchImpl);
     const synced = await syncCase({ inquiryId, actorId, linkedOnly:Boolean(original) }, fetchImpl);
-    return { gmail_message_id: sent.id, gmail_thread_id: preview.gmail_thread_id, ...synced };
+    return { ...receipt, ...synced };
+};
+
+const releaseClosedReplyAfterReceipt = async (attempt,fetchImpl) => {
+    const rows=await selectRows('paui139_closed_reply_action',new URLSearchParams({inquiry_id:`eq.${attempt.inquiry_id}`,select:'dispatch_operation',limit:'2'}),fetchImpl);
+    if(!Array.isArray(rows)||rows.length>1)throw Error('closed_reply_unavailable');
+    if(!rows.length||!rows[0].dispatch_operation)return;
+    if(rows[0].dispatch_operation!==attempt.operation_key)throw Error('closed_reply_changed');
+    await supabaseRequest('/rest/v1/rpc/paui139_finish_closed_reply_send',{
+        method:'POST',body:JSON.stringify({p_actor:attempt.actor_id,p_case:attempt.inquiry_id,p_operation:attempt.operation_key})
+    },fetchImpl);
+};
+const cancelPreparedReply = async ({ inquiryId, actorId, operationKey }, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !isUuid(actorId) || !/^[a-f0-9]{64}$/u.test(operationKey || '')) throw Error('invalid_mail_attempt');
+    const state=await supabaseRequest('/rest/v1/rpc/paui144_cancel_reply', {
+        method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_operation:operationKey})
+    },fetchImpl);
+    if (!['cancelled','unknown'].includes(state)) throw Error('mail_outcome_unknown');
+    return {state};
+};
+const preparedReplyStatus = async ({ inquiryId, actorId, operationKey }, fetchImpl = fetch) => {
+    if (!isUuid(inquiryId) || !isUuid(actorId) || !/^[a-f0-9]{64}$/u.test(operationKey || '')) throw Error('invalid_mail_attempt');
+    const state=await supabaseRequest('/rest/v1/rpc/paui144_reply_status', {
+        method:'POST',body:JSON.stringify({p_actor:actorId,p_case:inquiryId,p_operation:operationKey})
+    },fetchImpl);
+    if (!['reserved','started','cancelled','unknown'].includes(state)) throw Error('mail_outcome_unknown');
+    return {state};
+};
+const reconcileReply = async ({ inquiryId, actorId, lookupKey }, fetchImpl = fetch) => {
+    const inquiry=await getInquiry(inquiryId, fetchImpl);
+    const attempt = await readMailAttempt({ inquiryId, actorId, lookupKey }, fetchImpl);
+    if (!attempt) return { state: "unknown" };
+    const stored = await readMailResult(attempt, fetchImpl);
+    if (stored) {
+        if(inquiry.status==='closed')try{await releaseClosedReplyAfterReceipt(attempt,fetchImpl);}catch{return {...stored,readback_pending:true,action_resolution_pending:true};}
+        return finishAcceptedReply(attempt, stored, fetchImpl);
+    }
+    const proof = await matchSentAttempt(attempt, {
+        list: messageId => gmailJson("/messages?" + new URLSearchParams({ q: "in:sent rfc822msgid:" + messageId, maxResults: "2" }), {}, fetchImpl),
+        read: id => gmailMessage(id, fetchImpl),
+        normalize: normalizeMessage
+    });
+    if(proof.state!=='sent')return proof;
+    const recorded=await recordAcceptedMail(attempt,proof,fetchImpl);
+    if(inquiry.status==='closed')try{await releaseClosedReplyAfterReceipt(attempt,fetchImpl);}catch{return {...recorded,readback_pending:true,action_resolution_pending:true};}
+    return finishAcceptedReply(attempt,recorded,fetchImpl);
 };
 
 module.exports = { gmailJson, gmailMessage, getGlobalThreadLink, attachmentContentDisposition, caseReference, detectCandidatesFailIsolated, EMPTY_REPLY_ATTACHMENTS_HASH, findStandaloneDelivery, probeStandaloneDelivery, getAttachment, getAttachmentBinary, getBoundAttachmentVariantBinary, inspectExpiredEmptyStandalonePreview, linkIntakeFollowUp, managedReplyMetadata, manualLink, normalizeMessage, portalDocuments, productionE2eMessageId, reconcileEstimateSubmission, readIntakeReplyContext, replyContentPreview, replyContext, replyPreview, replyReferences, replySubject, restoreManagedOriginalFilenames, safeAttachmentFilename, sendReply, sendStandalone, standaloneContentPreview, standalonePreview, streamAttachmentResponse, syncCase, validGmailAttachmentReference, validGmailId };
 module.exports.mailboxProfile = mailboxProfile;
+module.exports.markMailHandled = markMailHandled;
+module.exports.resolveClosedReply = resolveClosedReply;
+module.exports.closeForRecontact = closeForRecontact;
+module.exports.syncRecontactCases = syncRecontactCases;
+module.exports.MAIL_BODY_PREVIEW_LIMIT = MAIL_BODY_PREVIEW_LIMIT;
 module.exports.verifyReplyPreview = verifyReplyPreview;
 module.exports.replyPreviewToken = replyPreviewToken;
 module.exports.verifyPreviewToken = verifyPreviewToken;
+module.exports.reconcileReply = reconcileReply;
+module.exports.cancelPreparedReply = cancelPreparedReply;
+module.exports.preparedReplyStatus = preparedReplyStatus;
+module.exports.sendNewCommercial = sendNewCommercial;
+module.exports.projectNewCommercialDelivery = projectNewCommercialDelivery;
+module.exports.verifyNewCommercialDelivery = verifyNewCommercialDelivery;
+module.exports.reconcileIntakeFollowUp = reconcileIntakeFollowUp;

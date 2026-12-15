@@ -19,7 +19,7 @@ function canRetryOriginal(error){
     || [408,429,502,504].includes(error.status);
 }
 // Shared by portal documents and mail attachments. Only separate money fields expire.
-export function createGallery({requestBlob,isCurrent,onPreviewClose}){
+export function createGallery({requestBlob,isCurrent,onPreviewClose,downloadUnsupported=false}){
   const id='asset-preview-'+(++serial),urls=new Set(),records=new Map();
   let epoch=0,active=true,entries=[],root,view,dialog,documentSource,observer,previewEpoch=0;
   const current=()=>active&&isCurrent();
@@ -69,26 +69,31 @@ export function createGallery({requestBlob,isCurrent,onPreviewClose}){
     },{root:null,rootMargin:'80px'});
     root.querySelectorAll('[data-material-key]').forEach(b=>observer.observe(b));
   }
-  async function openPreview(item){
+  async function openPreview(item,trigger){
     if(!current()||!item.asset_id)return;
     resetPrivacy();if(dialog?.open)dialog.close();
     const generation=epoch;
     dialog=document.createElement('dialog');dialog.id=id;dialog.className='pa-material-preview-dialog';dialog.dataset.externalMoneyGuard='true';
+    dialog.setAttribute('aria-labelledby',id+'-title');
     documentSource=item.source;
+    const header=document.createElement('header');header.className='pro-preview-header';
     const title=document.createElement('h3');title.id=id+'-title';title.textContent=item.filename;
     const body=document.createElement('div');body.id=id+'-body';body.className='preview-content';body.textContent='原本を取得中…';
     const controls=document.createElement('div');controls.className='preview-controls';
-    const close=document.createElement('button');close.textContent='閉じる';const opened=dialog;close.onclick=()=>opened.close();
-    opened.append(title,controls,body,close);document.body.append(opened);opened.showModal();
+    const close=document.createElement('button');close.type='button';close.textContent='閉じる';close.autofocus=true;const opened=dialog;close.onclick=()=>opened.close();
+    header.append(title,close);opened.append(header,controls,body);document.body.append(opened);opened.showModal();
     let renderId=0,page=1,zoom=1,pages=1;
     const alive=()=>current()&&epoch===generation&&opened.isConnected&&opened.open;
     opened.addEventListener('close',()=>{
       ++renderId;opened.remove();
       if(dialog!==opened)return;
       dialog=null;documentSource=null;
-      if(current())onPreviewClose?.(item);
+      if(current()){
+        trigger?.focus({preventScroll:true});
+        onPreviewClose?.(item);
+      }
     },{once:true});
-    if(!supported(item)){body.textContent=fileType(item)+' / 内容プレビュー非対応。原本の取得・ダウンロードは行いません。';return;}
+    if(!supported(item)&&!downloadUnsupported){body.textContent=fileType(item)+' / 内容プレビュー非対応。原本の取得・ダウンロードは行いません。';return;}
     async function renderOriginal(){
       if(!alive())return;
       controls.replaceChildren();
@@ -113,6 +118,7 @@ export function createGallery({requestBlob,isCurrent,onPreviewClose}){
         download.textContent='原本をダウンロード';
         download.href=record.url;
         download.download=item.filename;
+        if(!supported(item)){body.textContent=fileType(item)+' / プレビューに対応していません。原本をダウンロードできます。';controls.append(download);return;}
         if(item.mime_type!=='application/pdf'){
           const img=document.createElement('img');img.src=record.url;img.alt=item.filename;
           await img.decode();if(!alive())return;
@@ -141,9 +147,14 @@ export function createGallery({requestBlob,isCurrent,onPreviewClose}){
   }
   function mount(target,items,{compact=false,showSource=false}={}){
     root=target;entries=items;
-    root.innerHTML=items.map(d=>`<article class="material-card ${compact?'attachment-card':''}"><button class="material-thumb" data-material-key="${escape(d.key)}" aria-label="${escape(d.filename)} の拡大プレビュー" ${d.asset_id?'':'disabled'}><span class="thumb-lock">${d.asset_id?'必要時に原本を取得':'原本未登録'}</span></button><div class="material-meta"><div class="material-name">${escape(d.title||d.filename)}</div>${compact?'':`<div class="material-info">${d.filename!==d.title?escape(d.filename)+'<br>':''}更新 ${escape(d.updated_at?new Date(d.updated_at).toLocaleString('ja-JP'):'未提供')}<br>版 ${escape(d.version_label)}<br>公開区分 ${escape(d.access_scope||'未取得（既存ACLで制御）')}<br>所有者 ${escape(publicScope(d.owner_kind))}</div>`}<div class="material-badges"><span class="tiny neutral">${escape(fileType(d))}</span>${Number.isFinite(Number(d.size))&&d.size!=null?'<span class="tiny neutral">'+Math.ceil(Number(d.size)/1024)+' KB</span>':''}${compact?'':'<span class="tiny neutral">'+escape(d.change)+'</span>'}</div>${(d.versions||[]).length>1?'<details class="material-info"><summary>版履歴 '+d.versions.length+'件</summary>'+d.versions.map(v=>`<div>版 ${escape(v.version_label||'未提供')} / ${escape(v.created_at||'日付未提供')}</div>`).join('')+'</details>':''}</div></article>`).join('')||'<div class="empty-state">取得済み資料はありません</div>';
+    root.innerHTML=items.map(d=>`<article class="material-card ${compact?'attachment-card':''}"><button class="material-thumb" data-material-key="${escape(d.key)}" aria-label="${escape(d.filename)} の拡大プレビュー" ${d.asset_id?'':'disabled'}><span class="thumb-lock">${d.asset_id?'プレビューを準備中…':'原本未登録'}</span></button><div class="material-meta"><div class="material-name">${escape(d.title||d.filename)}</div>${compact?'':`<div class="material-info">${d.filename!==d.title?escape(d.filename)+'<br>':''}更新 ${escape(d.updated_at?new Date(d.updated_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}):'未提供')}<br>版 ${escape(d.version_label)}<br>公開区分 ${escape(d.access_scope||'未確認（閲覧時に権限を確認）')}<br>所有者 ${escape(publicScope(d.owner_kind))}</div>`}<div class="material-badges"><span class="tiny neutral">${escape(fileType(d))}</span>${Number.isFinite(Number(d.size))&&d.size!=null?'<span class="tiny neutral">'+Math.ceil(Number(d.size)/1024)+' KB</span>':''}${compact?'':'<span class="tiny neutral">'+escape(d.change)+'</span>'}</div>${(d.versions||[]).length>1?'<details class="material-info"><summary>版履歴 '+d.versions.length+'件</summary>'+d.versions.map(v=>`<div>版 ${escape(v.version_label||'未提供')} / ${escape(v.created_at||'日付未提供')}</div>`).join('')+'</details>':''}</div></article>`).join('')||'<div class="empty-state">取得済み資料はありません</div>';
     root.querySelectorAll('.material-card').forEach((card,index)=>{
       const item=items[index];card.querySelector('.material-name').title=item.filename;
+      if(item.asset_kind==='archive'){
+        const meta=card.querySelector('.material-info'),details=document.createElement('details');
+        const summary=document.createElement('summary');summary.textContent='ファイルの詳細';
+        meta.replaceWith(details);details.append(summary,meta);
+      }
       if(showSource){
         const source=document.createElement('div');source.className='attachment-source';
         const at=item.source_at&&Number.isFinite(Date.parse(item.source_at))?new Date(item.source_at).toLocaleString('ja-JP'):'日時未提供';
@@ -152,7 +163,7 @@ export function createGallery({requestBlob,isCurrent,onPreviewClose}){
         const ref=document.createElement('span');ref.className='attachment-source-ref';ref.textContent='メールID '+item.message_id;source.append(ref);card.querySelector('.material-meta').append(source);
       }
     });
-    root.querySelectorAll('[data-material-key]').forEach(b=>b.onclick=()=>{const item=entries.find(d=>d.key===b.dataset.materialKey);if(item)openPreview(item);});scheduleThumbs();
+    root.querySelectorAll('[data-material-key]').forEach(b=>b.onclick=()=>{const item=entries.find(d=>d.key===b.dataset.materialKey);if(item)openPreview(item,b);});scheduleThumbs();
   }
   function dispose(){
     active=false;++epoch;++previewEpoch;observer?.disconnect();if(view){view.clear();view=null;}if(dialog?.open)dialog.close();for(const url of urls)URL.revokeObjectURL(url);urls.clear();records.clear();root=null;entries=[];

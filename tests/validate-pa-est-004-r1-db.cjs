@@ -142,6 +142,26 @@ async function acceptedChangeOrder() {
       p_operation: crypto.randomUUID(), p_delta_minor: -1000, p_reason: 'owner corrected prepayment amount before billing'
     });
     assert.ok(adjustment.id);
+    if(process.env.PAUI133_LEGACY_SETTLEMENT_REVIEW){
+      const held=await call(db,'pa_v5_confirm_fulfillment_and_settlement',{
+        p_actor:actorId,p_case:inquiryId,p_expected_revision:3,p_operation:crypto.randomUUID(),
+        p_amount_minor:125000,p_unresolved:true,p_evidence:{source:'synthetic legacy hold'}
+      });
+      assert.equal(held.settlement_state,'difference_review');assert.equal(held.unresolved_changes,true);
+      const oldState=(await db.query('select * from pa_case_commercial_state where inquiry_id=$1',[inquiryId])).rows[0];
+      const oldPayments=(await db.query('select * from pa_payment_records where inquiry_id=$1',[inquiryId])).rows;
+      await db.exec("alter table pa_inquiries add column case_type text default 'PA_EVENT'");
+      await db.exec(read('20261210191538_paui133_payment_basis.sql'));
+      const chosen=(await db.query('select document_id,amount_minor from pa_estimate_revisions where id=$1',[issue.id])).rows[0];
+      const selection=await call(db,'paui133_select_payment_basis',{p_actor:actorId,p_case:inquiryId,p_expected_revision:0,p_operation:crypto.randomUUID(),p_source_kind:'estimate',p_source_id:issue.id,p_expected_document:chosen.document_id,p_expected_amount:chosen.amount_minor,p_carry_confirmation:false});
+      assert.equal(selection.status,'review');
+      await call(db,'paui133_confirm_payment',{p_actor:actorId,p_case:inquiryId,p_expected_revision:1,p_operation:crypto.randomUUID(),p_method:'cash',p_payment_date:null,p_review_reason:'合成の入金記録を確認'});
+      await assert.rejects(call(db,'paui133_close_business_case',{p_actor:actorId,p_case:inquiryId,p_expected_revision:2,p_operation:crypto.randomUUID(),p_business_outcome:'completed',p_no_payment_reason:null}),/unresolved_change_orders/u);
+      assert.deepEqual((await db.query('select * from pa_case_commercial_state where inquiry_id=$1',[inquiryId])).rows[0],oldState);
+      assert.deepEqual((await db.query('select * from pa_payment_records where inquiry_id=$1',[inquiryId])).rows,oldPayments);
+      assert.notEqual((await db.query('select status from pa_inquiries where id=$1',[inquiryId])).rows[0].status,'closed');
+      console.log('PAUI-133 legacy settlement hold survives and blocks completion: PASS');return;
+    }
     const settled = await call(db, 'pa_v5_confirm_fulfillment_and_settlement', {
       p_actor: actorId, p_case: inquiryId, p_expected_revision: 3, p_operation: crypto.randomUUID(),
       p_amount_minor: 125000, p_unresolved: false, p_evidence: { source: 'owner_fixture_review' }
@@ -164,6 +184,22 @@ async function acceptedChangeOrder() {
     const applied = (await db.query('select billing_id from public.pa_payment_records where id=$1', [prepayment.id])).rows[0];
     assert.equal(applied.billing_id, billing.id, 'prepayment is atomically bound when billing is created');
     assert.equal((await db.query('select billing_id from public.pa_payment_adjustments where id=$1', [adjustment.id])).rows[0].billing_id, null, 'append-only prepayment correction is not rewritten');
+    if(process.env.PAUI133_GUARD_BEFORE_CLOSE){
+      await db.exec("alter table pa_inquiries add column case_type text default 'PA_EVENT'");
+      await db.exec(read('20261210191538_paui133_payment_basis.sql'));
+      const before={payments:(await db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[inquiryId])).rows,
+        corrections:(await db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[inquiryId])).rows,
+        bill:(await db.query('select * from pa_billings where id=$1',[billing.id])).rows[0]};
+      await assert.rejects(call(db,'pa_v5_payment_and_close',{
+        p_actor:actorId,p_case:inquiryId,p_billing:billing.id,p_expected_revision:4,p_operation:crypto.randomUUID(),
+        p_payment_date:null,p_new_payment_minor:0,p_method:null,p_memo:'synthetic legacy attempt'
+      }),/business_completion_required/u);
+      assert.deepEqual((await db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[inquiryId])).rows,before.payments);
+      assert.deepEqual((await db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[inquiryId])).rows,before.corrections);
+      assert.deepEqual((await db.query('select * from pa_billings where id=$1',[billing.id])).rows[0],before.bill);
+      assert.notEqual((await db.query('select status from pa_inquiries where id=$1',[inquiryId])).rows[0].status,'closed');
+      console.log('PAUI-133 legacy V5 close rollback preserves payment history: PASS');return;
+    }
     const closeOperation = crypto.randomUUID();
     const closed = await call(db, 'pa_v5_payment_and_close', {
       p_actor: actorId, p_case: inquiryId, p_billing: billing.id, p_expected_revision: 4, p_operation: closeOperation,
@@ -174,6 +210,22 @@ async function acceptedChangeOrder() {
       p_actor: actorId, p_case: inquiryId, p_billing: billing.id, p_expected_revision: 4, p_operation: closeOperation,
       p_payment_date: null, p_new_payment_minor: 0, p_method: null, p_memo: 'full prepayment and fulfillment verified'
     })).already_committed, true);
+    const oldPayments=(await db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[inquiryId])).rows;
+    const oldCorrections=(await db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[inquiryId])).rows;
+    const oldBilling=(await db.query('select * from pa_billings where id=$1',[billing.id])).rows[0];
+    const oldContract=(await db.query('select * from pa_contracts where id=$1',[offer])).rows[0];
+    await db.exec("alter table pa_inquiries add column case_type text default 'PA_EVENT'");
+    await db.exec(read('20261210191538_paui133_payment_basis.sql'));
+    assert.deepEqual((await db.query('select * from pa_payment_records where inquiry_id=$1 order by id',[inquiryId])).rows,oldPayments);
+    assert.deepEqual((await db.query('select * from pa_payment_adjustments where inquiry_id=$1 order by id',[inquiryId])).rows,oldCorrections);
+    assert.deepEqual((await db.query('select * from pa_billings where id=$1',[billing.id])).rows[0],oldBilling);
+    assert.deepEqual((await db.query('select * from pa_contracts where id=$1',[offer])).rows[0],oldContract);
+    const selected=(await db.query('select public.paui133_select_payment_basis($1,$2,0,$3,$4,$5,$6,$7,false) result',
+      [actorId,inquiryId,crypto.randomUUID(),'invoice',billing.id,invoiceDocument,125000])).rows[0].result;
+    assert.equal(selected.status,'review','migrated historical payment requires explicit review');
+    await assert.rejects(db.query('select public.paui133_confirm_payment($1,$2,1,$3,$4,null,null)',
+      [actorId,inquiryId,crypto.randomUUID(),'bank_transfer']),/payment_confirmation_review_required/);
+    console.log('PAUI-133 historical corrected prepayment, billing and contract survive migration: PASS');
     await db.exec('set role anon');
     try {
       await assert.rejects(db.query("select public.pa_v5_record_prepayment($1,$2,$3,$4,$5,$6,$7)", [
@@ -186,5 +238,9 @@ async function acceptedChangeOrder() {
 (async () => {
   await recoveryAndReminder();
   await acceptedChangeOrder();
-  console.log('PASS PA-EST-004R1 DB: recovery, reminder, accepted-contract-safe change, corrected full prepayment, atomic billing bind and close');
+  console.log(process.env.PAUI133_LEGACY_SETTLEMENT_REVIEW
+    ? 'PASS PA-EST-004R1 DB: legacy settlement hold retained'
+    : process.env.PAUI133_GUARD_BEFORE_CLOSE
+    ? 'PASS PA-EST-004R1 DB: recovery, reminder, corrected prepayment and blocked legacy close'
+    : 'PASS PA-EST-004R1 DB: recovery, reminder, accepted-contract-safe change, corrected full prepayment, atomic billing bind and close');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -11,6 +11,14 @@ check('Missing attention is unknown, never marked read',()=>assert.equal(attenti
 check('Selecting/reading does not mutate attention',()=>{const before=JSON.stringify(rows);reviewCounts(rows);filterCases(rows,{review:'unread'});assert.equal(JSON.stringify(rows),before);});
 check('Year/type/state/current_step filters',()=>assert.equal(filterCases(rows,{year:'2026',type:'PA_EVENT',status:'needs_confirmation',step:'5'}).length,1));
 check('Saved formal authority projection only',()=>assert.equal(displayStatus(rows[1]),'formal_order_confirmed'));
+check('Legacy booking dates do not indicate formal customer acceptance',()=>{
+ const legacy={...rows[1],progress:{booking_confirmed_on:'2026-10-18',estimate_approved_on:'2026-10-17'}};
+ assert.equal(displayStatus(legacy),'legacy_order_review');
+ assert.equal(displayStatus({...legacy,status:'on_hold'}),'on_hold');
+ assert.equal(displayStatus({...legacy,status:'formal_order_confirmed',progress:{...legacy.progress,is_on_hold:true}}),'on_hold');
+ assert.equal(displayStatus({...legacy,status:'closed'}),'closed');
+ assert.equal(displayStatus({...legacy,progress:{...legacy.progress,formal_contract_id:'existing'}}),'formal_order_confirmed');
+});
 check('Terminal cases do not gain formal confirmation',()=>assert.equal(displayStatus({...rows[1],status:'cancelled'}),'cancelled'));
 check('URL expiry/revocation/answer states distinct',()=>{assert.equal(scheduleState({revoked_at:'2026-01-01'}),'失効');assert.equal(scheduleState({expires_at:'2026-01-01'},Date.parse('2026-10-12')),'期限切れ');assert.equal(scheduleState({answered_at:'2026-01-01',expires_at:'2027-01-01'},Date.parse('2026-10-12')),'回答済み');});
 check('Expired answered URL retains the answer and missing expiry does not imply active',()=>{
@@ -35,6 +43,17 @@ check('Only recorded close/decline/cancellation/completion excluded',()=>{
  assert.equal(filterCases(terminal).length,0);assert.equal(filterCases(terminal,{review:'completed'}).length,5);assert.equal(filterCases(terminal,{review:'all'}).length,5);
 });
 check('Paid/settled alone never invents completion',()=>assert.equal(filterCases([{status:'schedule_confirmed',commercial:{settlement_state:'confirmed',balance:0},progress:{current_step:14}}]).length,1));
+check('Closed and cancelled cases with payment follow-up remain actionable',()=>{
+ const closed={status:'closed',commercialSummary:{payment_status:'review'},attentionLoaded:true,attention:{attention_state:'handled'}};
+ const cancelled={status:'cancelled',commercialSummary:{payment_status:'unconfirmed'},attentionLoaded:true,attention:{attention_state:'none'}};
+ assert.equal(filterCases([closed,cancelled],{review:'active'}).length,2);
+ assert.equal(filterCases([closed,cancelled],{review:'action'}).length,2);
+ assert.equal(reviewCounts([closed,cancelled]).needsReview,2);
+ assert.equal(filterCases([{...closed,commercialSummary:{payment_status:'confirmed'}}],{review:'active'}).length,0);
+ const unknown={status:'closed',case_type:'PA_EVENT',paymentSummaryFailed:true};
+ assert.equal(filterCases([unknown],{review:'action'}).length,1);
+ assert.equal(filterCases([{...unknown,status:'new'}],{review:'action'}).length,0);
+});
 check('Display filter preserves dates, attention and all source rows',()=>{
  const source=[...rows,{id:'closed',status:'closed',attentionLoaded:true,attention:{attention_state:'new_customer_reply'}}],before=JSON.stringify(source);
  for(const review of ['active','action','all','completed'])filterCases(source,{review});assert.equal(JSON.stringify(source),before);assert.equal(reviewCounts(source).needsReview,2);

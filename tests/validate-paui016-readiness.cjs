@@ -12,6 +12,12 @@ try{
  const unknown=crypto.randomUUID();await f.db.query("insert into pa_commercial_outbox(id,inquiry_id,operation_id,job_kind,aggregate_id,state,recipient,subject,body_text,reply_binding,attachment_ids) values($1,$2,$3,'confirmation',$4,'unknown','fixture@example.invalid','Fixture','Fixture','{}','{}')",[unknown,f.otherId,crypto.randomUUID(),crypto.randomUUID()]);
  const unknownRow=JSON.stringify((await f.db.query('select * from pa_commercial_outbox where id=$1',[unknown])).rows[0]);
  await check('Missing estimate stops preparation without creating a quote',async()=>{await assert.rejects(f.service.confirmationPreview({case_id:f.inquiryId,confirmation_mode:MODE},f.actor),/estimate_not_found/);});
+ await check('Missing estimate also blocks legacy preview without issuing or sending',async()=>{
+  for(const mode of [undefined,'LEGACY'])await assert.rejects(f.service.confirmationPreview({case_id:f.inquiryId,confirmation_mode:mode},f.actor),/estimate_not_found/);
+  assert.equal((await f.db.query('select count(*)::int n from pa_contract_offers where inquiry_id=$1',[f.inquiryId])).rows[0].n,0);
+  assert.equal((await f.db.query('select count(*)::int n from pa_commercial_outbox where inquiry_id=$1',[f.inquiryId])).rows[0].n,0);
+  assert.equal(f.state.sendCount,0);
+ });
  const e=await f.service.issueEstimate({case_id:f.inquiryId,expected_revision:0,expected_current:null,operation_id:crypto.randomUUID(),document_id:crypto.randomUUID(),filename:'anonymous-estimate-20261101.pdf',content_base64:f.quote.toString('base64'),sha256:sha(f.quote),amount_minor:110000,currency:'JPY',tax_basis:'tax_included',conditions:{source:'anonymous fixture only'},source_kind:'managed_send',source_sent_at:null,body:'Fixture',cc_addresses:[],confirmation_mode:MODE},f.actor);
  assert.equal(e.outbox_id,null);
  const count=async()=>JSON.stringify((await f.db.query("select (select count(*) from pa_contract_offers) offers,(select count(*) from pa_contract_tokens) tokens,(select count(*) from pa_commercial_outbox) outbox,(select count(*) from pa_contracts) contracts")).rows);

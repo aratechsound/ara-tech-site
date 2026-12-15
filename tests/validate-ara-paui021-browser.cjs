@@ -64,6 +64,9 @@ const root=path.resolve(__dirname,'..');
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX8sAAAAASUVORK5CYII=','base64');
   const reads=[];
   let transientReads=0;
+  let holdOfferRead=false,releaseOfferRead,offerReadStarted;
+  const offerGate=new Promise(resolve=>{releaseOfferRead=resolve;});
+  const offerStarted=new Promise(resolve=>{offerReadStarted=resolve;});
   let releasePayments,releaseCommercial,releaseMaterials,failOtherMaterials;
   const paymentsPending=new Promise(resolve=>{releasePayments=resolve;});
   const commercialPending=new Promise(resolve=>{releaseCommercial=resolve;});
@@ -73,6 +76,7 @@ const root=path.resolve(__dirname,'..');
   await page.route('**/api/pa-workspace-read?**',async r=>{
    const p=new URL(r.request().url()).searchParams.get('path');let value=[];
    reads.push({path:p,method:r.request().method()});
+   if(holdOfferRead&&p==='/data/desk-commercial-case/'+C){offerReadStarted();await offerGate;}
    if(p==='/data/cases')value={cases:[
     {id:C,event_name:'Fixture Event',inquiry_number:'PA-20261002-00015',status:'new'},
     {id:D,event_name:'Other Fixture Event',inquiry_number:'PA-20261002-00016',status:'new'}
@@ -108,7 +112,8 @@ const root=path.resolve(__dirname,'..');
    r.fulfill({contentType:'application/json',body:JSON.stringify({ok:true,result:value})});
   });
   await page.reload();await page.locator('[data-case="'+C+'"]').click();
-  await page.getByRole('button',{name:'見積・受注',exact:true}).click();
+  await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
+  await page.getByText('見積・正式受注の履歴',{exact:true}).click();
   await page.getByText('Fixture sent estimate',{exact:true}).waitFor();
   assert((await page.locator('#detail-card').innerText()).includes('宛先 fixture@example.invalid'));
   assert.deepEqual(errors,[]);
@@ -120,11 +125,21 @@ const root=path.resolve(__dirname,'..');
   assert(body.length>650);assert.equal(body.display,'block');assert.equal(body.overflow,'visible');
   assert.equal(await page.locator('[data-quoted-body]').count(),1);
   assert.deepEqual(errors,[]);console.log('PASS fetched full body visibly expands beyond three-line excerpt and separates quotation');
+  holdOfferRead=true;
   await page.locator('[data-tab="documents"]').click();
   const materialSearch=page.getByRole('searchbox',{name:'資料名で検索'});
   await materialSearch.fill('現場');
+  await offerStarted;
+  const offerDone=page.waitForResponse(r=>new URL(r.url()).searchParams.get('path')==='/data/desk-commercial-case/'+C);
+  releaseOfferRead();await offerDone;
   releaseMaterials();
-  await page.getByRole('button',{name:'現場写真.png の拡大プレビュー',exact:true}).click();
+  const trigger=page.getByRole('button',{name:'現場写真.png の拡大プレビュー',exact:true});await trigger.waitFor();
+  await page.evaluate(()=>{const spacer=document.createElement('div');spacer.style.height='1200px';spacer.dataset.fixtureScrollSpacer='true';document.querySelector('#material-grid').before(spacer);});
+  await trigger.scrollIntoViewIfNeeded();
+  const positionBefore=await trigger.boundingBox();
+  const scrollBefore=await trigger.evaluate(node=>{const out=[];for(let parent=node.parentElement;parent;parent=parent.parentElement)if(parent.scrollHeight>parent.clientHeight+1&&parent.scrollTop>0)out.push({id:parent.id,top:parent.scrollTop});return out;});
+  assert(scrollBefore.length>0,'Fixture must create an actually scrolled ancestor');
+  await trigger.click();
   await downloadLink.waitFor();
   const imageReads=reads.filter(e=>e.path.endsWith('/fixture-png')).length;
   releasePayments();
@@ -132,9 +147,10 @@ const root=path.resolve(__dirname,'..');
     .some(row=>row.querySelector('span')?.textContent==='入金'&&row.querySelector('b')?.textContent==='0記録'));
   assert.equal(await downloadLink.isVisible(),true,'An unrelated case response keeps the active material preview open');
   assert.equal(reads.filter(e=>e.path.endsWith('/fixture-png')).length,imageReads,'Unrelated case data does not re-fetch the visible original');
+  const commercialRead=page.waitForResponse(response=>
+    new URL(response.url()).searchParams.get('path')==='/data/commercial/'+C);
   releaseCommercial();
-  await page.waitForFunction(()=>[...document.querySelectorAll('#inspector .label-pair')]
-    .some(row=>row.querySelector('span')?.textContent==='見積'&&row.querySelector('b')?.textContent==='保存済み記録なし'));
+  assert.equal((await commercialRead).status(),200);
   assert.equal(await downloadLink.isVisible(),true,'The commercial index must keep the portal original open');
   const [imageDownload]=await Promise.all([page.waitForEvent('download'),downloadLink.click()]);
   assert.equal(imageDownload.suggestedFilename(),'現場写真.png');
@@ -142,6 +158,9 @@ const root=path.resolve(__dirname,'..');
   assert.equal(reads.filter(e=>e.path.endsWith('/fixture-png')).length,imageReads,'Save reuses the inspected bytes');
   await page.keyboard.press('Escape');
   await page.getByText('商務原本の索引を取得中…',{exact:true}).waitFor({state:'hidden'});
+  const positionAfter=await trigger.boundingBox();
+  assert(Math.abs(positionAfter.y-positionBefore.y)<=2,'Closing the original should preserve the viewed item position');
+  await page.evaluate(()=>document.querySelector('[data-fixture-scroll-spacer]')?.remove());
   assert.equal(await materialSearch.inputValue(),'現場','Applying the pending index retains the search term');
   assert.equal(await page.getByRole('button',{name:'現場写真.png の拡大プレビュー',exact:true}).evaluate(node=>document.activeElement===node),true);
   await materialSearch.clear();

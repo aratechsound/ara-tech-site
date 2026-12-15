@@ -70,6 +70,7 @@ assert.equal(normalized.first_form_data.contact_phone, "080-0000-0000");
 
 assert.throws(() => api.normalizeInquiry({ ...validInquiry, event_date: "" }), api.ValidationError);
 assert.throws(() => api.normalizeInquiry({ ...validInquiry, contact_email: "invalid" }), api.ValidationError);
+assert.throws(() => api.normalizeInquiry({ ...validInquiry, contact_email: "" }), api.ValidationError);
 assert.throws(() => api.normalizeInquiry({ ...validInquiry, website: "https://spam.example" }), api.ValidationError);
 assert.throws(() => api.normalizeInquiry({ ...validInquiry, submission_key: "not-a-uuid" }), api.ValidationError);
 

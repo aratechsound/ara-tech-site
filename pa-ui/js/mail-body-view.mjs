@@ -1,7 +1,7 @@
 import {fullBody,savedExcerpt} from './mail-model.mjs';
 
 // Private session memory only. Keys bind case and message; no storage or HTML mount.
-export function createMailBodyView({request,isAuthenticated,limit=2}) {
+export function createMailBodyView({request,downloadOriginal,isAuthenticated,limit=2}) {
   const cache=new Map();let generation=0,active=0,queue=[],observer=null;
   const key=(id,row,delivery)=>JSON.stringify(row?[id,'mail',row.gmail_message_id]:[id,'delivery',delivery.id]);
   function pump(){
@@ -40,6 +40,18 @@ export function createMailBodyView({request,isAuthenticated,limit=2}) {
     const fallbackParts=fallback?.trim()?fullBody(savedDelivery):null;
     const quoted=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('pre');
     quoted.dataset.quotedBody='true';summary.textContent='引用部分';quoted.append(summary,text);body.after(quoted);
+    const partial=document.createElement('div'),notice=document.createElement('span'),original=document.createElement('button');
+    partial.className='hint';partial.hidden=true;partial.setAttribute('role','status');
+    original.type='button';original.className='lightbtn';original.textContent='Gmail原本を保存（.eml）';
+    partial.append(notice,original);button.after(partial);
+    original.onclick=async()=>{
+      if(!valid()||!row)return;
+      original.disabled=true;
+      try{await downloadOriginal(id,row,valid);}
+      catch(error){if(valid())notice.textContent=error.status===413?'原本が保存上限を超えています。Gmailで確認してください。':
+        '原本を取得できませんでした。再試行できます。';}
+      finally{if(valid())original.disabled=false;}
+    };
     quoted.addEventListener('toggle',()=>{if(!quoted.hidden)entry.quoteOpen=quoted.open;});
     function draw(){
       if(!valid()||!container.isConnected)return;
@@ -53,10 +65,12 @@ export function createMailBodyView({request,isAuthenticated,limit=2}) {
         ?'認証・ACL拒否 / '+entry.error.status+' / 本文を取得できません':'本文の取得に失敗しました / 再取得できます';
       else body.textContent=displayText(storedPreview||entry.preview)||
         (parts?(parts.empty?'取得成功 / 空本文':'プレビュー対象の本文なし'):busy?'本文を取得中…':'表示時に本文を取得します…');
-      button.textContent=busy?'本文を取得中…':failed?'本文を再取得':expanded?'閉じる':'全文を表示';
+      button.textContent=busy?'本文を取得中…':failed?'本文を再取得':expanded?'閉じる':parts?.partial?'本文の表示範囲を開く':'全文を表示';
       button.disabled=busy;
       button.hidden=Boolean(parts?.empty);
       button.setAttribute('aria-expanded',String(Boolean(expanded)));
+      partial.hidden=!(row&&entry.parts?.partial);
+      notice.textContent='本文の一部を省略しています。 ';
       text.textContent=expanded?displayText(parts.quoted):'';
       quoted.hidden=!(expanded&&parts.quoted);quoted.open=!quoted.hidden&&entry.quoteOpen;
     }

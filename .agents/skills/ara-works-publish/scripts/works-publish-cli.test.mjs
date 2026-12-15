@@ -5,7 +5,7 @@ import { mkdtempSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { imageSignature, isPublished, imageAllowed, imageOmitted, publishWithRuntime } from './works-publish-cli.mjs';
+import { imageSignature, isPublished, imageAllowed, publishWithRuntime } from './works-publish-cli.mjs';
 const sha='a'.repeat(64);
 const base={id:99,is_published:false,publication_review_status:'publication_pending_approval',candidate_hash:sha,flyer_path:'flyers/x.jpg',image_usage_status:'confirmed',use_image_on_public_page:true,public_image_sha256:sha,image_publication_confirmed_at:'now',image_publication_confirmed_by:'uid'};
 const cli=fileURLToPath(new URL('./works-publish-cli.mjs',import.meta.url));
@@ -23,11 +23,11 @@ test('image verification requires confirmed and storage SHA',()=>{
  assert.equal(imageAllowed({...base,public_image_sha256:'wrong'}),false);
  assert.equal(imageAllowed({...base,use_image_on_public_page:false}),false);
 });
-test('explicit omission is allowed but not confused with confirmed image',()=>{
- const p={...base,use_image_on_public_page:false,image_usage_status:'not_permitted'};
- assert.equal(imageOmitted(p),true);assert.equal(imageAllowed(p),false);
- assert.equal(imageOmitted(base),false);
+test('unknown permission is accepted and restrictions are respected',()=>{
+ assert.equal(imageAllowed({...base,image_usage_status:'unknown'}),true);
+ assert.equal(imageAllowed({...base,image_usage_status:'not_permitted'}),false);
 });
+
 test('JPEG signature check',()=>{const b=Buffer.alloc(32);b[0]=255;b[1]=216;b[2]=255;assert.equal(imageSignature(b,'image/jpeg'),true);assert.equal(imageSignature(b,'image/png'),false);});
 test('PNG signature check',()=>{const b=Buffer.alloc(32);Buffer.from([137,80,78,71,13,10,26,10]).copy(b);assert.equal(imageSignature(b,'image/png'),true);});
 test('WebP signature check',()=>{const b=Buffer.alloc(32);b.write('RIFF',0);b.write('WEBP',8);assert.equal(imageSignature(b,'image/webp'),true);});

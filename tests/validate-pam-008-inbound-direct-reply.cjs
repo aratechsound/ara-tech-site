@@ -49,6 +49,7 @@ const thread = { messages: [outbound, selected, newest] };
 const events = { sends: [], providerCalls: 0 };
 const inquiry = { id: inquiryId, inquiry_number: "PA-20260908-00001", case_type: "PA_EVENT", email: "reply@example.invalid" };
 let indexMode = "known";
+let attention = null;
 const fetchFixture = async (url, options = {}) => {
     const target = new URL(url);
     if (target.hostname === "oauth2.googleapis.com") return json({ access_token: "fixture-token" });
@@ -67,6 +68,12 @@ const fetchFixture = async (url, options = {}) => {
         return json([{ inquiry_id: inquiryId, gmail_thread_id: threadId, conversation_role: "primary_conversation" }]);
     }
     if (target.pathname.endsWith("/pa_inquiries")) return json([inquiry]);
+    if (target.pathname.endsWith('/pa_case_mail_attention')) {
+        if (!options.method || options.method === 'GET') return json(attention ? [attention] : []);
+        if (options.method === 'POST') { if (attention) return json([]); attention = JSON.parse(options.body); return json([attention]); }
+        if (options.method === 'PATCH') { if (!attention || target.searchParams.get('updated_at') !== 'eq.' + attention.updated_at) return json([]); Object.assign(attention,JSON.parse(options.body)); return json([attention]); }
+    }
+    if ((options.method || "GET") === "GET" && target.pathname.endsWith("/pa_case_progress")) return json([]);
     if (target.pathname.endsWith("/pa_gmail_message_index") && (options.method || "GET") === "GET") {
         const ids = (target.searchParams.get("gmail_message_id") || "").slice(4, -1).split(",");
         return json(indexMode === "unknown" ? [] : ids.map(id => ({ gmail_message_id: id, gmail_thread_id: threadId,

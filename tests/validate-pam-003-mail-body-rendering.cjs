@@ -28,6 +28,30 @@ const message = gmail.normalizeMessage({
 assert.match(message.body_text, /\r\n\r\n/u, "text/plain CRLF must survive MIME normalization");
 assert.match(message.body_html, /<strong>/u, "text/html must be available to the client renderer");
 assert.match(message.body_html, /<script>/u, "HTML is sanitized at the browser rendering boundary, not trusted by the API");
+const textPart=(value,mimeType="text/plain",other={})=>({mimeType,body:{data:base64Url(value)},...other});
+const multipart=gmail.normalizeMessage({payload:{mimeType:"multipart/mixed",parts:[
+    {mimeType:"multipart/alternative",parts:[
+        textPart("OLDER PLAIN"),
+        textPart("MAIN BODY"),
+        {mimeType:"multipart/related",headers:[{name:"Content-Type",value:'multipart/related; start="<body>"'}],parts:[
+            textPart("UNNAMED INLINE TEXT","text/plain",{headers:[{name:"Content-ID",value:"<inline>"}]}),
+            textPart("<p>MAIN HTML</p>","text/html",{headers:[{name:"Content-ID",value:"<body>"}]})
+        ]}
+    ]},
+    textPart("NAMED TEXT ATTACHMENT","text/plain",{partId:"1",filename:"添付.txt"}),
+    textPart("NAMED HTML ATTACHMENT","text/html",{partId:"2",filename:"添付.html"}),
+    {mimeType:"message/rfc822",parts:[textPart("FORWARDED ATTACHMENT BODY")]}
+]}});
+assert.equal(multipart.body_text,"MAIN BODY");
+assert.equal(multipart.body_html,"<p>MAIN HTML</p>");
+assert.deepEqual(multipart.attachments.map(item=>item.filename),["添付.txt","添付.html"]);
+const oversized=gmail.normalizeMessage({payload:{mimeType:"multipart/alternative",parts:[
+    textPart("文".repeat(49999)+"😀末尾"),textPart("<p>"+"文".repeat(50000)+"末尾</p>","text/html")
+]}});
+assert.equal(oversized.body_text.length,49999);
+assert.equal(oversized.body_text_truncated,true);
+assert.equal(oversized.body_html_truncated,true);
+assert.equal(gmail.normalizeMessage({payload:textPart("文".repeat(50000))}).body_text_truncated,false);
 assert.match(client, /EMAIL_HTML_ALLOWED_TAGS/u);
 assert.match(client, /EMAIL_HTML_DROPPED_TAGS/u);
 assert.match(client, /"script"/u);

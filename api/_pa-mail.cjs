@@ -169,9 +169,26 @@ const buildCustomerHtml = (body) => {
         ? LINE_GUIDE_WITH_REFERENCE
         : LINE_GUIDE_WITHOUT_REFERENCE;
     const content = stripTrailingBlock(normalized, footerText);
+    const formatLine = (line) => {
+        const match = /^(機材レンタル)?確認ページ：(.+)$/u.exec(line);
+        const marker = match?.[2];
+        if (!marker) return linkifyHtmlLine(line);
+        let href;
+        if (marker === "発行時に正式URLが入ります") href = "#formal-order-customer-preview";
+        else {
+            try {
+                const origin = new URL(process.env.PA_PUBLIC_ORIGIN || SITE_URL).origin;
+                const url = new URL(marker);
+                if (url.origin === origin && url.protocol === "https:" && url.pathname === "/pa-contract.html"
+                    && !url.search && /^#[a-f0-9]{64}$/u.test(url.hash)) href = url.href;
+            } catch { /* Keep the existing text presentation for any other URL. */ }
+        }
+        if (!href) return linkifyHtmlLine(line);
+        return `<a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 18px;border-radius:8px;background:#006fd6;color:#fff;font-weight:700;text-decoration:none;">${match[1]?'機材レンタル契約の内容を確認する':'正式受注の内容を確認する'}</a>`;
+    };
     const contentHtml = content
         .split(/\n{2,}/gu)
-        .map((paragraph) => `<p style="margin:0 0 18px;line-height:1.8;">${paragraph.split("\n").map(linkifyHtmlLine).join("<br>")}</p>`)
+        .map((paragraph) => `<p style="margin:0 0 18px;line-height:1.8;">${paragraph.split("\n").map(formatLine).join("<br>")}</p>`)
         .join("");
 
     return `<!doctype html>
@@ -386,7 +403,8 @@ const supabaseRequest = async (path, options = {}, fetchImpl = fetch) => {
         try {
             const detail = await response.json();
             error.databaseCode = /^[A-Z0-9]{5}$/.test(detail?.code || '') ? detail.code : null;
-            const allowed = ['submission_content_conflict','mail_page_conflict','mail_link_conflict','inquiry_archived','invalid_intake','invalid_notification','not_authorized','invalid_mail_cursor','pa_history_preserved'];
+            const allowed = ['submission_content_conflict','mail_page_conflict','mail_link_conflict','inquiry_archived','invalid_intake','invalid_notification','not_authorized','invalid_mail_cursor','pa_history_preserved',
+                'recontact_case_changed','recontact_not_eligible','recontact_commitment_exists','recontact_mail_check_changed','recontact_new_reply'];
             error.safeDatabaseReason = allowed.includes(detail?.message) ? detail.message : null;
         } catch {}
         throw error;
@@ -469,7 +487,6 @@ const encodeBase64Lines = (value) => {
     return encoded.match(/.{1,76}/gu)?.join("\r\n") || "";
 };
 
-const MAX_REPLY_ATTACHMENTS = 10;
 const MAX_REPLY_ATTACHMENT_BYTES = 3 * 1024 * 1024;
 const safeMailAttachmentMimeType = (value) => {
     const mime = String(value || "").trim().toLowerCase();
@@ -484,7 +501,7 @@ const decodeReplyAttachmentData = (value) => {
 };
 const normalizeReplyAttachments = (value) => {
     if (value === undefined || value === null) return [];
-    if (!Array.isArray(value) || value.length > MAX_REPLY_ATTACHMENTS) throw new Error("invalid_reply_attachment");
+    if (!Array.isArray(value)) throw new Error("invalid_reply_attachment");
     let totalBytes = 0;
     return value.map((attachment) => {
         if (!attachment || typeof attachment !== "object" || Array.isArray(attachment)) throw new Error("invalid_reply_attachment");
@@ -506,6 +523,7 @@ const encodeAttachmentDataLines = (data) => Buffer.from(String(data || ""), "bas
 
 const buildRawMessage = ({ to, cc = [], subject, body, messageType, replyHeaders = {}, attachments = [], messageId = null, config = mailConfig() }) => {
     const recipient = cleanHeader(to);
+    if (!/^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/u.test(recipient)) throw new Error("invalid_recipient");
     const carbonCopy = (Array.isArray(cc) ? cc : String(cc || "").split(","))
         .map((value) => cleanHeader(value, 320))
         .filter((value, index, values) => value.toLowerCase() !== recipient.toLowerCase()
@@ -524,7 +542,7 @@ const buildRawMessage = ({ to, cc = [], subject, body, messageType, replyHeaders
         ...(carbonCopy.length ? [`Cc: ${carbonCopy.join(", ")}`] : []),
         `Reply-To: ${replyTo}`,
         `Subject: ${encodeWord(safeSubject)}`,
-        ...(messageId && /^<pa-e2e-[0-9a-f-]{36}@ara-tech\.cc>$/u.test(String(messageId)) ? [`Message-ID: ${messageId}`] : []),
+        ...(messageId && /^<pa-(?:e2e-[0-9a-f-]{36}|once-[a-f0-9]{64})@ara-tech\.cc>$/u.test(String(messageId)) ? [`Message-ID: ${messageId}`] : []),
         "MIME-Version: 1.0"
     ];
     const inReplyTo = String(replyHeaders.inReplyTo || "").trim();
@@ -1156,6 +1174,7 @@ const createContentHearingDelivery = async ({
     subject,
     body,
     attachments = [],
+    confirmationFingerprint,
     actorUserId
 }, fetchImpl = fetch) => {
     if (!isUuid(actorUserId)) throw new Error("invalid_operation");
@@ -1167,6 +1186,10 @@ const createContentHearingDelivery = async ({
     const safeBodyInput = cleanBody(body);
     assertContentHearingMessage(safeSubject, safeBodyInput);
     const safeBody = normalizeCustomerBody(safeBodyInput);
+    const normalizedAttachments = normalizeReplyAttachments(attachments);
+    if (confirmationFingerprint !== undefined && !/^[a-f0-9]{64}$/u.test(confirmationFingerprint)) {
+        throw new Error("invalid_confirmation");
+    }
     return createAndDeliver({
         inquiry_id: inquiry.id,
         message_type: CONTENT_HEARING_TYPE,
@@ -1176,8 +1199,18 @@ const createContentHearingDelivery = async ({
         recipient: inquiry.email,
         subject: safeSubject,
         body: safeBody,
-        created_by: actorUserId
-    }, fetchImpl, normalizeReplyAttachments(attachments));
+        created_by: actorUserId,
+        ...(confirmationFingerprint && {
+            attachment_manifest: {
+                confirmation_fingerprint: confirmationFingerprint,
+                files: normalizedAttachments.map(({ filename, mime_type, size, data }) => ({
+                    filename, mime_type, size,
+                    sha256: crypto.createHash("sha256").update(Buffer.from(data, "base64url")).digest("hex")
+                }))
+            },
+            attachment_readback_state: "pending"
+        })
+    }, fetchImpl, normalizedAttachments);
 };
 
 const finalizeContentHearingDelivery = async ({ inquiryId, delivery }, fetchImpl = fetch) => {
@@ -1200,6 +1233,7 @@ const sendContentHearingAndFinalize = async ({
     subject,
     body,
     attachments,
+    confirmationFingerprint,
     actorUserId
 }, fetchImpl = fetch) => {
     const delivery = await createContentHearingDelivery({
@@ -1207,11 +1241,17 @@ const sendContentHearingAndFinalize = async ({
         subject,
         body,
         attachments,
+        confirmationFingerprint,
         actorUserId
     }, fetchImpl);
-    const caseState = delivery.status === "sent"
-        ? await finalizeContentHearingDelivery({ inquiryId: inquiry.id, delivery }, fetchImpl)
-        : null;
+    let caseState = null;
+    if (delivery.status === "sent") {
+        try {
+            caseState = await finalizeContentHearingDelivery({ inquiryId: inquiry.id, delivery }, fetchImpl);
+        } catch (error) {
+            if (!confirmationFingerprint) throw error;
+        }
+    }
     return { delivery, caseState };
 };
 
@@ -1424,6 +1464,8 @@ module.exports = {
     replyAttachmentsHash,
     requestedServicesText,
     resultForMessageType,
+    requireOpenScheduleToken,
+    scheduleUrlInMessage,
     retryDelivery,
     safeErrorCode,
     safeOriginalFilename,

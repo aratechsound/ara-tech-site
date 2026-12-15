@@ -5,6 +5,7 @@ const { createFixture } = require('./helpers/ara-case-fixture.cjs');
 const { read } = require('./helpers/pa-estimate-fixture.cjs');
 const publicIntake = require('../api/pa-inquiry.js');
 const { getInquiry, sendContentHearingAndFinalize } = require('../api/_pa-mail.cjs');
+const { decodedParameter } = require('../api/_pa-filename.cjs');
 const { linkIntakeFollowUp, syncCase } = require('../api/_pa-gmail.cjs');
 const { createService: commercialService, decryptSecret } = require('../api/_pa-commercial.cjs');
 const { createService: contractService } = require('../api/_pa-contract.cjs');
@@ -54,12 +55,28 @@ function caseTransport(fixture) {
       const subject = header('Subject').replace(/=\?UTF-8\?B\?([^?]+)\?=/giu,
         (_, value) => Buffer.from(value, 'base64').toString('utf8'));
       const recipient = header('To');
-      assert([mailbox, 'public-customer@example.invalid'].includes(recipient), recipient);
+      assert([mailbox, 'public-customer@example.invalid','alternate-customer@example.invalid'].includes(recipient), recipient);
       const message = fixture.raw(id, threadId, mailbox, '隔離環境で送信したメール');
       message.labelIds = ['SENT'];
       message.internalDate = String(Date.now());
       message.payload.headers.find(row => row.name === 'To').value = recipient;
       message.payload.headers.find(row => row.name === 'Subject').value = subject;
+      if(process.env.PAUI132_HISTORY_FIXTURE){
+        const rfc=header('Message-ID'),rfcHeader=message.payload.headers.find(row=>row.name==='Message-ID');
+        if(rfc&&rfcHeader)rfcHeader.value=rfc;else if(rfc)message.payload.headers.push({name:'Message-ID',value:rfc});
+        const plain=mime.match(/Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n([\s\S]*?)(?=\r\n--)/u);
+        if(plain)message.payload.body={data:Buffer.from(plain[1],'utf8').toString('base64url')};
+      }
+
+      const attachments = [...mime.matchAll(/Content-Type: ([^;\r\n]+);\r\n[ \t][^\r\n]+(?:\r\n[ \t][^\r\n]+)*\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n ([^\r\n]+(?:\r\n[ \t][^\r\n]+)*)\r\n\r\n([A-Za-z0-9+/=\r\n]+)(?=\r\n--)/gu)];
+      if (attachments.length) {
+        const {body,headers,mimeType} = message.payload;
+        message.payload = {headers,mimeType:'multipart/mixed',parts:[{body,mimeType},...attachments.map((part,index)=>{
+          const bytes = Buffer.from(part[3],'base64');
+          return {mimeType:part[1],filename:decodedParameter('attachment; '+part[2],'filename'),
+            partId:String(index+1),body:{size:bytes.length,data:bytes.toString('base64url')}};
+        })]};
+      }
       fixture.state.messages.set(id, message);
       const thread = fixture.state.threadMessages.get(threadId) || [];
       fixture.state.threadMessages.set(threadId, [...thread, message]);
@@ -92,6 +109,8 @@ async function installCommercialMigrations(db) {
   await db.exec(recovery.slice(0, fixturesStart) + '\ncommit;');
   await db.exec(read('20260915093000_pa_est_010r1_safe_confirmation_reissue.sql'));
   await db.exec(read('20261008090000_pam025_direct_confirmation_with_estimate.sql'));
+  await db.exec(read('20261204040858_paui114_preserve_active_confirmation.sql'));
+  await db.exec(read('20261204041245_paui114_change_agreement_settlement.sql'));
 }
 
 async function main() {

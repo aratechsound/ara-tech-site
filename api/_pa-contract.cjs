@@ -2,6 +2,7 @@ const crypto=require('node:crypto');
 const mail=require('./_pa-mail.cjs');
 const gmail=require('./_pa-gmail.cjs');
 const pdf=require('./_pa-contract-pdf.cjs');
+const {requireContractOperations,requireContractDisplay}=require('./_pa-contract-operations.cjs');
 const {receiptBody}=require('./_pa-contract-display.cjs');
 const {issuanceTermsV4:issuanceTerms}=require('./_pa-contract-terms.cjs');
 const TOKEN=/^[a-f0-9]{64}$/;
@@ -39,21 +40,30 @@ const normalizeSnapshot=s=>{
   ||!String(customer.display_name||customer.contact_name||'').trim()||!Number.isSafeInteger(amount)||amount<=0
   ||!String(event.service_scope||'').trim()||!String(terms.payment_terms||'').trim()||!String(terms.cancellation_terms||'').trim())throw Error('invalid_link');
  const quote=publicDocument(estimate);
+ const quoteScope=pdf.boundQuoteScope(s);
+ const serviceScope=quoteScope?pdf.BOUND_ESTIMATE_SCOPE:String(event.service_scope);
  const related=Array.isArray(s.related_documents)?s.related_documents.map(publicDocument):[];
+ const profiled=current&&Boolean(terms.contract_type);
+ if(profiled&&(!['PA_EVENT','EQUIPMENT_RENTAL'].includes(terms.contract_type)||!terms.confirmation_title||!terms.terms_title
+  ||pdf.sha(String(terms.terms_text||''))!==terms.terms_sha256))throw Error('invalid_link');
  return {
-  snapshot_schema_version:marker||'legacy',presentation_version:current?5:Number(s.presentation_version)||null,
+  snapshot_schema_version:marker||'legacy',presentation_version:profiled?6:current?5:Number(s.presentation_version)||null,
   confirmation_mode:s.confirmation_mode||'LEGACY',
-  case:{event_name:String(event.event_name),event_date:String(event.event_date),event_time:event.event_time?String(event.event_time):null,venue:String(event.venue||''),service_scope:String(event.service_scope)},
+  ...(quoteScope&&{customer_acknowledgement:{quote_scope:quoteScope,
+    ...(profiled&&s.customer_acknowledgement?.special_notes&&{special_notes:s.customer_acknowledgement.special_notes})}}),
+  case:{event_name:String(event.event_name),event_date:String(event.event_date),event_time:event.event_time?String(event.event_time):null,venue:String(event.venue||''),service_scope:serviceScope},
   customer:{organization:String(customer.organization||''),department:customer.department?String(customer.department):null,contact_name:String(customer.contact_name||''),display_name:String(customer.display_name||customer.contact_name)},
   estimate:{revision_number:Number(estimate.revision_number)||null,amount_minor:amount,currency:String(estimate.currency||'JPY'),original_filename:quote.filename,mime_type:quote.mime_type,sha256:quote.sha256,sent_at:estimate.sent_at||null},
-  terms:{terms_version:String(terms.terms_version||''),payment_due_date:terms.payment_due_date||null,payment_summary:String(terms.payment_summary||''),payment_terms:String(terms.payment_terms),banking_day_treatment:String(terms.banking_day_treatment||''),transfer_fee_terms:String(terms.transfer_fee_terms||''),cancellation_terms:String(terms.cancellation_terms),cancellation_bands:Array.isArray(terms.cancellation_bands)?terms.cancellation_bands:[],weather_change_terms:String(terms.weather_change_terms||''),invoice_terms:String(terms.invoice_terms||''),payment_consult_terms:String(terms.payment_consult_terms||''),business_terms:String(terms.business_terms||''),other_terms_sections:Array.isArray(terms.other_terms_sections)?terms.other_terms_sections.map(section=>({title:String(section?.title||''),text:String(section?.text||'')})):[],terms_text:String(terms.terms_text||'')},
+  terms:{...(profiled&&{contract_type:terms.contract_type,confirmation_title:terms.confirmation_title,terms_title:terms.terms_title,
+   terms_sha256:terms.terms_sha256,cancellation_basis_date:terms.cancellation_basis_date,payment_basis_date:terms.payment_basis_date,
+   payment_nominal_due_date:terms.payment_nominal_due_date}),terms_version:String(terms.terms_version||''),payment_due_date:terms.payment_due_date||null,payment_summary:String(terms.payment_summary||''),payment_terms:String(terms.payment_terms),banking_day_treatment:String(terms.banking_day_treatment||''),transfer_fee_terms:String(terms.transfer_fee_terms||''),cancellation_terms:String(terms.cancellation_terms),cancellation_bands:Array.isArray(terms.cancellation_bands)?terms.cancellation_bands:[],weather_change_terms:String(terms.weather_change_terms||''),invoice_terms:String(terms.invoice_terms||''),payment_consult_terms:String(terms.payment_consult_terms||''),business_terms:String(terms.business_terms||''),other_terms_sections:Array.isArray(terms.other_terms_sections)?terms.other_terms_sections.map(section=>({title:String(section?.title||''),text:String(section?.text||'')})):[],terms_text:String(terms.terms_text||'')},
   issuance:{issued_at:issuance.issued_at||null,expires_at:issuance.expires_at||null},
   acceptance:{confirmer_name:String(acceptance.confirmer_name||''),confirmed_at:acceptance.confirmed_at||null,agreed:acceptance.agreed===true},
-  event_name:String(event.event_name),event_date:String(event.event_date),customer_name:String(customer.display_name||customer.contact_name),confirmer_name:String(acceptance.confirmer_name||customer.contact_name||''),amount,currency:String(estimate.currency||'JPY'),estimate_revision_number:Number(estimate.revision_number)||null,issued_at:issuance.issued_at||null,order_scope:{performance_time:event.event_time?String(event.event_time):'',venue:String(event.venue||''),services:String(event.service_scope)},request_summary:String(event.service_scope),terms_version:String(terms.terms_version||''),payment_due_date:terms.payment_due_date||null,payment_summary:String(terms.payment_summary||''),payment_terms:String(terms.payment_terms),cancellation_terms:String(terms.cancellation_terms),cancellation_bands:Array.isArray(terms.cancellation_bands)?terms.cancellation_bands:[],business_terms:String(terms.business_terms||''),other_terms_sections:Array.isArray(terms.other_terms_sections)?terms.other_terms_sections:[],terms_text:String(terms.terms_text||''),quote,related_documents:related
+  event_name:String(event.event_name),event_date:String(event.event_date),customer_name:String(customer.display_name||customer.contact_name),confirmer_name:String(acceptance.confirmer_name||customer.contact_name||''),amount,currency:String(estimate.currency||'JPY'),estimate_revision_number:Number(estimate.revision_number)||null,issued_at:issuance.issued_at||null,order_scope:{performance_time:event.event_time?String(event.event_time):'',venue:String(event.venue||''),services:serviceScope},request_summary:serviceScope,terms_version:String(terms.terms_version||''),payment_due_date:terms.payment_due_date||null,payment_summary:String(terms.payment_summary||''),payment_terms:String(terms.payment_terms),cancellation_terms:String(terms.cancellation_terms),cancellation_bands:Array.isArray(terms.cancellation_bands)?terms.cancellation_bands:[],business_terms:String(terms.business_terms||''),other_terms_sections:Array.isArray(terms.other_terms_sections)?terms.other_terms_sections:[],terms_text:String(terms.terms_text||''),quote,related_documents:related
  };
 };
 const publicSnapshot=s=>normalizeSnapshot(s);
-const receiptFilename=s=>`正式受注確認書_${String(normalizeSnapshot(s).case.event_name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'').replace(/\s+/gu,'').slice(0,80)||'ARA-TECH'}.pdf`;
+const receiptFilename=s=>`${s.terms?.confirmation_title||"正式受注確認書"}_${String(normalizeSnapshot(s).case.event_name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'').replace(/\s+/gu,'').slice(0,80)||'ARA-TECH'}.pdf`;
 function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeReceipt}={}) {
  if(mergeReceipt)createReceipt=mergeReceipt;
  const db=async(path,options={})=>{
@@ -112,6 +122,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {...agreement,order_scope:scope,preview_text:`ご依頼内容\nイベント：${i.event_name}\n開催日：${i.event_date}\n顧客：${text(input.customer_name,400)}\n税込契約金額：${text(input.amount,12)}円\n${scopeSummary(scope)}\n\n${agreement.terms_text}`};
  }
  async function issue(input,actor){
+  requireContractOperations();
   const src=await quoteSource(input.case_id,input.gmail_message_id,input.gmail_attachment_id);
   if(src.identity.sha256!==input.quote_sha256)throw Error('quote_identity_mismatch');
   const amount=Number(input.amount);if(!Number.isSafeInteger(amount)||amount<=0||amount>999999999)throw Error('invalid_contract');
@@ -153,16 +164,19 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {state:'active',offer:o};
  }
  async function view(token){
+   requireContractDisplay();
    const {state,offer:o,contract}=await resolve(token);
    if(state==='accepted')return {state,snapshot:publicSnapshot(contract.snapshot),confirmed_at:contract.confirmed_at};
    return {state,snapshot:publicSnapshot(o.snapshot),offer_id:o.id,snapshot_sha256:o.snapshot_sha256,expires_at:o.expires_at};
  }
  async function customerQuote(token){
+   requireContractDisplay();
    const r=await resolve(token);
    const bytes=fromBytea(r.offer.quote_pdf);await pdf.validatePdf(bytes,r.offer.quote_sha256);
    return {bytes,filename:normalizeSnapshot(r.state==='accepted'?r.contract.snapshot:r.offer.snapshot).quote.filename,mime_type:'application/pdf'};
  }
  async function customerRelated(token,index){
+   requireContractDisplay();
    const r=await resolve(token);
   if(r.state!=='active')throw Error('invalid_link');
   if(!Number.isInteger(index)||index<0)throw Error('related_document_invalid');
@@ -192,6 +206,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {bytes,filename:receiptFilename(c.snapshot),mime_type:'application/pdf',sha256:r.sha256,snapshot:c.snapshot};
  }
  async function customerReceipt(token){
+   requireContractDisplay();
   const r=await resolve(token);if(r.state!=='accepted')throw Error('receipt_unavailable');
   return ensureReceipt(r.offer.inquiry_id,r.offer.id);
  }
@@ -200,6 +215,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return [{filename:receipt.filename,mime_type:'application/pdf',data:receipt.bytes.toString('base64url')}];
  }
  async function accept(input){
+  requireContractOperations();
   const r=await resolve(input.token);
   if(r.state==='accepted')return {state:'accepted',already_received:true};
   if(r.offer.id!==input.offer_id)throw Error('invalid_link');
@@ -212,7 +228,12 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
     const commercial=require('./_pa-commercial.cjs').createService({fetchImpl});
     const sent=await commercial.dispatch({job_id:result.outbox_id},{id:result.actor_id});
     email_status=sent.state;
-   }catch{email_status='failed';}
+   }catch{
+    try{
+     const delivery=await one('pa_commercial_outbox',{id:`eq.${result.outbox_id}`,select:'state'});
+     email_status=['queued','processing','sent','failed','unknown','cancelled'].includes(delivery?.state)?delivery.state:'unknown';
+    }catch{email_status='unknown';}
+   }
   }
   return {...result,receipt_status,email_status};
  }
@@ -225,6 +246,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {body,attachments,preview};
  }
  async function send(input,actor){
+  requireContractOperations();
   const data=await mailData(input.case_id,input.contract_id,actor);
   await rpc('pa_contract_delivery_claim',{p_actor:actor.id,p_case:input.case_id,p_contract:input.contract_id,p_attempt:uuid(input.attempt_id),p_ack:input.acknowledge_resend===true});
   let sent,dispatched=false,rejected=false;

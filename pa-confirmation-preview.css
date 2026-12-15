@@ -138,3 +138,145 @@ body:has(#detail-card) .pa-commercial-mail-review iframe {
     .pa-confirmation-preview__email { height: 520px; }
     .pa-confirmation-final-dialog__actions { flex-direction: column-reverse; }
 }
+.pa-order-editor, .pa-order-original, .pa-order-composer-host, .pa-order-document {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+.pa-order-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    gap: clamp(10px, 2vw, 24px);
+    align-items: start;
+}
+.pa-order-overview, .pa-order-original-pages { min-width: 0; }
+.pa-order-actions { align-items: center; }
+.pa-order-notes { margin: 8px 0; min-width: 0; }
+.pa-order-notes summary { cursor: pointer; }
+.pa-order-notes .field { display: grid; gap: 5px; margin-top: 6px; font-size: .9rem; }
+.pa-order-notes textarea { box-sizing: border-box; min-width: 0; width: 100%; resize: vertical; font: inherit; }
+.pa-order-overview .hint:empty { display: none; }
+.pa-order-more { margin: 12px 0; }
+.pa-order-more .inlinebtns { margin-top: 8px; }
+.pa-order-original { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.pa-order-original h3, .pa-order-filename { margin: 0 0 6px; }
+.pa-order-filename { color: var(--muted); }
+.pa-order-original-pages > button { margin-bottom: 8px; }
+@media (min-width: 761px) {
+    .pa-order-original { position: relative; }
+    .pa-order-original h3, .pa-order-original .pa-order-filename { padding-right: 8rem; }
+    .pa-order-original-pages > button:first-child { position: absolute; top: 12px; right: 12px; margin: 0; }
+}
+.pa-order-document {
+    box-sizing: border-box;
+    width: min(94vw, 960px);
+    max-height: 90dvh;
+    overflow: auto;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg, #15202e);
+    color: var(--fg, #edf6ff);
+}
+.pa-order-document::backdrop { background: #05080cb0; }
+.pa-order-document-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    position: sticky;
+    top: -16px;
+    z-index: 1;
+    background: inherit;
+    padding-block: 8px;
+}
+.pa-order-document-bar h2 { margin: 0; font-size: 1.2rem; }
+.pa-order-document [data-order-receipt] { margin-top: 12px; }
+.pa-order-document [data-order-receipt] > button { margin-bottom: 10px; }
+@media (max-width: 760px) {
+    .pa-order-layout { grid-template-columns: minmax(0, 1fr); }
+}
+.pa-order-editor form, .pa-order-editor .field, .pa-order-editor fieldset {
+    min-width: 0;
+    max-width: 100%;
+}
+.pa-order-editor input:not([type="checkbox"]), .pa-order-editor textarea {
+    box-sizing: border-box;
+    max-width: 100%;
+    width: 100%;
+}
+.pa-order-editor textarea { resize: vertical; }
+.pa-order-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pa-order-pages { display: grid; justify-items: center; min-width: 0; gap: 1rem; }
+.pa-order-pages canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    background: #fff;
+}
+/* The shared PDF renderer sets a fixed inline height before the dialog can resize. */
+[data-order-receipt] .pa-order-pages canvas {
+    height: auto !important;
+}
+.pa-order-editor [data-editor] button, .pa-order-editor [data-review] button { margin-block: .45rem; }
+.pa-order-editor [data-order-view] {
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 10px;
+    background: var(--pane2);
+    color: var(--fg);
+}
+.pa-order-editor [data-order-view][aria-pressed="true"] {
+    border-color: var(--blue);
+    box-shadow: inset 0 -2px var(--blue);
+}
+.pa-order-editor iframe, .pa-order-document iframe {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 65vh;
+    border: 1px solid var(--line, #55657c);
+    background: white;
+}
+.pa-order-zoom {
+    box-sizing: border-box;
+    width: min(96vw, 1100px);
+    max-height: 90vh;
+    overflow: auto;
+}
+.pa-order-zoom > button { position: sticky; top: 0; z-index: 1; }
+
+.pa-order-layout { grid-template-columns: minmax(0, 1fr) minmax(200px, 240px); }
+.pa-order-original { width: min(100%, 240px); }
+.pa-order-original h3, .pa-order-original .pa-order-filename { padding-right: 0; overflow-wrap: anywhere; }
+.pa-order-original-pages > button:first-child { position: static; margin-bottom: 8px; }
+.pa-order-full-review {
+    position: fixed; inset: 0; width: 100%; height: 100dvh;
+    max-width: none; max-height: none; margin: 0; padding: 0;
+    background: var(--pane); color: var(--fg); border: 0;
+}
+.pa-order-full-review[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.pa-order-full-review > header, .pa-order-full-review > footer {
+    padding: 8px clamp(8px, 2.5vw, 28px);
+    background: var(--top); border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.pa-order-full-review > footer { border-top: 1px solid var(--border); border-bottom: 0; }
+.pa-order-full-review [data-review-scroll] { overflow: auto; min-height: 0; padding: 8px; }
+.pa-order-full-review [data-order-content] { margin-inline: auto; }
+.pa-order-full-review iframe { display: block; width: 100%; min-height: 56vh; background: #fff; border: 0; }
+.pa-order-full-review [data-order-receipt] canvas { max-width: 100%; }
+.pa-order-full-review [hidden] { display: none !important; }
+.pa-order-full-review [data-review-send] { margin-left: auto; }
+#appointment-form { display: grid; gap: 10px; }
+#appointment-form > label { display: grid; gap: 4px; }
+#appointment-form select, #appointment-form input, #appointment-form textarea { max-width: 100%; }
+.desk-clock-field { position: relative; display: flex; gap: 4px; }
+.desk-clock-field input { flex: 1; min-width: 0; }
+.desk-clock-options {
+    position: absolute; z-index: 5; top: 100%; left: 0;
+    max-height: 13rem; min-width: 8rem; overflow: auto;
+    background: var(--pane); border: 1px solid var(--border);
+}
+.desk-clock-options[hidden] { display: none !important; }
+.desk-clock-options button { display: block; width: 100%; }
+@media (max-width:760px) { .pa-order-layout { grid-template-columns: minmax(0, 1fr); } }

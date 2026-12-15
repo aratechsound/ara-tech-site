@@ -33,6 +33,7 @@ const syncUnlinkedMail = async ({ actorId, now = new Date() }, fetchImpl = fetch
  const result = await gmailJson(`/messages?${params}`, {}, fetchImpl);
  const rows = [];
  const linkedCases = new Map();
+ let linkedFailure = null;
  for (const entry of result.messages || []) {
   if (!validGmailId(entry.id)) throw new Error('gmail_page_invalid');
   const raw = await gmailMessage(entry.id, fetchImpl);
@@ -47,9 +48,13 @@ const syncUnlinkedMail = async ({ actorId, now = new Date() }, fetchImpl = fetch
    // Deleted cases remain suppressed; never restore them or create a new case.
    if (!linkedCases.has(linked.inquiry_id)) {
     try { linkedCases.set(linked.inquiry_id, await syncCase({ inquiryId: linked.inquiry_id, actorId }, fetchImpl)); }
-    catch (error) { if (error.message === 'inquiry_not_found') linkedCases.set(linked.inquiry_id, null); else throw error; }
+    catch (error) {
+     if (error.message === 'inquiry_not_found') linkedCases.set(linked.inquiry_id, null);
+     else { linkedCases.set(linked.inquiry_id, {failed:true}); linkedFailure ||= error; }
+    }
    }
    const synced = linkedCases.get(linked.inquiry_id);
+   if (synced?.failed) continue;
    if (synced && !synced.messages.some(message => message.id === mail.id && message.thread_id === mail.thread_id)) throw new Error('mail_link_conflict');
    continue;
   }
@@ -57,6 +62,8 @@ const syncUnlinkedMail = async ({ actorId, now = new Date() }, fetchImpl = fetch
    subject: mail.subject.slice(0,500), snippet: String(raw.snippet || mail.body_text || '').slice(0,500),
    received_at: mail.occurred_at, has_attachments: mail.attachments.length > 0 });
  }
+ // Finish independent case work, but never advance page coverage on failure.
+ if (linkedFailure) throw linkedFailure;
  await rpc('ara_commit_mail_page_v2', { p_actor: actorId, p_start: since, p_end: until, p_version:state?.cursor_version||0,
   p_next_page: result.nextPageToken || '', p_rows: rows }, fetchImpl);
  const coveredUntil=result.nextPageToken ? (coverage || since) : until;

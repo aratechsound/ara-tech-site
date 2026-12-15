@@ -128,6 +128,7 @@ const rejected = (mutate, label) => {
     const url = new URL(target);
     if (url.origin === 'https://fixture.invalid' && url.pathname === '/rest/v1/pa_inquiries') return json([inquiry]);
     if (url.origin === 'https://oauth2.googleapis.com') return json({ access_token: 'fixture-access' });
+    if (url.origin === 'https://gmail.googleapis.com' && url.pathname.endsWith('/profile')) return json({ emailAddress: process.env.GMAIL_SENDER_ADDRESS });
     if (url.origin === 'https://gmail.googleapis.com' && url.pathname.endsWith('/messages/send')) {
       providerCalls += 1;
       return json({ id: 'gmail_fixture_message', threadId: 'gmail_fixture_thread' });
@@ -248,6 +249,7 @@ const rejected = (mutate, label) => {
       return json(value);
     }
     if (url.origin === 'https://oauth2.googleapis.com') return json({ access_token: 'fixture-access' });
+    if (url.origin === 'https://gmail.googleapis.com' && url.pathname.endsWith('/profile')) return json({ emailAddress: process.env.GMAIL_SENDER_ADDRESS });
     if (url.origin === 'https://gmail.googleapis.com' && url.pathname.endsWith('/messages')) return json({ messages: [] });
     if (url.origin === 'https://gmail.googleapis.com' && url.pathname.endsWith('/messages/send')) {
       providerCalls += 1;

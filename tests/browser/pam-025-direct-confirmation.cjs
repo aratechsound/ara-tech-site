@@ -21,8 +21,7 @@ async function main() {
   const actions = [], errors = [];
   try {
     f = await setup({ transport: async (_job, documents) => { calls++; assert.equal(documents.length, 1); assert.deepEqual(Buffer.from(documents[0].data, 'base64url'), f.quote); return { gmail_message_id: 'fake-browser-1', gmail_thread_id: 'thread_123' }; } });
-    const estimate = await f.createEstimate();
-    assert.equal(estimate.outbox_id, null);
+    let estimate;
     const safeService = new Proxy(f.service, { get: (target, property) => property === 'snapshot' ? async (...args) => ({ ...(await target.snapshot(...args)), related_materials: [] }) : target[property] });
     const handler = createHandler({ service: safeService, admin: async () => f.actor, rate: async () => ({ allowed: true }) });
     server = http.createServer(async (req, res) => {
@@ -44,10 +43,35 @@ async function main() {
     const context = await browser.newContext();
     await context.route('**/*', route => { const url = new URL(route.request().url()); return url.origin === base || url.protocol === 'blob:' ? route.continue() : route.abort(); });
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
+    await page.goto(base + '/harness.html');
+    const noEstimate = page.locator('#pa-contract-v5-summary');
+    await noEstimate.getByRole('button', { name: '見積原本を登録', exact: true }).click();
+    const registration = page.getByRole('dialog', { name: '正式受注確認で提示する見積原本を登録', exact: true });
+    await registration.getByLabel('税込見積金額（円）').fill('110000');
+    await registration.getByRole('button', { name: 'キャンセル', exact: true }).click();
+    assert.equal(actions.filter(a => a.action === 'issue_estimate').length, 0);
+    assert.equal(calls, 0);
+    await noEstimate.getByRole('button', { name: '見積原本を登録', exact: true }).click();
+    await registration.getByLabel('税込見積金額（円）').fill('110000');
+    await registration.locator('input[type=file]').setInputFiles({name:'見積原本.pdf',mimeType:'application/pdf',buffer:f.quote});
+    await registration.getByRole('button', { name: '原本を登録（メールは送信しない）', exact: true }).click();
+    const originalReview = page.getByRole('dialog', { name: '見積原本と金額の照合', exact: true });
+    await originalReview.waitFor();
+    assert.match(await originalReview.innerText(), /110,000/);
+    assert.equal(await originalReview.locator('iframe[title="登録する見積PDF原本"]').count(), 1);
+    await originalReview.getByRole('button', { name: '照合して登録する', exact: true }).click();
+    assert.equal(actions.filter(a => a.action === 'issue_estimate').length, 0);
+    await originalReview.getByRole('checkbox', { name: /PDF原本と税込金額が一致/ }).check();
+    const registered = page.waitForResponse(response => response.url().includes('/api/pa-mail') && response.request().postDataJSON()?.action === 'issue_estimate');
+    await originalReview.getByRole('button', { name: '照合して登録する', exact: true }).click();
+    const registrationResponse = await registered;
+    assert.equal(registrationResponse.status(), 200, await registrationResponse.text());
+    estimate = (await registrationResponse.json()).result;
+    assert.equal(estimate.outbox_id, null);
     const count = async () => (await f.db.query("select (select count(*) from pa_contract_offers) offers,(select count(*) from pa_contract_tokens) tokens,(select count(*) from pa_commercial_outbox) outbox")).rows[0];
     const before = await count();
     const open = async () => {
-      await page.getByRole('button', { name: '正式受注確認として送信', exact: true }).click();
+      await page.getByRole('button', { name: '正式受注確認へ進む', exact: true }).click();
       await page.locator('.pa-confirmation-preview__fingerprint').waitFor();
     };
     for (const width of [1366, 390]) {

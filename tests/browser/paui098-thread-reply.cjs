@@ -53,7 +53,7 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
   assert.deepEqual(await links(),[]);
   state.threadMessages.set(followUp.threadId,[actual]);
   assert.equal(transport.sent.length,before);
-  const attemptsBefore=requests.filter(r=>r.action==='send_reply').length;
+  const attemptsBefore=requests.filter(r=>r.action==='send_confirmed_reply').length;
 
   const readonly = await context.newPage();
   const readonlyPosts=[];
@@ -86,7 +86,8 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
     assert.equal((await links()).length,i===0?0:1);
     await editor.locator('[data-reply-confirm]').check();
     await editor.locator('[data-reply-send]').evaluate(button=>{button.click();button.click();});
-    await page.locator('[data-reply-notice-text]').getByText('送信しました',{exact:true}).waitFor();
+    await page.locator('[data-reply-notice-text]').filter({hasText:/^送信しました。$/u}).waitFor();
+    await editor.waitFor({state:'hidden'});
     const sent=transport.sent.at(-1);
     assert.equal(transport.sent.length,before+i+1);
     assert.equal(sent.threadId,followUp.threadId);
@@ -103,7 +104,7 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
     await page.reload();
     await page.locator('[data-message="'+sent.id+'"]').waitFor();
   }
-  assert.equal(requests.filter(r=>r.action==='send_reply').length-attemptsBefore,2);
+  assert.equal(requests.filter(r=>r.action==='send_confirmed_reply').length-attemptsBefore,2);
   const thread=state.threadMessages.get(followUp.threadId);
   assert.equal(thread.length,3);
   assert(thread.every(m=>m.labelIds.includes('SENT')));
@@ -125,7 +126,7 @@ async function verifyIntakeThreadReply({page, context, origin, inquiry, delivery
   };
   try{
     await editor.locator('[data-reply-send]').click();
-    await editor.getByText(/送信結果UNKNOWN/).waitFor();
+    await editor.getByText(/送信結果不明/).waitFor();
     await page.reload();
     await page.getByText('送信結果を確認できない記録があります。配送履歴を確認してください。',{exact:true}).waitFor();
     assert.equal(await form(page).isDisabled(),true);

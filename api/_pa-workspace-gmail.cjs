@@ -5,11 +5,9 @@ const {gmailJson, gmailMessage, normalizeMessage} = require('./_pa-gmail.cjs');
 const MAX = 20 * 1024 * 1024;
 function createProvider(fetchImpl=fetch){
   function normalize(raw){
-    const value=normalizeMessage(raw);let plain=false;
-    function walk(p){if(!p)return;if(!p.filename&&p.mimeType==='text/plain'&&p.body?.data)plain=true;for(const child of p.parts||[])walk(child);}
-    walk(raw.payload);
+    const value=normalizeMessage(raw);
     // Keep HTML-only quote markers for the inert text renderer in the browser.
-    if(value.body_html&&!plain)value.body_text='';
+    if(value.body_html&&!value.has_plain_body)value.body_text='';
     return value;
   }
   const boundedFetch=(url,options={})=>fetchImpl(url,{...options,redirect:'error',signal:AbortSignal.timeout(15000)});
@@ -17,9 +15,10 @@ function createProvider(fetchImpl=fetch){
     async function walk(p){
       if(!p)return;
       if(!p.filename&&['text/plain','text/html'].includes(p.mimeType)&&p.body?.attachmentId&&!p.body.data){
-        if(Number(p.body.size)>100000)throw Error('body_too_large');
+        if(Number(p.body.size)>100000)return;
         const data=await gmailJson('/messages/'+encodeURIComponent(raw.id)+'/attachments/'+encodeURIComponent(p.body.attachmentId),{method:'GET'},boundedFetch);
-        if(typeof data.data!=='string'||data.data.length>140000)throw Error('body_too_large');
+        if(typeof data.data!=='string')throw Error('invalid_read_response');
+        if(data.data.length>140000)return;
         p.body={...p.body,data:data.data};
       }
       for(const child of p.parts||[])await walk(child);
@@ -27,6 +26,7 @@ function createProvider(fetchImpl=fetch){
     await walk(raw.payload);return raw;
   }
 async function message(id) { return hydrate(await gmailMessage(id,boundedFetch)); }
+async function original(id) { return gmailJson('/messages/'+encodeURIComponent(id)+'?format=raw',{method:'GET'},boundedFetch); }
 async function thread(id) { return gmailJson('/threads/'+encodeURIComponent(id)+'?format=full',{method:'GET'},boundedFetch); }
 async function attachment({messageId,metadata,partId,raw}) {
   const normalized=normalizeMessage(raw);
@@ -50,6 +50,6 @@ async function searchThreads(query){
   if(!Array.isArray(result.threads||[])||(result.threads||[]).some(t=>! /^[A-Za-z0-9_-]{1,200}$/.test(t.id||'')))throw Error('mail_binding_mismatch');
   return {threads:(result.threads||[]).map(t=>({gmail_thread_id:t.id,snippet:String(t.snippet||'').slice(0,500)})),truncated:!!result.nextPageToken};
 }
-return {message,thread,attachment,normalize,searchThreads};
+return {message,original,thread,attachment,normalize,searchThreads};
 }
 module.exports={...createProvider(),createProvider};

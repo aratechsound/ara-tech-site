@@ -16,6 +16,12 @@ const out = process.env.PA_EST_006_OUTPUT_DIR || path.join(root, 'tmp', 'pa-est-
 fs.mkdirSync(out, { recursive: true });
 const readBody = (request) => new Promise((resolve, reject) => { const parts = []; request.on('data', (part) => parts.push(part)); request.on('end', () => { try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch (error) { reject(error); } }); request.on('error', reject); });
 const adapt = (response) => { response.status = (code) => { response.statusCode = code; return response; }; response.json = (value) => { response.setHeader('Content-Type', 'application/json; charset=utf-8'); response.end(JSON.stringify(value)); return response; }; return response; };
+async function installDeskReadback(db) {
+    await db.exec("alter table public.pa_inquiries add column case_type text default 'PA_EVENT'");
+    await db.exec(read('20261204034220_paui114_desk_commercial_summary.sql'));
+    await db.exec(read('20261210191538_paui133_payment_basis.sql'));
+    await db.exec(read('20261210230214_paui134_invoice_payment_dates.sql'));
+}
 const harness = (caseId) => `<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/pa-admin.css"><link rel="stylesheet" href="/pa-commercial.css"><link rel="stylesheet" href="/pa-confirmation-preview.css"><style>body{padding:12px}.hidden{display:none!important}.button{border:1px solid #0877ea;border-radius:8px;background:#0877ea;color:white;padding:8px 12px}.button--secondary{background:white;color:#0877ea}</style></head><body><section id="pa-commercial-workspace" class="pa-commercial hidden"><button id="pa-commercial-refresh"></button><button id="pa-v5-reply"></button><button id="pa-v5-estimate"></button><button id="pa-v5-add-file"></button><button id="pa-v5-note"></button><div class="pa-commercial__cards"><section class="pa-commercial-card"><button id="pa-estimate-tab"></button><button id="pa-billing-tab"></button><div id="pa-estimate-summary"></div><div id="pa-billing-summary"></div></section><section class="pa-commercial-card"><div id="pa-contract-v5-summary"></div></section><section class="pa-commercial-card"><span id="pa-data-freshness"></span><div id="pa-next-action-summary"></div></section></div><button id="pa-related-left"></button><button id="pa-related-right"></button><button id="pa-related-all"></button><span id="pa-related-files-count"></span><div id="pa-related-files"></div></section><script type="module">import{renderCommercialWorkspace}from'/js/pa-commercial-admin.js';const current={id:'${caseId}',event_name:'龍姫湖まつり2026（検証用）'};renderCommercialWorkspace({case:current,getCurrentCase:()=>current,getAccessToken:async()=> 'fixture-admin',openComposer:()=>{},focusBilling:()=>{},focusNote:()=>{},openFileSearch:()=>{}});</script></body></html>`;
 async function counts(db, caseId) { const result = {}; for (const [key, sql] of Object.entries({ offers: 'select count(*) n from pa_contract_offers where inquiry_id=$1', tokens: 'select count(*) n from pa_contract_tokens t join pa_contract_offers o on o.id=t.offer_id where o.inquiry_id=$1', contracts: 'select count(*) n from pa_contracts where inquiry_id=$1', outbox: 'select count(*) n from pa_commercial_outbox where inquiry_id=$1', audit: "select count(*) n from pa_inquiry_audit where inquiry_id=$1 and action='formal_contract_issued'" })) result[key] = Number((await db.query(sql, [caseId])).rows[0].n); result.revision = Number((await db.query('select revision from pa_case_commercial_state where inquiry_id=$1', [caseId])).rows[0].revision); return result; }
 
@@ -43,6 +49,7 @@ async function main() {
             + read('20260914170000_pa_est_007r1_production_e2e.sql') + '\n'
             + r7.slice(0, r7Cut) + '\ncommit;\n'
             + read('20260915093000_pa_est_010r1_safe_confirmation_reissue.sql'));
+        await installDeskReadback(fixture.db);
         const service = createService({ fetchImpl: fixture.fetchImpl, sendTransport: async (job) => ({ gmail_message_id: `fake-${job.id}`, gmail_thread_id: 'thread_123' }) });
         const estimate = await service.issueEstimate({ case_id: fixture.inquiryId, expected_revision: 0, expected_current: null, operation_id: crypto.randomUUID(), document_id: crypto.randomUUID(), filename: '見積書 2026.09.11 龍姫湖まつり（改訂）.pdf', content_base64: fixture.quote.toString('base64'), sha256: sha(fixture.quote), amount_minor: 198550, currency: 'JPY', tax_basis: 'tax_included', conditions: { source: 'pa-est-006-browser' }, source_kind: 'managed_send', source_sent_at: '2026-09-11T12:00:00Z', body: '見積書を送付します。', cc_addresses: [] }, { id: fixture.actorId });
         await service.dispatch({ job_id: estimate.outbox_id }, { id: fixture.actorId });
@@ -84,22 +91,26 @@ async function main() {
             let result = target === '/data/cases' ? { cases: deskCases, progress: [] }
                 : target.startsWith('/data/commercial/') ? { estimates: [], offers: [], billings: [] }
                 : target.startsWith('/data/sent-estimates/') ? { messages: [], unknown: [] } : [];
-            const activeFixture = unknownFixture || pdfFixture || billingFixture;
-            if (activeFixture) {
-                const { db, inquiryId, service } = activeFixture;
-                if (target === '/data/cases') {
-                    const { rows } = await db.query('select id,status from pa_inquiries where id=$1', [inquiryId]);
-                    result = {
-                        cases: deskCases.map(item => item.id === rows[0].id ? { ...item, status: rows[0].status } : item),
-                        progress: (await db.query('select * from pa_case_progress')).rows
-                    };
-                } else if (target === '/data/commercial/' + inquiryId) {
-                    result = await service.snapshot(inquiryId);
-                } else if (target === '/data/case/' + inquiryId + '/payments') {
-                    result = (await db.query('select * from pa_payment_records where inquiry_id=$1', [inquiryId])).rows;
-                } else if (target === '/data/case/' + inquiryId + '/audit') {
-                    result = (await db.query('select occurred_at,action,details from pa_inquiry_audit where inquiry_id=$1 order by occurred_at desc', [inquiryId])).rows;
-                }
+            const activeFixture = unknownFixture || pdfFixture || billingFixture || { ...fixture, service };
+            const { db, inquiryId, service: deskService } = activeFixture;
+            if (target === '/data/cases') {
+                const { rows } = await db.query('select id,status from pa_inquiries where id=$1', [inquiryId]);
+                result = {
+                    cases: deskCases.map(item => item.id === rows[0].id ? { ...item, status: rows[0].status } : item),
+                    progress: (await db.query('select * from pa_case_progress')).rows
+                };
+            } else if (target === '/data/commercial/' + inquiryId) {
+                result = await deskService.snapshot(inquiryId);
+            } else if (target === '/data/desk-commercial-summary') {
+                result = await deskService.deskSummaries();
+            } else if (target.startsWith('/data/desk-commercial-case/')) {
+                const requestedCase = target.split('/').at(-1);
+                assert(deskCases.some(item => item.id === requestedCase));
+                result = await deskService.deskCase(requestedCase);
+            } else if (target === '/data/case/' + inquiryId + '/payments') {
+                result = (await db.query('select * from pa_payment_records where inquiry_id=$1', [inquiryId])).rows;
+            } else if (target === '/data/case/' + inquiryId + '/audit') {
+                result = (await db.query('select occurred_at,action,details from pa_inquiry_audit where inquiry_id=$1 order by occurred_at desc', [inquiryId])).rows;
             }
             if (hold) {
                 hold.start();
@@ -113,7 +124,7 @@ async function main() {
         const otherCaseBefore = (await fixture.db.query(
             'select to_jsonb(i) as row from pa_inquiries i where id=$1', [fixture.otherId]
         )).rows;
-        const openPreview = async () => { await page.getByRole('button', { name: '正式受注確認を発行準備' }).click(); await page.locator('.pa-confirmation-preview-dialog').waitFor({ state: 'visible' }); await page.waitForFunction(() => document.querySelector('.pa-confirmation-preview__fingerprint')); };
+        const openPreview = async () => { if (new URL(page.url()).pathname === '/harness.html') await page.getByText('その他の操作', { exact: true }).click(); await page.getByRole('button', { name: '正式受注確認を発行準備' }).click(); await page.locator('.pa-confirmation-preview-dialog').waitFor({ state: 'visible' }); await page.waitForFunction(() => document.querySelector('.pa-confirmation-preview__fingerprint')); };
         const ownerButton = () => page.getByRole('button', { name: 'この内容で正式受注確認を発行する（送信しない）' });
         const issueCalls = () => apiActions.filter((action) => action === 'issue_confirmation').length;
         for (const width of [1366, 940, 390]) {
@@ -142,41 +153,23 @@ async function main() {
 
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`${base}/pa-admin.html?case=${fixture.inquiryId}`);
-        await page.getByRole('button', { name: '見積・受注', exact: true }).click();
-        await page.getByRole('button', { name: '正式受注の操作', exact: true }).click();
-        await openPreview();
-        const deskPreview = page.locator('.pa-confirmation-preview-dialog');
-        const brandedFrame = deskPreview.locator('iframe.pa-confirmation-preview__email');
-        assert.equal(await brandedFrame.getAttribute('sandbox'), '');
-        assert.equal(await brandedFrame.getAttribute('srcdoc'), null);
-        assert.doesNotMatch(await deskPreview.innerText(), /198,550/u);
-        await deskPreview.getByRole('button', { name: '金額・原本を表示' }).click();
-        assert.match(await deskPreview.innerText(), /198,550/u);
-        assert.match(await brandedFrame.getAttribute('srcdoc'), /ARA-TECH/u);
-        await deskPreview.getByRole('button', { name: '金額・原本を表示' }).click();
-        assert.equal(await brandedFrame.getAttribute('srcdoc'), null);
-        assert.doesNotMatch(await deskPreview.innerText(), /198,550/u);
-        assert(await deskPreview.evaluate(node => node.getBoundingClientRect().width <= innerWidth));
-        await page.screenshot({ path: path.join(out, 'desk-confirmation-390.png') });
-        await page.getByLabel('上記の内容を確認しました。').check();
-        await ownerButton().click();
-        await page.locator('.pa-confirmation-final-dialog').waitFor({ state: 'visible' });
-        // Simulate a case change while the final confirmation is displayed.
-        await page.locator(`[data-case="${fixture.otherId}"]`).evaluate(node => node.click());
-        await deskPreview.waitFor({ state: 'detached' });
-        await page.locator('.pa-confirmation-final-dialog').waitFor({ state: 'detached' });
-        assert.equal(issueCalls(), 0);
-        await page.setViewportSize({ width: 1366, height: 1000 });
-        await page.locator(`[data-case="${fixture.inquiryId}"]`).click();
-        await page.getByRole('button', { name: '見積・受注', exact: true }).click();
-        await page.getByRole('button', { name: '正式受注の操作', exact: true }).click();
-        await openPreview();
-        await page.screenshot({ path: path.join(out, 'desk-confirmation-1366.png') });
-        await page.getByLabel('上記の内容を確認しました。').check(); await ownerButton().click();
-        await page.getByRole('button', { name: '正式受注確認を発行する（送信しない）' }).click();
-        await page.getByRole('button', { name: '正式受注確認を送る' }).waitFor({ state: 'visible' });
+        await page.getByRole('button', { name: '見積・正式受注', exact: true }).click();
+        const orderActions = page.getByRole('region', { name: '見積・正式受注の操作' });
+        await orderActions.getByLabel('契約区分').waitFor();
+        assert.equal(await page.getByText('発行済み・旧手順の確認', { exact: true }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: '正式受注確認を発行準備', exact: true }).count(), 0);
         assert.equal(new URL(page.url()).pathname, '/pa-admin.html');
         assert.equal(context.pages().length, 1, 'CASE DESK must not open the legacy admin');
+        assert.deepEqual(await counts(fixture.db, fixture.inquiryId), before);
+
+        // Exercise legacy issue and replacement on their retained route.
+        await page.setViewportSize({ width: 1366, height: 1000 });
+        await page.goto(`${base}/harness.html`);
+        await openPreview();
+        await page.getByLabel('上記の内容を確認しました。').check();
+        await ownerButton().click();
+        await page.getByRole('button', { name: '正式受注確認を発行する（送信しない）' }).click();
+        await page.getByRole('button', { name: '正式受注確認を送る' }).waitFor({ state: 'visible' });
         const afterIssue = await counts(fixture.db, fixture.inquiryId);
         assert.equal(afterIssue.offers, before.offers + 1); assert.equal(afterIssue.tokens, before.tokens + 1); assert.equal(afterIssue.contracts, before.contracts); assert.equal(apiActions.filter((action) => action === 'dispatch_outbox').length, 0);
         await page.setViewportSize({ width: 1366, height: 1000 });
@@ -235,13 +228,22 @@ async function main() {
         )).rows, otherCaseBefore);
         const beforeReadOnly = apiActions.length;
         await page.goto(`${base}/pa-admin.html?case=${fixture.inquiryId}&mail-view=readonly`);
-        await page.getByRole('button', { name: '見積・受注', exact: true }).click();
+        await page.getByRole('button', { name: '見積・正式受注', exact: true }).click();
         await page.getByRole('heading', { name: '見積・正式受注', exact: true }).waitFor();
         assert.equal(await page.getByRole('button', { name: '正式受注の操作', exact: true }).count(), 0);
         assert.equal(apiActions.length, beforeReadOnly);
 
+        // Run the still-applicable confirmation-preview portion as an
+        // independently named regression. The unflagged historical test
+        // remains intact and continues into its legacy billing scenarios.
+        if (process.env.PAUI132_PREVIEW_REGRESSION_ONLY) {
+            console.log('PAUI-132 retained confirmation preview and read-only regression: PASS; legacy billing not run in this subtest');
+            return;
+        }
+
         billingFixture = await setup();
         const f = billingFixture;
+        await installDeskReadback(f.db);
         process.env.ALLOWED_ORIGINS = base;
         const case_id = f.inquiryId;
         await f.createEstimate();
@@ -273,9 +275,9 @@ async function main() {
         const recordPayment = async ({ button, title, action, submit, amount, date }) => {
             await page.getByRole('button', { name: button, exact: true }).click();
             const paymentForm = page.getByRole('dialog', { name: title, exact: true });
-            await paymentForm.getByRole('button', { name: '金額を表示・入力' }).click();
-            await paymentForm.getByLabel('入金確認日').fill(date);
+            await paymentForm.getByLabel('実際の入金日').fill(date);
             await paymentForm.locator('input[type="number"]').fill(String(amount));
+            await paymentForm.getByLabel('入金方法').selectOption('bank_transfer');
             await paymentForm.getByLabel('確認メモ').fill('合成案件の確認済み入金');
             const response = entryResponse(action);
             await paymentForm.getByRole('button', { name: submit, exact: true }).click();
@@ -289,7 +291,6 @@ async function main() {
         assert.equal(originalPrepayment.billing_id, null);
         await page.getByRole('button', { name: '前払いを訂正', exact: true }).click();
         const correction = page.getByRole('dialog', { name: '前払い記録の訂正', exact: true });
-        await correction.getByRole('button', { name: '金額を表示・入力' }).click();
         await correction.getByLabel('対象記録').selectOption(originalPrepayment.id);
         await correction.getByLabel('訂正差額（減額はマイナス）').fill('-5000');
         await correction.getByLabel('訂正理由').fill('合成案件の照合による訂正');
@@ -300,13 +301,12 @@ async function main() {
         const settle = page.getByRole('button', { name: '実施・精算を確認', exact: true });
         await settle.click();
         let form = page.getByRole('dialog', { name: '実施・精算確認', exact: true });
-        assert.equal(await form.getByLabel('最終精算額（円）').inputValue(), '');
-        assert.equal(await form.getByRole('button', { name: '実施・精算を確定' }).isDisabled(), true);
+        assert.equal(await form.getByLabel('最終精算額（円）').inputValue(), '110000');
+        assert.equal(await form.getByRole('button', { name: '実施・精算を確定' }).isEnabled(), true);
         await page.keyboard.press('Escape');
         await form.waitFor({ state: 'detached' });
         assert.equal(apiActions.filter(action => action === 'confirm_settlement').length, 0);
         await settle.click();
-        await form.getByRole('button', { name: '金額を表示・入力' }).click();
         assert.equal(await form.getByLabel('最終精算額（円）').inputValue(), '110000');
         await form.getByLabel('確認根拠').fill('隔離案件の実施確認');
         await form.getByRole('button', { name: '実施・精算を確定' }).click();
@@ -318,8 +318,8 @@ async function main() {
             submit:'入金のみ記録', amount:20000, date:'2026-11-08' });
         await page.getByRole('button', { name: '案件完了を確認', exact: true }).click();
         form = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
-        await form.getByRole('button', { name: '金額を表示・入力' }).click();
-        await form.getByLabel('追加入金確認日').fill('2026-11-10');
+        await form.getByLabel('実際の追加入金日').fill('2026-11-10');
+        await form.getByLabel('入金方法').selectOption('bank_transfer');
         assert.equal(await form.getByLabel('今回確認した金額（円）').inputValue(), '65000');
         await form.getByRole('button', { name: '全条件を確認して完了' }).click();
         assert.equal(apiActions.filter(action => action === 'close_case').length, 0);
@@ -365,22 +365,23 @@ async function main() {
         await page.reload();
         await page.waitForFunction(() => document.getElementById('head-state')?.textContent === '入金確認済みで完了');
         await page.getByRole('button', { name: '請求・入金', exact: true }).click();
-        await page.getByText('bank_transfer', { exact: true }).first().waitFor();
-        assert.equal(await page.getByRole('button', { name: '請求・入金の操作', exact: true }).count(), 0);
+        await page.getByText('銀行振込', { exact: true }).first().waitFor();
+        await page.getByRole('button', { name: '請求・入金の操作', exact: true }).click();
+        await page.locator('#commercial-actions-host').getByText('請求 #1', { exact: true }).waitFor();
+        assert.equal(await page.getByRole('button', { name: '案件完了を確認', exact: true }).count(), 0);
         console.log('PASS CASE DESK prepayment, append-only correction, partial payment, exact remaining balance, and closure without separate invoice or billing mail');
 
         const openDesk = async (testFixture, invoice) => {
             process.env.ALLOWED_ORIGINS = base;
             handler = createHandler({ service: testFixture.service, ...options });
             await page.goto(`${base}/pa-admin.html?case=${testFixture.inquiryId}`);
-            await page.getByRole('button', { name: invoice ? '請求・入金' : '見積・受注', exact: true }).click();
-            await page.getByRole('button', { name: invoice ? '請求・入金の操作' : '正式受注の操作', exact: true }).click();
+            await page.getByRole('button', { name: invoice ? '請求・入金' : '見積・正式受注', exact: true }).click();
+            if(invoice)await page.getByRole('button', { name: '請求・入金の操作', exact: true }).click();
         };
         const reviewPdf = async (invoice, bytes, filename) => {
             const name = invoice ? '請求書' : '見積書';
             await page.getByRole('button', { name: name + 'PDFを送る', exact: true }).click();
             const draft = page.getByRole('dialog', { name: name + 'の送付', exact: true });
-            await draft.getByRole('button', { name: '金額を表示・入力' }).click();
             await draft.getByLabel('税込金額（円）').fill('110000');
             await draft.locator('input[type=file]').setInputFiles({ name: filename, mimeType: 'application/pdf', buffer: bytes });
             if (invoice) await draft.getByLabel('合意した支払期限（未確定の場合は空欄）').fill('2026-11-30');
@@ -388,8 +389,7 @@ async function main() {
             const review = page.getByRole('dialog', { name: name + 'の送付内容', exact: true });
             await review.getByText(filename).waitFor();
             const send = review.getByRole('button', { name: name + 'を送信する', exact: true });
-            assert.equal(await send.isDisabled(), true);
-            await review.getByRole('button', { name: '本文・金額を表示' }).click();
+            assert.equal(await send.isEnabled(), true);
             assert.equal(await review.locator('iframe').getAttribute('sandbox'), '');
             assert.match(await review.locator('iframe').getAttribute('srcdoc'), /ARA-TECH/u);
             assert.equal(await send.isDisabled(), false);
@@ -397,6 +397,7 @@ async function main() {
         };
         pdfFixture = await setup();
         const pf = pdfFixture;
+        await installDeskReadback(pf.db);
         await openDesk(pf, false);
         const proof = {
             case_id: pf.inquiryId, body: '確認した内容', cc_addresses: [],
@@ -425,8 +426,10 @@ async function main() {
         const sendRevision = await reviewPdf(false, revisedPdf, revisedFilename);
         assert.equal(pf.state.sendCount, 1);
         await sendRevision.click();
-        await page.getByRole('cell', { name: /^版 2 \/ /u }).waitFor();
-        await page.getByRole('cell', { name: /^版 1 \/ /u }).waitFor();
+        await page.getByRole('button', { name: '見積・正式受注', exact: true }).click();
+        await page.getByText('見積・正式受注の履歴',{exact:true}).click();
+        await page.locator('#estimate-commercial').getByRole('cell', { name: /^第2版（現行） \/ /u }).waitFor();
+        await page.locator('#estimate-commercial').getByRole('cell', { name: /^第1版 \/ /u }).waitFor();
         const revisedSnapshot = await pf.service.snapshot(pf.inquiryId);
         const [original, revision] = [...revisedSnapshot.estimates].sort((a,b) => a.revision_number-b.revision_number);
         assert.deepEqual([original.revision_number, revision.revision_number], [1, 2]);
@@ -478,8 +481,8 @@ async function main() {
         assert.equal(context.pages().length, 1);
         await page.getByRole('button', { name: '案件完了を確認', exact: true }).click();
         const closeInvoice = page.getByRole('dialog', { name: '入金確認と案件完了', exact: true });
-        await closeInvoice.getByRole('button', { name: '金額を表示・入力' }).click();
-        await closeInvoice.getByLabel('追加入金確認日').fill('2026-11-12');
+        await closeInvoice.getByLabel('実際の追加入金日').fill('2026-11-12');
+        await closeInvoice.getByLabel('入金方法').selectOption('bank_transfer');
         await closeInvoice.getByLabel('確認メモ').fill('隔離案件の請求書に対する入金を確認');
         await closeInvoice.getByRole('button', { name: '全条件を確認して完了' }).click();
         await page.waitForFunction(() => document.getElementById('head-state')?.textContent === '入金確認済みで完了');
@@ -489,6 +492,7 @@ async function main() {
         console.log('PASS CASE DESK estimate and separate invoice PDFs, byte identity on delivery, payment and close');
 
         unknownFixture = await setup();
+        await installDeskReadback(unknownFixture.db);
         unknownFixture.state.transport = 'uncertain';
         await openDesk(unknownFixture, false);
         const sendUnknown = await reviewPdf(false, unknownFixture.quote, '送信結果照合テスト.pdf');
@@ -501,7 +505,7 @@ async function main() {
         assert.equal(await page.getByRole('button', { name: '見積書PDFを送る', exact: true }).count(), 0);
         assert.equal(unknownFixture.state.sendCount, 1);
         console.log('PASS CASE DESK lost Gmail response stays UNKNOWN on reload and cannot resend');
-        const result = { pass: true, widths: [1366, 940, 390], zoom: '200%', unchecked_disabled: true, checked_enabled: true, final_dialog_open: true, preview_open_mutation: 0, preview_refresh_mutation: 0, final_dialog_mutation: 0, escape_close: true, back_close: true, focus_return: true, rerender_binding: true, refresh_binding: true, double_click_singleton: true, visible_error: true, issue_without_dispatch: true, desk_same_tab: true, desk_switch_cancels_confirmation: true, issued_preview: true, unknown_replacement_blocked: true, atomic_replacement_dialog: true, atomic_replacement_prepared_without_send: true, active_token_count: 1, desk_pdf_delivery: true, desk_estimate_revision_originals: true, desk_prepayment_partial_and_correction: true, desk_billing_late_reads: { finalPaymentRows, finalClosureProof }, preview_payload_guard: true, desk_separate_invoice_close: true, unknown_pdf_send_no_retry: true, real_issue: 0, real_email: 0 };
+        const result = { pass: true, widths: [1366, 940, 390], zoom: '200%', unchecked_disabled: true, checked_enabled: true, final_dialog_open: true, preview_open_mutation: 0, preview_refresh_mutation: 0, final_dialog_mutation: 0, escape_close: true, back_close: true, focus_return: true, rerender_binding: true, refresh_binding: true, double_click_singleton: true, visible_error: true, issue_without_dispatch: true, desk_same_tab: true, desk_contract_profile_gate: true, issued_preview: true, unknown_replacement_blocked: true, atomic_replacement_dialog: true, atomic_replacement_prepared_without_send: true, active_token_count: 1, desk_pdf_delivery: true, desk_estimate_revision_originals: true, desk_prepayment_partial_and_correction: true, desk_billing_late_reads: { finalPaymentRows, finalClosureProof }, preview_payload_guard: true, desk_separate_invoice_close: true, unknown_pdf_send_no_retry: true, real_issue: 0, real_email: 0 };
         fs.writeFileSync(path.join(out, 'pa-est-006-browser-results.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
     } finally {
         for (const release of releaseHeldDeskReads) release();

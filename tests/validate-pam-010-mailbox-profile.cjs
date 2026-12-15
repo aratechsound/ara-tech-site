@@ -85,7 +85,6 @@ async function browserConfig(body, ok){
     checks.push({name:'profile helper zero DB',db_calls:0,gmail_get:1,result:'PASS'});
     const source=fs.readFileSync(path.join(__dirname,'../api/pa-gmail.js'),'utf8');
     const policies=[...source.slice(source.indexOf('const ACTION_POLICY'),source.indexOf('const parseBody')).matchAll(/\s+(\w+): "(PA_[A-Z_]+)"/g)];
-    assert.equal(policies.length,14);
     assert.deepEqual(Object.fromEntries(policies.map(([,action,policy])=>[action,policy])),{
         inbox_list:'PA_GMAIL_SYNC',
         inbox_review:'PA_GMAIL_ATTACHMENT_GET',
@@ -93,6 +92,10 @@ async function browserConfig(body, ok){
         inbox_sync:'PA_GMAIL_SYNC',
         inbox_decide:'PA_GMAIL_MANUAL_LINK',
         sync:'PA_GMAIL_SYNC',
+        mark_handled:'PA_GMAIL_SYNC',
+        resolve_closed_reply:'PA_GMAIL_SYNC',
+        close_for_recontact:'PA_GMAIL_SYNC',
+        sync_recontact:'PA_GMAIL_SYNC',
         manual_link:'PA_GMAIL_MANUAL_LINK',
         link_intake_follow_up:'PA_GMAIL_MANUAL_LINK',
         attachment_download:'PA_GMAIL_ATTACHMENT_GET',
@@ -100,6 +103,10 @@ async function browserConfig(body, ok){
         reply_context:'PA_GMAIL_REPLY_PREVIEW',
         reply_preview:'PA_GMAIL_REPLY_PREVIEW',
         send_reply:'PA_GMAIL_SEND_REPLY',
+        send_confirmed_reply:'PA_GMAIL_SEND_REPLY',
+        cancel_prepared_reply:'PA_GMAIL_SEND_REPLY',
+        prepared_reply_status:'PA_GMAIL_REPLY_STATUS',
+        reconcile_reply:'PA_GMAIL_REPLY_PREVIEW',
         reconcile_estimate_submission:'PA_GMAIL_RECONCILE_ESTIMATE'
     });
     for(const [,action,policy] of policies){
