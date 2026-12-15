@@ -25,6 +25,8 @@ function dateBand(band, basis) {
 
 async function layoutReceipt(doc, font, snapshot, quoteCount) {
   const {customer, estimate, terms, acceptance, case: event} = snapshot;
+  const notes=snapshot.customer_acknowledgement?.special_notes;
+  const inset=notes?4:0;
   const rental = terms.contract_type === 'EQUIPMENT_RENTAL';
   const agreed = Boolean(acceptance?.agreed);
   const logo = async color => doc.embedPng(fs.readFileSync(path.join(__dirname, '../img/ara-tech-logo-horizontal-' + color + '.png')));
@@ -107,7 +109,7 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
     text(row, margin, y, 14, true);
     y += 21;
   }
-  y += 8;
+  y += 8-inset;
   const start = terms.cancellation_basis_date, end = terms.payment_basis_date;
   const eventDay = [japaneseDate(event.event_date), event.event_time].filter(Boolean).join(' ');
   const rows = [
@@ -121,7 +123,7 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
   const blocks = rows.map(([label, value, size, bold]) => {
     const offset = label ? mm(32) : 0;
     const lines = wrap(value, size, span - mm(8) - offset);
-    return {label, lines, offset, size, bold, h:(label ? 30 : 43) + (lines.length-1)*size*1.5};
+    return {label, lines, offset, size, bold, h:(label ? 30 : 43)-inset + (lines.length-1)*size*1.5};
   });
   const boxHeight = blocks.reduce((total, block) => total+block.h, 40);
   ensure(Math.min(boxHeight+24, bottom-72));
@@ -133,14 +135,14 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
     if (!fits) ensure(block.h);
     if (block.label) rect(margin, y, span, 0.65, line);
     const step = block.size * 1.5;
-    y += block.label ? 19 : 26;
+    y += (block.label ? 19 : 26)-inset/2;
     text(block.label, margin+12, y, 9, false, muted);
     for (const row of block.lines) {
       ensure(2);
       text(row, margin+12+block.offset, y, block.size, block.bold);
       y += step;
     }
-    y += (block.label ? 11 : 17) - step;
+    y += (block.label ? 11 : 17)-inset/2 - step;
   }
   ensure(40);
   rect(margin+0.5, y, span-1, 39, pale);
@@ -149,8 +151,20 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
   const money = Number(estimate.amount_minor).toLocaleString('ja-JP')+'円';
   text(money, right-12, y+26, 14, true, ink, true);
   text('ご依頼金額（税込）', right-26-measure(money,14), y+25, 9, false, muted, true);
-  y += 66;
-  ensure(248);
+  if (notes) {
+    const lines=wrap(notes,10,span-24);
+    y+=50;
+    ensure(44);
+    heading('特記事項',margin);
+    y+=19;
+    for(const row of lines){
+      ensure(15);
+      text(row,margin+12,y+11,10);
+      y+=15;
+    }
+    y+=12;
+  } else y += 66;
+  ensure(notes?214:248);
   const leftWidth = mm(96), payX = margin + leftWidth + mm(7), payWidth = right-payX;
   heading('キャンセル・変更条件', margin);
   heading('お支払期限', payX);
@@ -161,7 +175,7 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
   for (const [index, [label, dates, rate]] of table.entries()) {
     const size = index ? 9.4 : 8.6;
     const dateLines = wrap(dates, size, leftWidth-126);
-    const h = 27 + (dateLines.length-1)*13;
+    const h = 27-inset + (dateLines.length-1)*13;
     if (!index) rect(margin, y, leftWidth, h, rgb(0.93,0.965,0.99));
     text(label, margin+4, y+17, size, !index);
     dateLines.forEach((row,i)=>text(row, margin+85, y+17+i*13, size, !index));
@@ -170,7 +184,7 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
     rect(margin, y, leftWidth, 0.65, line);
   }
   const basis = (rental ? 'レンタル開始日' : 'イベント開催日')+'（'+calendarLabel(start,start)+'）';
-  y += 19;
+  y += 19-inset;
   for (const row of wrap(basis+'を基準に、正式受注成立後のキャンセル料を算定します。詳しくは第2条をご覧ください。',8.6,leftWidth)) {
     text(row, margin, y, 8.6, false, muted);
     y += 14;
@@ -183,7 +197,7 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
   text(custom ? '個別に合意した支払期限です。' : rule, payX+12, top+51, 8.6, false, muted);
   if (!custom) text('金融機関の休業日は翌営業日に繰り越します。', payX+12, top+65, 8.6, false, muted);
   text('お支払いについては第'+(rental ? 7 : 5)+'条をご覧ください。', payX, top+100, 8.6, false, muted);
-  y += 11;
+  y += notes ? 3 : 11;
   function detail(value) {
     for (const row of wrap(value, 9.4, span-24)) {
       ensure(18);
@@ -196,12 +210,12 @@ async function layoutReceipt(doc, font, snapshot, quoteCount) {
     ? ['確認者氏名　'+acceptance.confirmer_name, '確認日時　'+(snapshot.confirmed_at_jst || acceptance.confirmed_at)]
     : ['次ページからの'+(rental ? 'ご利用条件' : 'ご依頼条件')+'と別紙のお見積書をご確認ください。','この書類の閲覧だけでお申し込みが確定することはありません。'];
   const lines = status.flatMap(row=>wrap(row,9.4,span-24));
-  const statusHeight = 46 + 17*lines.length;
+  const statusHeight = (notes?39:46) + 17*lines.length;
   ensure(statusHeight);
   rect(margin, y, span, statusHeight, rgb(0.968,0.98,0.99));
   rect(margin, y, span, 1.5, blue);
-  text(agreed ? '正式なご依頼を承りました' : 'お申し込み前のご確認', margin+12, y+26, 11, true);
-  lines.forEach((row,i)=>text(row, margin+12, y+47+i*17, 9.4));
+  text(agreed ? '正式なご依頼を承りました' : 'お申し込み前のご確認', margin+12, y+(notes?21:26), 11, true);
+  lines.forEach((row,i)=>text(row, margin+12, y+(notes?40:47)+i*17, 9.4));
   y += statusHeight+4;
   detail('対象見積　'+estimate.original_filename);
 

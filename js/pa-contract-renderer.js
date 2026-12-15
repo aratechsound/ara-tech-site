@@ -38,6 +38,11 @@
         } else {
             addPair(conditions, "対象業務", event.service_scope);
         }
+        const notes = snapshot.customer_acknowledgement?.special_notes;
+        if (profiled && notes) {
+            addPair(conditions, '特記事項', notes);
+            conditions.lastElementChild.classList.add('multiline');
+        }
         addPair(conditions, "対象見積", `第${estimate.revision_number || "—"}版／${estimate.original_filename}`);
         byId('other-conditions').querySelector('summary').firstChild.textContent = profiled ? terms.terms_title + 'の全文を確認する ' : 'その他の条件を確認する ';
         if (profiled) {

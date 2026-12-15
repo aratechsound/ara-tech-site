@@ -25,13 +25,24 @@ export function remainingDraftAttachments(missing, selected) {
 // belong to the signed-in tab and are released when its authentication ends.
 export function createMailDraftStore(storage) {
   const drafts = new Map();
+  // Notes belong only to the current signed-in draft, never to local storage.
+  const notes = new Map();
   return {
-    forgetFiles(){ drafts.clear(); },
+    forgetFiles(){ drafts.clear(); notes.clear(); },
     forCase(ownerId, caseId, mode) {
       const key = prefix + [ownerId, caseId, mode].map(encodeURIComponent).join(':');
       const documentKey = key+':reviewed-document';
       const profileKey = key+':contract-profile';
       return {
+        readNotes(identity){
+          const saved=notes.get(key);
+          if(saved?.identity!==identity)notes.delete(key);
+          return notes.get(key)?.value||'';
+        },
+        saveNotes(identity,value){
+          if(value.trim())notes.set(key,{identity,value});
+          else notes.delete(key);
+        },
         contractProfile(){
           try { return JSON.parse(storage?.getItem(profileKey) || 'null'); } catch { return null; }
         },
@@ -78,6 +89,7 @@ export function createMailDraftStore(storage) {
           return persisted;
         },
         clear(){
+          notes.delete(key);
           drafts.delete(key);
           try { storage?.removeItem(key); storage?.removeItem(documentKey); storage?.removeItem(profileKey); } catch {}
         }

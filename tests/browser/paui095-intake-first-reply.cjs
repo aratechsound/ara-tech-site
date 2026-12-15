@@ -234,6 +234,15 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   const extraFile=attachmentList.locator('li').filter({hasText:extraName});
   await extraFile.getByRole('button',{name:extraName+'を削除'}).click();
   assert.equal(await extraFile.count(),0);
+  const noteSample='搬入 <A&B>\n回収 第二受付\n操作 主催者';
+  if(process.argv.includes('--paui132-history-check')){
+    await page.locator('.pa-order-notes summary').click();
+    const notes=page.getByRole('textbox',{name:'特記事項',exact:true});
+    assert.equal(await notes.inputValue(),'');
+    await notes.fill(noteSample);
+    assert.equal(await composer.getByLabel('本文',{exact:true}).inputValue(),'隔離試験の正式受注内容');
+    assert.equal(await attachmentList.locator('li').count(),6);
+  }
   await capture('isolated-mail-attachments',composer.getByRole('button',{name:'送信内容を確認'}));
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await composer.getByLabel(/原本を確認し、登録済みの税込/u).check();
@@ -247,6 +256,10 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   await customerPreview.locator('#agree:disabled').waitFor({state:'visible'});
   await customerPreview.locator('#conditions').getByText('対象見積書記載の業務',{exact:true}).waitFor();
   assert.equal(await customerPreview.locator('#submit').isDisabled(),true);
+  if(process.argv.includes('--paui132-history-check')){
+    assert.equal(await customerPreview.locator('#conditions dd.multiline').textContent(),noteSample);
+    assert(!(await emailContent.locator('body').innerText()).includes('第二受付'));
+  }
   await composer.getByRole('button',{name:'編集に戻る'}).click();
   assert.equal(await composer.getByLabel('本文',{exact:true}).inputValue(),'隔離試験の正式受注内容');
   assert.equal(await composer.locator('[data-files] li').count(),process.argv.includes('--paui132-history-check')?6:1);
@@ -267,6 +280,9 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   assert.match(deliveredHtml,/ara-tech-line-official-qr\.png/u);
   assert.match(deliveredHtml,/隔離試験の正式受注内容/u);
   if(process.argv.includes('--paui132-history-check')){
+    const [savedOffer]=await rows('select snapshot from pa_contract_offers where inquiry_id=$1',[caseId]);
+    assert.equal(savedOffer.snapshot.customer_acknowledgement.special_notes,noteSample);
+    assert.equal(savedOffer.snapshot.customer_acknowledgement.receipt_layout_version,'V4.2');
     const [job]=await rows("select id,provider_message_id from pa_commercial_outbox where inquiry_id=$1 and job_kind='confirmation'",[caseId]);
     const indexed=await rows('select inquiry_id,gmail_message_id,gmail_thread_id,to_addresses,attachment_metadata from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[caseId,job.provider_message_id]);
     assert.equal(indexed.length,1,'formal delivery indexed');assert.equal(indexed[0].inquiry_id,caseId);assert.equal(indexed[0].gmail_message_id,sent.at(-1).id);assert.equal(indexed[0].gmail_thread_id,sent.at(-1).threadId);

@@ -77,6 +77,10 @@
         renderer.addPair(root, "イベント", snapshot.case.event_name);
         if(snapshot.terms.contract_type==='EQUIPMENT_RENTAL')renderer.addPair(root,'レンタル期間',renderer.date(snapshot.terms.cancellation_basis_date)+'〜'+renderer.date(snapshot.terms.payment_basis_date));
         else renderer.addPair(root, "開催日時", renderer.date(snapshot.case.event_date) + (snapshot.case.event_time ? ` ${snapshot.case.event_time}` : ""));
+        if(snapshot.customer_acknowledgement?.special_notes){
+            renderer.addPair(root,'特記事項',snapshot.customer_acknowledgement.special_notes);
+            root.lastElementChild.classList.add('multiline');
+        }
         if(snapshot.terms.terms_title)renderer.addPair(root,'適用条件',snapshot.terms.terms_title);
         renderer.addPair(root, "見積版", `第${snapshot.estimate.revision_number || "—"}版`);
         renderer.addPair(root, "金額", renderer.money(snapshot.estimate.amount_minor, snapshot.estimate.currency));

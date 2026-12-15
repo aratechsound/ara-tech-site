@@ -826,7 +826,8 @@ function estimateCommercial(c, section='estimate'){
       title:offer=>'確認 '+estimateVersion(offer.version)+' / '+(offer.state==='accepted'?'顧客同意の記録あり':
         offer.state==='revoked'?'失効済み':offer.state==='unknown'?'状態を照合中':
           Date.parse(offer.expires_at)<=Date.now()?'期限切れ':unconfirmedOfferLabel),
-      body:offer=>'有効期限 '+date(offer.expires_at),
+      body:offer=>'有効期限 '+date(offer.expires_at)+(offer.snapshot?.customer_acknowledgement?.special_notes
+        ?'\n特記事項\n'+offer.snapshot.customer_acknowledgement.special_notes:''),
       time:offer=>offer.issued_at
     });
     const progress=c.progress||{};

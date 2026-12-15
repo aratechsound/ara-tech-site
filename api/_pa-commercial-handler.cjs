@@ -8,6 +8,7 @@ const canReopenPaidCase = actorId => {
 };
 
 const ACTIONS = new Set([
+  'confirmation_document_read','confirmation_pdf_read','confirmation_email_read',
   'issue_direct_confirmation_and_send', 'issue_draft_confirmation', 'issue_draft_confirmation_and_send', 'estimate_draft_preview', 'queue_estimate_draft_and_send',
   'payment_basis_snapshot','select_payment_basis','confirm_payment_basis','cancel_payment_confirmation','register_invoice_basis','change_invoice_dates','close_business_case','invoice_draft_preview','queue_invoice_draft_and_send',
   'snapshot', 'document', 'confirmation_draft_preview', 'estimate_amount_preview', 'confirmation_preview', 'confirmation_receipt_preview', 'confirmation_send_preview', 'confirmation_send_receipt_preview', 'begin_revision', 'issue_estimate', 'issue_confirmation', 'replace_confirmation', 'revoke_confirmation',
@@ -86,6 +87,17 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
           if(!canReopenPaidCase(actor.id))throw Error('not_authorized');
           result=await ({select_payment_basis:service.selectPaymentBasis,confirm_payment_basis:service.confirmPaymentBasis,cancel_payment_confirmation:service.cancelPaymentConfirmation,register_invoice_basis:service.registerInvoiceBasis,change_invoice_dates:service.changeInvoiceDates,close_business_case:service.closeBusinessCase}[input.action])(input,actor);break;
         case 'document': return streamAttachmentResponse(res, await service.document(input.case_id, input.document_id));
+        case 'confirmation_document_read':
+        case 'confirmation_pdf_read':
+        case 'confirmation_email_read': {
+          if(!isUuid(input.case_id)||typeof input.special_notes!=='string'||!input.special_notes.trim()
+            ||input.action!=='confirmation_document_read'&&!/^[a-f0-9]{64}$/u.test(input.document_fingerprint))
+            throw Error('invalid_commercial_request');
+          const draft={...input,profiled:true};
+          if(input.action==='confirmation_pdf_read')return streamAttachmentResponse(res,await service.confirmationDraftReceipt(draft));
+          result=input.action==='confirmation_document_read'?await service.confirmationDraftDocument(draft):await service.confirmationDraftAuditPreview(draft);
+          break;
+        }
         case 'confirmation_draft_preview': result = await service.confirmationDraftPreview(input, actor); break;
         case 'estimate_amount_preview': result = await service.estimateAmountPreview(input); break;
         case 'estimate_draft_preview': result = await service.estimateDraftPreview(input, actor); break;

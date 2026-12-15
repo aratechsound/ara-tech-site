@@ -667,8 +667,13 @@ const openConfirmationPreview = async (context, issuedConfirmation = null, repla
 export const openConfirmationPreviewForCurrentCase = () => openConfirmationPreview(activeWorkspaceContext);
 
 const readOrder = async (context,view,fields={},binary=false) => {
+    const {special_notes,...profile}=context.contractFields?.()||{};
+    if(special_notes){
+        const action={'draft-document':'confirmation_document_read','draft-receipt':'confirmation_pdf_read','draft-email-audit':'confirmation_email_read'}[view];
+        return api(context,action,{...profile,...fields,special_notes},binary);
+    }
     const {caseId,token}=await caseAccess(context);
-    const query=new URLSearchParams({surface:'commercial',view,case_id:caseId,...(context.contractFields?.()||{}),...fields});
+    const query=new URLSearchParams({surface:'commercial',view,case_id:caseId,...profile,...fields});
     const response=await fetch('/api/pa-mail?'+query,{headers:{Authorization:`Bearer ${token}`},
         cache:'no-store',signal:context.signal});
     if(binary&&response.ok)return response.blob();
@@ -832,7 +837,11 @@ export async function renderDeskConfirmationActions(root, context) {
             if(!context.readOnly)context.confirmationDraft?.saveContractProfile({type:selected,sha256:currentDigest(),years:yearInputs});
             inlineHost?.firstElementChild?.dispatchEvent(new CustomEvent('order-profile-change'));
         };
-        const contractFields=()=>({contract_type:selected,...(selected==='EQUIPMENT_RENTAL'&&yearInputs?yearInputs:{})});
+        const noteKey=[current?.id||'',...data.offers.map(offer=>offer.id).sort()].join(':');
+        const notes=element('textarea','');
+        const noteDraft=context.readOnly?null:context.confirmationDraft;
+        notes.value=noteDraft?.readNotes?.(noteKey)||'';
+        const contractFields=()=>({contract_type:selected,...(notes.value.trim()&&{special_notes:notes.value}),...(selected==='EQUIPMENT_RENTAL'&&yearInputs?yearInputs:{})});
         const showRentalPeriod=({start,end})=>{
             const [startYear,startMonth,startDay]=start.split('-').map(Number);
             const [endYear,endMonth,endDay]=end.split('-').map(Number);
@@ -870,6 +879,26 @@ export async function renderDeskConfirmationActions(root, context) {
             const label=element('label','field','契約区分');
             select.append(new Option('選択してください',''),new Option('PA・現場技術業務','PA_EVENT'),new Option('機材レンタル','EQUIPMENT_RENTAL'));
             select.value=selected;label.append(select);choices.append(label);overview.insertBefore(choices,tools);overview.insertBefore(years,tools);
+            const notePanel=element('details','pa-order-notes');
+            const summary=element('summary','','特記事項（任意）');
+            const noteLabel=element('label','field','お客様の確認画面・確認書に表示されます');
+            notes.setAttribute('aria-label','特記事項');
+            notes.rows=3;
+            notes.autocomplete='off';
+            notePanel.open=Boolean(notes.value);
+            if(notes.value)summary.textContent='特記事項（記入あり）';
+            noteLabel.append(notes);
+            notePanel.append(summary,noteLabel);
+            overview.insertBefore(notePanel,tools);
+            notes.oninput=()=>{
+                summary.textContent=notes.value.trim()?'特記事項（記入あり）':'特記事項（任意）';
+                noteDraft?.saveNotes?.(noteKey,notes.value);
+                noteDraft?.rememberDocument?.('');
+                refreshProfile();
+                const invalid=notes.value.trim().replace(/\t/gu,'    ').length>4000;
+                notes.setCustomValidity(invalid?'特記事項は4,000文字以内で入力してください。':'');
+                if(invalid)notes.reportValidity();
+            };
             select.onchange=()=>{
                 selected=select.value;yearInputs=null;years.replaceChildren();refreshProfile();
                 void readRentalPeriod();
@@ -906,6 +935,7 @@ export async function renderDeskConfirmationActions(root, context) {
             documentStatus=element('div','hint','');
             documentStatus.setAttribute('role','status');
             const open=button('正式受注確認書を確認',async()=>{
+                if(!notes.reportValidity())return;
                 open.disabled=true;
                 documentStatus.textContent='確認用の書類を準備しています…';
                 try{

@@ -151,6 +151,10 @@ body:has(#detail-card) .pa-commercial-mail-review iframe {
 }
 .pa-order-overview, .pa-order-original-pages { min-width: 0; }
 .pa-order-actions { align-items: center; }
+.pa-order-notes { margin: 8px 0; min-width: 0; }
+.pa-order-notes summary { cursor: pointer; }
+.pa-order-notes .field { display: grid; gap: 5px; margin-top: 6px; font-size: .9rem; }
+.pa-order-notes textarea { box-sizing: border-box; min-width: 0; width: 100%; resize: vertical; font: inherit; }
 .pa-order-overview .hint:empty { display: none; }
 .pa-order-more { margin: 12px 0; }
 .pa-order-more .inlinebtns { margin-top: 8px; }

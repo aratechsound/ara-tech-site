@@ -93,7 +93,17 @@ const confirmationBodyTemplate = (inquiry, mode = LEGACY_CONFIRMATION) => {
   return `${contact} 様\n\nお世話になっております。\nARA-TECHの荒殿です。\n\n「${String(inquiry.event_name || '').trim()}」の正式受注確認をご案内いたします。\n${request}\n\n確認ページ：{{CONFIRMATION_URL}}\n\nご不明な点や調整が必要な事項がございましたら、正式依頼の前にこのメールへご返信ください。\n\nよろしくお願いいたします。\n\nARA-TECH\n荒殿`;
 };
 
+function specialNotes(input) {
+  const raw=input.special_notes??'';
+  if(typeof raw!=='string')throw Error('invalid_special_notes');
+  const value=raw.replace(/\r\n?|\u2028|\u2029/gu,'\n').replace(/\t/gu,'    ').trim();
+  if(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value)||value.length>4000)
+    throw Error('invalid_special_notes');
+  return value;
+}
+
 const SAFE = new Set([
+  'invalid_special_notes',
   'not_authorized', 'case_unavailable', 'commercial_state_changed',
   'legacy_confirmation_reconciliation_required', 'post_contract_change_required',
   'delivery_outcome_unresolved', 'document_identity_mismatch', 'invalid_estimate',
@@ -836,6 +846,9 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const customerSnapshot = agreement ? await draftCustomerSnapshot(inquiry,estimate,{
       id:estimate.document_id,original_filename:original.filename,mime_type:original.mime_type,sha256:pdf.sha(original.bytes)
     },original.bytes,agreement,DIRECT_CONFIRM_WITH_ESTIMATE,null,true) : null;
+    const notes=specialNotes(input);
+    if(notes&&!profiled)throw Error('invalid_special_notes');
+    if(notes)customerSnapshot.customer_acknowledgement.special_notes=notes;
     const documentFingerprint = customerSnapshot ? pdf.sha(Buffer.from(canonical({
       snapshot:customerSnapshot, case_revision:inquiry.updated_at||null, state_revision:Number(current.state.revision),
       receipt_template:customerSnapshot.customer_acknowledgement.receipt_layout_version ?? pdf.RECEIPT_V41_TEMPLATE_SHA,
@@ -902,6 +915,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       estimate_amount_minor: Number(estimate.amount_minor), conditions: estimate.conditions_snapshot || {},
       ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{formal_offer_ids:formalOfferIds}),terms: agreement, rendered_body: body,
       ...(customerSnapshot&&{quote_scope:customerSnapshot.customer_acknowledgement.quote_scope}),
+      ...(customerSnapshot?.customer_acknowledgement.special_notes && {special_notes:customerSnapshot.customer_acknowledgement.special_notes}),
       ...(agreement?.contract_type && {receipt_layout_version:customerSnapshot.customer_acknowledgement.receipt_layout_version}),
       ...(input.document_fingerprint && {document_fingerprint:documentFingerprint,amount_confirmed:input.amount_confirmed===true}) };
     const preview = { preview_kind: 'draft_read_only', send_authorized: false,
@@ -1010,6 +1024,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         || offer.snapshot?.customer_acknowledgement?.preview_fingerprint !== input.preview_fingerprint) throw Error('idempotency_payload_mismatch');
       const original = await document(caseId, offer.snapshot.estimate.document_id);
       const originalType=offer.snapshot?.terms?.contract_type;
+      if((offer.snapshot.customer_acknowledgement.special_notes||'')!==specialNotes(input))throw Error('idempotency_payload_mismatch');
       if(originalType&&input.contract_type!==originalType)throw Error('idempotency_payload_mismatch');
       const candidate = prepareConfirmationDraft({ caseId, contractType:originalType, estimateId: offer.estimate_revision_id,
         documentId: offer.snapshot.estimate.document_id, estimateSha256: offer.quote_sha256,
@@ -1039,6 +1054,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         preview_binding:{case_updated_at:inquiry.updated_at,...(profiled&&{case_type:inquiry.case_type}),estimate_id:estimate.id,revision_number:Number(estimate.revision_number),
           amount_minor:Number(estimate.amount_minor),document_id:estimate.document_id,filename:original.filename,sha256:draft.manifest[0].sha256},
         customer_acknowledgement:{estimate_revision_id:estimate.id,amount_minor:Number(estimate.amount_minor),source:'owner_pre_issue_preview',preview_fingerprint:prepared.preview.fingerprint,
+          ...(prepared.customerSnapshot.customer_acknowledgement.special_notes && {special_notes:prepared.customerSnapshot.customer_acknowledgement.special_notes}),
           ...(profiled && {receipt_layout_version:prepared.customerSnapshot.customer_acknowledgement.receipt_layout_version}),
           quote_scope:prepared.preview.customer_snapshot.customer_acknowledgement.quote_scope},
         conditions:estimate.conditions_snapshot,...issuanceTerms},
@@ -1071,7 +1087,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const reviewedDocument = reviewed.customerSnapshot;
     const issuedDocument = ready.offer.snapshot;
     const documentFields = ['case','customer','estimate','quote','conditions','related_documents'];
-    const differs = issuedDocument.customer_acknowledgement?.receipt_layout_version !== reviewedDocument.customer_acknowledgement?.receipt_layout_version ||
+    const differs = issuedDocument.customer_acknowledgement?.special_notes !== reviewedDocument.customer_acknowledgement?.special_notes ||
+      issuedDocument.customer_acknowledgement?.receipt_layout_version !== reviewedDocument.customer_acknowledgement?.receipt_layout_version ||
       canonical(issuedDocument.customer_acknowledgement?.quote_scope)!==canonical(reviewedDocument.customer_acknowledgement?.quote_scope) ||
       input.document_fingerprint && (
       documentFields.some(key=>canonical(issuedDocument[key])!==canonical(reviewedDocument[key])) ||
