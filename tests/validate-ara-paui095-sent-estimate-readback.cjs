@@ -135,7 +135,7 @@ async function run() {
               ['invoice', '#detail-card h2:has-text("請求状態")', 'cases'],
               ['conversation', '#case-mail-sync', 'cases'],
               ['schedule', '.schedule-hero', 'cases'],
-              ['history', '#detail-card h2:has-text("案件・工程・メール監査")', 'cases'],
+              ['history', '#detail-card h2:has-text("業務履歴")', 'cases'],
               ['documents', '#material-grid', 'cases']
             ];
         for (const [view, marker, group] of views) {

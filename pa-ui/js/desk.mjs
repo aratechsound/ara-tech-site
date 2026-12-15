@@ -1300,7 +1300,7 @@ function businessEvents(){
   const data=commercialFacts();
   const events=[];
   for(const offer of data?.offers||[]){
-    const jobs=data.outbox.filter(job=>job.aggregate_id===offer.id&&job.job_kind==='confirmation'&&job.inquiry_id===selected);
+    const jobs=(data.outbox||[]).filter(job=>job.aggregate_id===offer.id&&job.job_kind==='confirmation'&&job.inquiry_id===selected);
     const sent=jobs.find(job=>job.state==='sent');
     const job=sent||jobs[0];
     const outcome=sent?'送信済み':job?.state==='failed'?'送信失敗':job?.state==='unknown'?'送信結果未確定':'発行済み';
@@ -1314,7 +1314,7 @@ function businessEvents(){
       html:`<button type="button" class="lightbtn" data-action="estimate">見積・正式受注を開く</button>`});
   }
   const mail=conversationEntries(current()).filter(row=>row.kind==='mail'&&!row.deliveries.some(internalNotification));
-  const commercialIds=new Set((data?.outbox||[]).filter(job=>job.job_kind==='confirmation').map(job=>job.provider_message_id));
+  const commercialIds=new Set((data?.outbox||[]).filter(job=>job.job_kind==='confirmation'&&job.inquiry_id===selected&&job.provider_message_id).map(job=>job.provider_message_id));
   for(const item of mail){
     if(commercialIds.has(item.message.gmail_message_id))continue;
     const incoming=item.message.direction==='inbound';
