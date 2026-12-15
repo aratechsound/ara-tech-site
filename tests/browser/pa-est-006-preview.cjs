@@ -154,37 +154,22 @@ async function main() {
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(`${base}/pa-admin.html?case=${fixture.inquiryId}`);
         await page.getByRole('button', { name: '見積・正式受注', exact: true }).click();
-        await page.getByText('発行済み・旧手順の確認',{exact:true}).click();
-        await openPreview();
-        const deskPreview = page.locator('.pa-confirmation-preview-dialog');
-        const brandedFrame = deskPreview.locator('iframe.pa-confirmation-preview__email');
-        assert.equal(await brandedFrame.getAttribute('sandbox'), '');
-        assert.match(await deskPreview.innerText(), /198,550/u);
-        assert.match(await brandedFrame.getAttribute('srcdoc'), /ARA-TECH/u);
-        assert.equal(await deskPreview.getByRole('button', { name: '金額・原本を表示' }).count(), 0);
-        assert(await deskPreview.evaluate(node => node.getBoundingClientRect().width <= innerWidth));
-        await page.screenshot({ path: path.join(out, 'desk-confirmation-390.png') });
-        await page.getByLabel('上記の内容を確認しました。').check();
-        await ownerButton().click();
-        const deskError = deskPreview.locator('.pa-confirmation-preview__error, .pa-confirmation-preview__stale');
-        if (await deskError.isVisible()) throw Error(`正式受注プレビュー: ${await deskError.innerText()}`);
-        await page.locator('.pa-confirmation-final-dialog').waitFor({ state: 'visible' });
-        // Simulate a case change while the final confirmation is displayed.
-        await page.locator(`[data-case="${fixture.otherId}"]`).evaluate(node => node.click());
-        await deskPreview.waitFor({ state: 'detached' });
-        await page.locator('.pa-confirmation-final-dialog').waitFor({ state: 'detached' });
-        assert.equal(issueCalls(), 0);
-        await page.setViewportSize({ width: 1366, height: 1000 });
-        await page.locator(`[data-case="${fixture.inquiryId}"]`).click();
-        await page.getByRole('button', { name: '見積・正式受注', exact: true }).click();
-        await page.getByText('発行済み・旧手順の確認',{exact:true}).click();
-        await openPreview();
-        await page.screenshot({ path: path.join(out, 'desk-confirmation-1366.png') });
-        await page.getByLabel('上記の内容を確認しました。').check(); await ownerButton().click();
-        await page.getByRole('button', { name: '正式受注確認を発行する（送信しない）' }).click();
-        await page.getByRole('button', { name: '正式受注確認を送る' }).waitFor({ state: 'visible' });
+        const orderActions = page.getByRole('region', { name: '見積・正式受注の操作' });
+        await orderActions.getByLabel('契約区分').waitFor();
+        assert.equal(await page.getByText('発行済み・旧手順の確認', { exact: true }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: '正式受注確認を発行準備', exact: true }).count(), 0);
         assert.equal(new URL(page.url()).pathname, '/pa-admin.html');
         assert.equal(context.pages().length, 1, 'CASE DESK must not open the legacy admin');
+        assert.deepEqual(await counts(fixture.db, fixture.inquiryId), before);
+
+        // Exercise legacy issue and replacement on their retained route.
+        await page.setViewportSize({ width: 1366, height: 1000 });
+        await page.goto(`${base}/harness.html`);
+        await openPreview();
+        await page.getByLabel('上記の内容を確認しました。').check();
+        await ownerButton().click();
+        await page.getByRole('button', { name: '正式受注確認を発行する（送信しない）' }).click();
+        await page.getByRole('button', { name: '正式受注確認を送る' }).waitFor({ state: 'visible' });
         const afterIssue = await counts(fixture.db, fixture.inquiryId);
         assert.equal(afterIssue.offers, before.offers + 1); assert.equal(afterIssue.tokens, before.tokens + 1); assert.equal(afterIssue.contracts, before.contracts); assert.equal(apiActions.filter((action) => action === 'dispatch_outbox').length, 0);
         await page.setViewportSize({ width: 1366, height: 1000 });
@@ -520,7 +505,7 @@ async function main() {
         assert.equal(await page.getByRole('button', { name: '見積書PDFを送る', exact: true }).count(), 0);
         assert.equal(unknownFixture.state.sendCount, 1);
         console.log('PASS CASE DESK lost Gmail response stays UNKNOWN on reload and cannot resend');
-        const result = { pass: true, widths: [1366, 940, 390], zoom: '200%', unchecked_disabled: true, checked_enabled: true, final_dialog_open: true, preview_open_mutation: 0, preview_refresh_mutation: 0, final_dialog_mutation: 0, escape_close: true, back_close: true, focus_return: true, rerender_binding: true, refresh_binding: true, double_click_singleton: true, visible_error: true, issue_without_dispatch: true, desk_same_tab: true, desk_switch_cancels_confirmation: true, issued_preview: true, unknown_replacement_blocked: true, atomic_replacement_dialog: true, atomic_replacement_prepared_without_send: true, active_token_count: 1, desk_pdf_delivery: true, desk_estimate_revision_originals: true, desk_prepayment_partial_and_correction: true, desk_billing_late_reads: { finalPaymentRows, finalClosureProof }, preview_payload_guard: true, desk_separate_invoice_close: true, unknown_pdf_send_no_retry: true, real_issue: 0, real_email: 0 };
+        const result = { pass: true, widths: [1366, 940, 390], zoom: '200%', unchecked_disabled: true, checked_enabled: true, final_dialog_open: true, preview_open_mutation: 0, preview_refresh_mutation: 0, final_dialog_mutation: 0, escape_close: true, back_close: true, focus_return: true, rerender_binding: true, refresh_binding: true, double_click_singleton: true, visible_error: true, issue_without_dispatch: true, desk_same_tab: true, desk_contract_profile_gate: true, issued_preview: true, unknown_replacement_blocked: true, atomic_replacement_dialog: true, atomic_replacement_prepared_without_send: true, active_token_count: 1, desk_pdf_delivery: true, desk_estimate_revision_originals: true, desk_prepayment_partial_and_correction: true, desk_billing_late_reads: { finalPaymentRows, finalClosureProof }, preview_payload_guard: true, desk_separate_invoice_close: true, unknown_pdf_send_no_retry: true, real_issue: 0, real_email: 0 };
         fs.writeFileSync(path.join(out, 'pa-est-006-browser-results.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
     } finally {
         for (const release of releaseHeldDeskReads) release();
