@@ -3,6 +3,7 @@ const mail = require('./_pa-mail.cjs');
 const gmail = require('./_pa-gmail.cjs');
 const pdf = require('./_pa-contract-pdf.cjs');
 const estimateAmount = require('./_pa-estimate-amount.cjs');
+const { CONTRACT_DELIVERIES, requireContractOperations } = require('./_pa-contract-operations.cjs');
 const { issuanceTermsV4 } = require('./_pa-contract-terms.cjs');
 const { canonicalAssetKey } = require('./_pa-portal-candidates.cjs');
 const { requirePaCase } = require('./_ara-case.cjs');
@@ -986,6 +987,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
 
   // The issue endpoint creates a queued confirmation only; it never dispatches.
   async function issueDraftConfirmation(input, actor) {
+    requireContractOperations();
     const caseId = uuid(input.case_id), operationId = uuid(input.operation_id);
     const priorJob = await one('pa_commercial_outbox', { operation_id: 'eq.' + operationId, select: '*' });
     if (priorJob) {
@@ -1434,6 +1436,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   }
 
   async function issueConfirmation(input, actor) {
+    requireContractOperations();
     const mode = confirmationMode(input.confirmation_mode);
     const operationId = uuid(input.operation_id);
     const priorJob = await one('pa_commercial_outbox', { operation_id: 'eq.' + operationId, select: '*' });
@@ -1509,6 +1512,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   }
 
   async function replaceConfirmation(input, actor) {
+    requireContractOperations();
     const operationId = uuid(input.operation_id);
     const oldOfferId = uuid(input.old_offer_id);
     const priorJob = await one('pa_commercial_outbox', { operation_id: 'eq.' + operationId, select: '*' });
@@ -1698,6 +1702,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   });
 
   async function remindConfirmation(input, actor) {
+    requireContractOperations();
     const bodyTemplate = text(input.body_template, 20000);
     if (!bodyTemplate.includes('{{CONFIRMATION_URL}}')) throw Error('invalid_confirmation_reminder');
     const original = await one('pa_commercial_outbox', {
@@ -1877,6 +1882,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       id: 'eq.' + jobId, select: 'id,inquiry_id,aggregate_id,job_kind,state,provider_message_id,delivery_state,provider_request_started,provider_response_received,provider_http_status'
     });
     if (!staged) throw Error('outbox_not_found');
+    if (CONTRACT_DELIVERIES.has(staged.job_kind)) requireContractOperations();
     if (input.case_id !== undefined && uuid(input.case_id) !== staged.inquiry_id) throw Error('outbox_not_found');
     if (staged.job_kind === 'accept_receipt' && staged.state === 'failed') {
       const {canRetryAcceptedReceipt} = await import('../js/pa-confirmation-display.mjs');

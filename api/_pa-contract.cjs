@@ -2,6 +2,7 @@ const crypto=require('node:crypto');
 const mail=require('./_pa-mail.cjs');
 const gmail=require('./_pa-gmail.cjs');
 const pdf=require('./_pa-contract-pdf.cjs');
+const {requireContractOperations,requireContractDisplay}=require('./_pa-contract-operations.cjs');
 const {receiptBody}=require('./_pa-contract-display.cjs');
 const {issuanceTermsV4:issuanceTerms}=require('./_pa-contract-terms.cjs');
 const TOKEN=/^[a-f0-9]{64}$/;
@@ -120,6 +121,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {...agreement,order_scope:scope,preview_text:`ご依頼内容\nイベント：${i.event_name}\n開催日：${i.event_date}\n顧客：${text(input.customer_name,400)}\n税込契約金額：${text(input.amount,12)}円\n${scopeSummary(scope)}\n\n${agreement.terms_text}`};
  }
  async function issue(input,actor){
+  requireContractOperations();
   const src=await quoteSource(input.case_id,input.gmail_message_id,input.gmail_attachment_id);
   if(src.identity.sha256!==input.quote_sha256)throw Error('quote_identity_mismatch');
   const amount=Number(input.amount);if(!Number.isSafeInteger(amount)||amount<=0||amount>999999999)throw Error('invalid_contract');
@@ -161,16 +163,19 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {state:'active',offer:o};
  }
  async function view(token){
+   requireContractDisplay();
    const {state,offer:o,contract}=await resolve(token);
    if(state==='accepted')return {state,snapshot:publicSnapshot(contract.snapshot),confirmed_at:contract.confirmed_at};
    return {state,snapshot:publicSnapshot(o.snapshot),offer_id:o.id,snapshot_sha256:o.snapshot_sha256,expires_at:o.expires_at};
  }
  async function customerQuote(token){
+   requireContractDisplay();
    const r=await resolve(token);
    const bytes=fromBytea(r.offer.quote_pdf);await pdf.validatePdf(bytes,r.offer.quote_sha256);
    return {bytes,filename:normalizeSnapshot(r.state==='accepted'?r.contract.snapshot:r.offer.snapshot).quote.filename,mime_type:'application/pdf'};
  }
  async function customerRelated(token,index){
+   requireContractDisplay();
    const r=await resolve(token);
   if(r.state!=='active')throw Error('invalid_link');
   if(!Number.isInteger(index)||index<0)throw Error('related_document_invalid');
@@ -200,6 +205,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {bytes,filename:receiptFilename(c.snapshot),mime_type:'application/pdf',sha256:r.sha256,snapshot:c.snapshot};
  }
  async function customerReceipt(token){
+   requireContractDisplay();
   const r=await resolve(token);if(r.state!=='accepted')throw Error('receipt_unavailable');
   return ensureReceipt(r.offer.inquiry_id,r.offer.id);
  }
@@ -208,6 +214,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return [{filename:receipt.filename,mime_type:'application/pdf',data:receipt.bytes.toString('base64url')}];
  }
  async function accept(input){
+  requireContractOperations();
   const r=await resolve(input.token);
   if(r.state==='accepted')return {state:'accepted',already_received:true};
   if(r.offer.id!==input.offer_id)throw Error('invalid_link');
@@ -238,6 +245,7 @@ function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeRec
   return {body,attachments,preview};
  }
  async function send(input,actor){
+  requireContractOperations();
   const data=await mailData(input.case_id,input.contract_id,actor);
   await rpc('pa_contract_delivery_claim',{p_actor:actor.id,p_case:input.case_id,p_contract:input.contract_id,p_attempt:uuid(input.attempt_id),p_ack:input.acknowledge_resend===true});
   let sent,dispatched=false,rejected=false;
