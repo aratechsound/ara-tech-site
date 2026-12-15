@@ -66,7 +66,7 @@ async function verifyDesk(f,id,addReply){
     await page.locator('#filter').selectOption('completed');
     await card.click();
     await page.getByRole('button',{name:'履歴',exact:true}).click();
-    await page.locator('#detail-card').getByText('対応終了（再連絡で再開）',{exact:true}).waitFor();
+    await page.locator('#detail-card [data-activity=case]').getByText('対応終了（再連絡で再開）',{exact:true}).waitFor();
     const readonly=await browser.newPage();
     await readonly.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
     await readonly.goto(destination+'&mail-view=readonly');

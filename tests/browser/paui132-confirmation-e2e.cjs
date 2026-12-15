@@ -233,7 +233,9 @@ async function main(){
    assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
    assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
    assert.equal(await dialog.locator('[data-missing] li').count(),2);
-   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText(/再選択が必要な添付/).waitFor();
+   assert.equal(await dialog.getByRole('checkbox').count(),0);
    assert.equal(deliveries,0);assert.deepEqual(errors,[]);
    console.log('PAUI-132 denied preview preserves draft without send: PASS');return;
   }
@@ -244,7 +246,9 @@ async function main(){
    assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
    assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
    assert.equal(await dialog.locator('[data-missing] li').count(),2);
-   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText(/再選択が必要な添付/).waitFor();
+   assert.equal(await dialog.getByRole('checkbox').count(),0);
    assert.equal(deliveries,0);assert.equal(f.state.sendCount,0);assert.deepEqual(errors,[]);
    console.log('PAUI-132 interrupted preview preserves isolated draft: PASS');return;
   }
@@ -278,7 +282,9 @@ async function main(){
    assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
    assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
    assert.equal(await dialog.locator('[data-missing] li').count(),2);
-   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText(/再選択が必要な添付/).waitFor();
+   assert.equal(await dialog.getByRole('checkbox').count(),0);
    assert.equal(deliveries,0);assert.equal(f.state.sendCount,0);assert.deepEqual(errors,[]);
    console.log('PAUI-132 isolated draft case switch and attachment reselection: PASS');return;
   }
@@ -303,8 +309,13 @@ async function main(){
    assert.equal(await dialog.getByLabel('To',{exact:true}).inputValue(),'changed@example.invalid');
    assert.equal(await dialog.getByLabel('本文',{exact:true}).inputValue(),'自由な本文');
    assert.equal(await dialog.locator('[data-missing] li').count(),2);
-   assert.equal(await dialog.getByRole('button',{name:'送信内容を確認'}).isDisabled(),true);
-   await dialog.locator('input[name=files]').setInputFiles([{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('first')},{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('second')}]);
+   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
+   await dialog.getByText(/再選択が必要な添付/).waitFor();
+   assert.equal(deliveries,0);
+   assert.equal(await dialog.getByRole('checkbox').count(),0);
+   const choice=page.waitForEvent('filechooser');
+   await dialog.locator('[data-missing] li').first().getByRole('button',{name:'再指定'}).click();
+   await (await choice).setFiles([{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('first')},{name:'資料.txt',mimeType:'text/plain',buffer:Buffer.from('second')}]);
    await dialog.locator('[data-missing] li').first().waitFor({state:'detached'});
   }
   await dialog.getByRole('button',{name:'送信内容を確認'}).click();
