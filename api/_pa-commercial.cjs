@@ -753,6 +753,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       issuance: { issued_at: null, expires_at: null },
       acceptance: { confirmer_name: '', confirmed_at: null, agreed: false },
       customer_acknowledgement: {
+        ...(agreement.contract_type && {receipt_layout_version:pdf.RECEIPT_LAYOUT_VERSION}),
         estimate_revision_id: estimate.id, amount_minor: Number(estimate.amount_minor),
         source: replaceOfferId ? 'owner_confirmation_replacement_preview' : 'owner_pre_issue_preview',
         quote_scope: quoteScope,
@@ -837,7 +838,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     },original.bytes,agreement,DIRECT_CONFIRM_WITH_ESTIMATE,null,true) : null;
     const documentFingerprint = customerSnapshot ? pdf.sha(Buffer.from(canonical({
       snapshot:customerSnapshot, case_revision:inquiry.updated_at||null, state_revision:Number(current.state.revision),
-      receipt_template:pdf.RECEIPT_V41_TEMPLATE_SHA, customer_template:CUSTOMER_CONFIRMATION_TEMPLATE_VERSION
+      receipt_template:customerSnapshot.customer_acknowledgement.receipt_layout_version ?? pdf.RECEIPT_V41_TEMPLATE_SHA,
+      customer_template:CUSTOMER_CONFIRMATION_TEMPLATE_VERSION
     }),'utf8')) : null;
     return {caseId,current,inquiry,estimate,original,agreement,customerSnapshot,documentFingerprint};
   }
@@ -900,6 +902,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       estimate_amount_minor: Number(estimate.amount_minor), conditions: estimate.conditions_snapshot || {},
       ...(purpose==='estimate'?{estimate_delivery_ids:estimateDeliveryIds}:{formal_offer_ids:formalOfferIds}),terms: agreement, rendered_body: body,
       ...(customerSnapshot&&{quote_scope:customerSnapshot.customer_acknowledgement.quote_scope}),
+      ...(agreement?.contract_type && {receipt_layout_version:customerSnapshot.customer_acknowledgement.receipt_layout_version}),
       ...(input.document_fingerprint && {document_fingerprint:documentFingerprint,amount_confirmed:input.amount_confirmed===true}) };
     const preview = { preview_kind: 'draft_read_only', send_authorized: false,
       fingerprint: pdf.sha(Buffer.from(canonical(binding), 'utf8')), recipient: draft.recipient,
@@ -1036,6 +1039,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         preview_binding:{case_updated_at:inquiry.updated_at,...(profiled&&{case_type:inquiry.case_type}),estimate_id:estimate.id,revision_number:Number(estimate.revision_number),
           amount_minor:Number(estimate.amount_minor),document_id:estimate.document_id,filename:original.filename,sha256:draft.manifest[0].sha256},
         customer_acknowledgement:{estimate_revision_id:estimate.id,amount_minor:Number(estimate.amount_minor),source:'owner_pre_issue_preview',preview_fingerprint:prepared.preview.fingerprint,
+          ...(profiled && {receipt_layout_version:prepared.customerSnapshot.customer_acknowledgement.receipt_layout_version}),
           quote_scope:prepared.preview.customer_snapshot.customer_acknowledgement.quote_scope},
         conditions:estimate.conditions_snapshot,...issuanceTerms},
       p_recipient:draft.recipient,p_subject:draft.subject,p_body:draft.bodyTemplate,
@@ -1067,7 +1071,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const reviewedDocument = reviewed.customerSnapshot;
     const issuedDocument = ready.offer.snapshot;
     const documentFields = ['case','customer','estimate','quote','conditions','related_documents'];
-    const differs = canonical(issuedDocument.customer_acknowledgement?.quote_scope)!==canonical(reviewedDocument.customer_acknowledgement?.quote_scope) ||
+    const differs = issuedDocument.customer_acknowledgement?.receipt_layout_version !== reviewedDocument.customer_acknowledgement?.receipt_layout_version ||
+      canonical(issuedDocument.customer_acknowledgement?.quote_scope)!==canonical(reviewedDocument.customer_acknowledgement?.quote_scope) ||
       input.document_fingerprint && (
       documentFields.some(key=>canonical(issuedDocument[key])!==canonical(reviewedDocument[key])) ||
       Object.entries(issuedDocument.terms).some(([key,value])=>{
@@ -1351,7 +1356,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       estimate: { ...prepared.offer.snapshot.estimate, bytes: prepared.quoteBytes.length },
       email: { subject: prepared.email.subject, body: prepared.email.body, html: prepared.email.html },
       attachments: prepared.attachment.map(({filename,mime_type,size,data}) => ({filename,mime_type,size:size ?? Buffer.from(data,'base64url').length})),
-      versions: { customer: CUSTOMER_CONFIRMATION_TEMPLATE_VERSION, receipt: RECEIPT_TEMPLATE_VERSION }
+      versions: { customer: CUSTOMER_CONFIRMATION_TEMPLATE_VERSION,
+        receipt: prepared.offer.snapshot.customer_acknowledgement?.receipt_layout_version ?? RECEIPT_TEMPLATE_VERSION }
     };
   }
 

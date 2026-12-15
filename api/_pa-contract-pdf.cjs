@@ -7,6 +7,7 @@ const {honorific,japaneseDate,amount,postAcceptanceTerms}=require('./_pa-contrac
 const {bankFromQuote}=require('./_pa-contract-bank.cjs');
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const MAX_QUOTE_BYTES=1500000;
+const RECEIPT_LAYOUT_VERSION = 'V4.2';
 const BLUE=rgb(0,123/255,1),INK=rgb(23/255,46/255,69/255),BODY=rgb(41/255,62/255,80/255),MUTED=rgb(101/255,122/255,142/255);
 const PT_PER_MM=72/25.4;
 const mm=value=>value*PT_PER_MM;
@@ -191,6 +192,10 @@ async function buildConfirmationReceipt(snapshot,quote) {
 }
 
 async function mergeReceipt(snapshot,quote) {
+ const acknowledgement = snapshot.customer_acknowledgement || {};
+ const versioned = Object.hasOwn(acknowledgement, 'receipt_layout_version');
+ if (versioned && (acknowledgement.receipt_layout_version !== RECEIPT_LAYOUT_VERSION ||
+   !['PA_EVENT','EQUIPMENT_RENTAL'].includes(snapshot.terms?.contract_type))) throw Error('receipt_template_invalid');
  const original=await validatePdf(quote,snapshot.quote.sha256);
  const terms=snapshot.terms;
  const profiled=Boolean(terms?.contract_type);
@@ -198,6 +203,10 @@ async function mergeReceipt(snapshot,quote) {
  const receiptTerms=profiled?terms.terms_text.trimEnd():postAcceptanceTerms(snapshot,await bankFromQuote(quote));
  const doc=await PDFDocument.create();doc.registerFontkit(fontkit);
  const font=await doc.embedFont(fs.readFileSync(path.join(__dirname,'contract-fonts','NotoSansJP.ttf')),{subset:true});
+ if (versioned) {
+  await require('./_pa-receipt-v42.cjs').layoutReceipt(doc, font, snapshot, original.getPageCount());
+  return finishReceipt(doc, original, quote, snapshot);
+ }
  const logo=await doc.embedPng(fs.readFileSync(path.join(__dirname,'../img/ara-tech-logo-horizontal-white.png')));
  let page,y;const margin=44,width=507,lineHeight=16;
  const newPage=()=>{page=doc.addPage([595,842]);page.drawRectangle({x:0,y:768,width:595,height:74,color:BLUE});page.drawImage(logo,{x:margin,y:792,width:166,height:166*logo.height/logo.width});y=740;};
@@ -230,13 +239,22 @@ async function mergeReceipt(snapshot,quote) {
  for(const d of snapshot.related_documents||[])paragraph(`関連資料：${d.filename}\n（契約金額の根拠となる最終見積書とは別の資料です。）`,9);
  paragraph(`最終見積書：${snapshot.quote.filename}`,9);paragraph('以下に、お客様へ提示した最終見積PDFの原本ページを結合しています。',9);
  const coverPages=doc.getPageCount();for(const [i,p] of doc.getPages().entries())p.drawText(`条件ページ ${i+1} / ${coverPages}`,{x:margin,y:30,font,size:8});
+ return finishReceipt(doc, original, quote, snapshot);
+}
+
+async function finishReceipt(doc, original, quote, snapshot) {
+ const coverPages = doc.getPageCount();
  const pages=await doc.copyPages(original,original.getPageIndices());pages.forEach(p=>doc.addPage(p));
  await doc.attach(quote,'final-estimate-original.pdf',{mimeType:'application/pdf',description:'最終見積書の原本'});
- doc.setTitle(profiled?terms.confirmation_title:'ARA-TECH 契約控え');doc.setAuthor('ARA-TECH');
+ doc.setTitle(snapshot.terms?.contract_type?snapshot.terms.confirmation_title:'ARA-TECH 契約控え');doc.setAuthor('ARA-TECH');
  const fixed=new Date(snapshot.acceptance?.confirmed_at||snapshot.confirmed_at||snapshot.issuance?.issued_at||'2000-01-01T00:00:00Z');
  if(Number.isFinite(+fixed)){doc.setCreationDate(fixed);doc.setModificationDate(fixed);}
  const bytes=Buffer.from(await doc.save());if(bytes.length>3*1024*1024)throw Error('receipt_too_large');
  return {bytes,sha256:sha(bytes),cover_pages:coverPages,quote_pages:pages.length};
 }
-const createReceipt=(snapshot,quote)=>snapshot?.snapshot_schema_version==='PA-FORMAL-V5-20260914-1'&&!snapshot.terms?.contract_type?buildConfirmationReceipt(snapshot,quote):mergeReceipt(snapshot,quote);
-module.exports={sha,validatePdf,boundQuoteScope,BOUND_ESTIMATE_SCOPE,mergeReceipt,createReceipt,customerServiceSummary,normalizeDisplayText,MAX_QUOTE_BYTES,RECEIPT_V41_TEMPLATE_SHA};
+function createReceipt(snapshot, quote) {
+ const legacyTemplate = snapshot.snapshot_schema_version === 'PA-FORMAL-V5-20260914-1'
+   && !snapshot.terms?.contract_type && !Object.hasOwn(snapshot.customer_acknowledgement || {}, 'receipt_layout_version');
+ return legacyTemplate ? buildConfirmationReceipt(snapshot, quote) : mergeReceipt(snapshot, quote);
+}
+module.exports={sha,validatePdf,boundQuoteScope,BOUND_ESTIMATE_SCOPE,mergeReceipt,createReceipt,customerServiceSummary,normalizeDisplayText,MAX_QUOTE_BYTES,RECEIPT_V41_TEMPLATE_SHA,RECEIPT_LAYOUT_VERSION};

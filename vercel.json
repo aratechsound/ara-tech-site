@@ -8,7 +8,7 @@
   },
   "functions": {
     "api/pa-contract.js": {
-      "includeFiles": "{api/contract-fonts/**,api/contract-assets/pa-receipt-v4-1-template.pdf,img/ara-tech-logo-horizontal-white.png}",
+      "includeFiles": "{api/contract-fonts/**,api/contract-assets/pa-receipt-v4-1-template.pdf,img/ara-tech-logo-horizontal-white.png,img/ara-tech-logo-horizontal-black.png}",
       "maxDuration": 60
     },
     "api/pa-gmail.js": {
@@ -18,7 +18,7 @@
     },
     "api/pa-mail.js": {
       "regions": ["hnd1"],
-      "includeFiles": "{api/contract-fonts/**,api/contract-assets/pa-receipt-v4-1-template.pdf,img/ara-tech-logo-horizontal-white.png}"
+      "includeFiles": "{api/contract-fonts/**,api/contract-assets/pa-receipt-v4-1-template.pdf,img/ara-tech-logo-horizontal-white.png,img/ara-tech-logo-horizontal-black.png}"
     }
   },
   "rewrites": [
