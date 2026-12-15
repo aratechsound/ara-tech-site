@@ -166,4 +166,3 @@ async function benchmarkDesk(f,a,b){
  }finally{await browser?.close();await new Promise(r=>server.close(r));await f.db.query('delete from pa_inquiries where id=$1',[active]);}
 }
 module.exports={benchmarkDesk};
-

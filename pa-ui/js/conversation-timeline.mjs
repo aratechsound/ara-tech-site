@@ -20,7 +20,7 @@ export function deliveryLabel(delivery) {
 
 export function timelineDate(value) {
   if (!Number.isFinite(Date.parse(value))) return '日時未取得';
-  return new Date(value).toLocaleString('ja-JP', {timeZone: 'Asia/Tokyo'}) + ' JST';
+  return new Date(value).toLocaleString('ja-JP', {timeZone:'Asia/Tokyo',year:'numeric',month:'numeric',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}) + ' JST';
 }
 
 export function conversationTimeline(inquiry, messages, deliveries) {

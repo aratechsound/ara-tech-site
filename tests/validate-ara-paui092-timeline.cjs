@@ -29,6 +29,7 @@ async function verify() {
   const second = conversationTimeline(inquiry, large.reverse(), []);
   assert.deepEqual(first.map(x => x.key), second.map(x => x.key));
   assert.equal(first.length, 1201);
+  assert.match(timelineDate('2026-12-15T15:27:00Z'),/16.*水.*00:27:00 JST$/u);
   console.log('PAUI092 timeline PASS: form, receipts, internal notification, dedup, attribution, outcomes, JST and stable ordering');
 }
 verify().catch(error => { console.error(error); process.exitCode = 1; });

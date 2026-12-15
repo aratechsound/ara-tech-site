@@ -33,7 +33,7 @@ const element = (tag, className, text) => {
 const money = (value, currency = "JPY") => value == null
     ? "未確定"
     : new Intl.NumberFormat("ja-JP", { style: "currency", currency, maximumFractionDigits: currency === "JPY" ? 0 : 2 }).format(Number(value));
-const dateTime = (value) => value ? new Intl.DateTimeFormat("ja-JP", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "未取得";
+const dateTime = (value) => value ? new Intl.DateTimeFormat("ja-JP", {timeZone:"Asia/Tokyo",year:"numeric",month:"numeric",day:"numeric",weekday:"short",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(new Date(value))+" JST" : "未取得";
 const button = (label, action, className = "button button--secondary button--small") => {
     const node = element("button", className, label);
     node.type = "button";

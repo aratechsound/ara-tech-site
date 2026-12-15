@@ -112,8 +112,10 @@ export function createIntakeComposer({inquiry, draft, requestPreview, send, clos
     }));
     missingList.replaceChildren(...missingFiles.map((file,index)=>{
       const item=document.createElement('li');
-      item.textContent=attachmentLabel(file.filename,file.size)+'（再選択が必要） ';
+      item.textContent=attachmentLabel(file.filename,file.size)+'（再読込でファイルが失われたため再選択が必要） ';
       const remove=document.createElement('button');
+      const retry=document.createElement('button');
+      retry.type='button';retry.textContent='再指定';retry.onclick=()=>files.click();item.append(retry);
       remove.type='button';remove.className='lightbtn';remove.textContent='外す';
       remove.setAttribute('aria-label',file.filename+' の添付情報を外す');
       remove.onclick=()=>{

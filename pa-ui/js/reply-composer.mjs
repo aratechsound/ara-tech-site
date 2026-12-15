@@ -82,7 +82,10 @@ export function createReplyComposer({state,readHistory}){
       q('[data-reply-files-list]').innerHTML=s.attachments.map((a,i)=>`<li>${escape(a.filename)}（${Math.ceil(a.size/1024)} KB） <button type="button" class="lightbtn" data-remove-file="${i}" ${sending?'disabled':''}>外す</button></li>`).join('');
       for(const b of host.querySelectorAll('[data-remove-file]'))b.onclick=()=>state.edit('attachments',s.attachments.filter((_,i)=>i!==Number(b.dataset.removeFile)));
       q('[data-reply-missing-files]').innerHTML=s.missingAttachments.map((a,i)=>
-        `<li>${escape(a.filename)}（${Math.ceil(a.size/1024)} KB・再選択が必要） <button type="button" class="lightbtn" data-remove-missing="${i}" aria-label="${escape(a.filename)} の添付情報を外す">外す</button></li>`).join('');
+        `<li>${escape(a.filename)}（${Math.ceil(a.size/1024)} KB・再読込後は再選択が必要）<button type="button" data-pick-again>再指定</button> <button type="button" class="lightbtn" data-remove-missing="${i}" aria-label="${escape(a.filename)} の添付情報を外す">外す</button></li>`).join('');
+      for(const b of host.querySelectorAll('[data-pick-again]')){
+        b.disabled=sending||state.readOnly;b.onclick=()=>q('[data-reply-files]').click();
+      }
       for(const b of host.querySelectorAll('[data-remove-missing]')){
         b.disabled=sending;
         b.onclick=()=>state.edit('missingAttachments',s.missingAttachments.filter((_,i)=>i!==Number(b.dataset.removeMissing)));

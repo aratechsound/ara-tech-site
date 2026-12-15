@@ -38,7 +38,10 @@ export function mountDateTime(root) {
   for (const date of root.querySelectorAll('input[type="date"][data-desk-date]')) {
     const out=root.querySelector('#'+date.dataset.deskDate);
     if (!out) continue;
-    const update=()=>{out.textContent=dateWithWeekday(date.value);};
+    const update=()=>{
+      const full=dateWithWeekday(date.value);
+      out.textContent=out.id==='appointment-written-date'?full.slice(date.value.length):full;
+    };
     date.addEventListener('input',update);
     update();
   }
@@ -72,6 +75,11 @@ export function mountDateTime(root) {
         other.hidden=true;
         other.parentElement.querySelector('[data-desk-clock]')?.setAttribute('aria-expanded','false');
       }
+      const bounds=field.getBoundingClientRect();
+      const above=bounds.top,below=innerHeight-bounds.bottom;
+      const up=below<210&&above>below;
+      host.style.top=up?'auto':'100%';host.style.bottom=up?'100%':'auto';
+      host.style.maxHeight=Math.max(32,Math.min(208,(up?above:below)-12))+'px';
       host.hidden=false;
       input.setAttribute('aria-expanded','true');
       const now=new Date(), value=normalizeClock(input.value) || String(now.getHours()).padStart(2,'0')+':00';

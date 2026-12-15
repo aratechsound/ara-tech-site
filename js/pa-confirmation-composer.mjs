@@ -70,12 +70,12 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
       ${documentOnly?'':'<button type="button" data-order-view="email">完成メール</button>'}
       <button type="button" data-order-view="customer">顧客の確認画面</button>
       <button type="button" data-order-view="receipt">確認書PDF</button></div><button type="button" data-review-close>閉じる</button></header>
-      <div data-review-scroll tabindex="0"><div data-order-content>
+      <div data-review-scroll tabindex="0"><div data-fit-box><div data-order-content>
         <div class="facts" data-review-facts></div>
         <div data-order-email-panel><iframe data-order-email title="完成メール" sandbox="allow-same-origin"></iframe>
         <button type="button" data-open-order-customer>顧客の確認画面を見る</button></div>
         <iframe data-order-customer title="顧客の確認画面"></iframe><div data-order-receipt></div>
-      </div></div>
+      </div></div></div>
       <footer><button type="button" data-review-edit>編集に戻る</button>
         <div class="inlinebtns"><label>表示倍率 <select data-review-scale>
           <option value="fit">全体</option><option value="1">原寸</option><option value="1.25">125%</option><option value="1.5">150%</option>
@@ -102,7 +102,8 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     };
     const fit=()=>{
       const width=Math.min(800,Math.max(1,scroll.clientWidth-16));
-      content.style.width=scale.value==='fit'?width+'px':Math.round(794*Number(scale.value))+'px';
+      content.style.transform='';scroll.firstElementChild.style.height='';scroll.firstElementChild.style.width='';
+      content.style.width=kind==='email'?'794px':scale.value==='fit'?width+'px':Math.round(794*Number(scale.value))+'px';
       for(const canvas of pages()){
         if(!canvas.dataset.fitWidth)canvas.dataset.fitWidth=canvas.style.width;
         canvas.style.width=scale.value==='fit'?canvas.dataset.fitWidth:Math.round(794*Number(scale.value))+'px';
@@ -112,7 +113,20 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
       if(kind!=='receipt'){
         try{
           const body=frame.contentDocument?.body;
-          if(body)frame.style.height=Math.max(scroll.clientHeight-44,body.scrollHeight+16)+'px';
+          if(body){
+            frame.style.minHeight='0';
+            frame.style.height='1px';
+            frame.style.height=Math.max(1,body.scrollHeight+24)+'px';
+            if(kind==='email'){
+              const factor=scale.value==='fit'
+                ?String(Math.min(1,width/794,Math.max(1,scroll.clientHeight-24)/content.scrollHeight))
+                :scale.value;
+              content.style.transform='scale('+factor+')';
+              const box=scroll.firstElementChild;
+              box.style.width=Math.ceil(794*factor)+'px';
+              box.style.height=Math.ceil(content.scrollHeight*factor)+'px';
+            }
+          }
         }catch{}
       }
       prev.hidden=next.hidden=pageLabel.hidden=kind!=='receipt';
@@ -125,7 +139,9 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     const returnToEdit=()=>{if(sending)return;invalidate();field.body.focus();};
     close.onclick=back.onclick=returnToEdit;
     modal.addEventListener('cancel',event=>{event.preventDefault();returnToEdit();});
-    modal.addEventListener('close',()=>observers.disconnect(),{once:true});
+    const viewportObserver=new ResizeObserver(fit);
+    viewportObserver.observe(scroll);
+    modal.addEventListener('close',()=>{observers.disconnect();viewportObserver.disconnect();},{once:true});
     submit.hidden=documentOnly||order.previewOnly;
     submit.onclick=()=>form.requestSubmit();
     modal.showModal();
@@ -172,8 +188,10 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
       remove.setAttribute('aria-label',`${file.filename}を削除`);remove.onclick=()=>{files.splice(index,1);invalidate();renderFiles();};li.append(remove);list.append(li);});
     const missingList=dialog.querySelector('[data-missing]');missingList.replaceChildren();
     missing.forEach((file,index)=>{const li=document.createElement('li'),remove=document.createElement('button');
-      text(li,`${file.filename}（再選択が必要） `);remove.type='button';text(remove,'外す');remove.setAttribute('aria-label',`${file.filename}の添付情報を外す`);
-      remove.onclick=()=>{missing.splice(index,1);invalidate();renderFiles();};li.append(remove);missingList.append(li);});
+      text(li,`${file.filename}（再読込後は再選択が必要） `);remove.type='button';text(remove,'外す');remove.setAttribute('aria-label',`${file.filename}の添付情報を外す`);
+      remove.onclick=()=>{missing.splice(index,1);invalidate();renderFiles();};const retry=document.createElement('button');
+      retry.type='button';retry.textContent='再指定';retry.onclick=()=>field.files.click();
+      li.append(retry,remove);missingList.append(li);});
     previewButton.disabled=busy;
   };
   for(const control of [field.recipient,field.subject,field.body])control.addEventListener('input',invalidate);

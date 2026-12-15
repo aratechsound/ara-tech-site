@@ -170,3 +170,56 @@ html[data-theme="light"] .pill.green { color: #0e5e41; background: #d6f5e9; }
   max-width: 100%;
 }
 .central .fact b { white-space: normal; overflow-wrap: anywhere; }
+html[data-theme] .notice[data-delivery] {
+  margin-bottom: 14px;
+  background: var(--selection);
+  border-left-color: var(--blue);
+  color: var(--fg);
+}
+html[data-theme] .notice[data-delivery="pending"] { border-left-color: #d99422; }
+
+#appointment-form { grid-template-columns: repeat(2,minmax(0,132px)) 1fr; }
+#appointment-form > :not(.desk-clock) { grid-column: 1 / -1; min-width: 0; }
+#appointment-form .desk-clock-field { max-width: 100%; }
+html[data-theme="light"] #open-portal { background: #e8f5fd; color: #09597c; border-color: #76b7d3; }
+@media (max-width: 480px) {
+  .main .tabs { gap: 0; justify-content: space-between; padding-inline: 8px; }
+  .main .tabs .tab { font-size: clamp(11px,3.15vw,13px); padding-inline: 0; }
+  #appointment-form { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.pa-order-full-review [data-order-content] { transform-origin: top left; }
+.pa-order-full-review [data-review-facts] { display: block; overflow-wrap: anywhere; }
+.pa-order-full-review [data-review-facts] p { margin: 4px 0; }
+
+.pa-order-full-review [data-fit-box] { margin-inline:auto; overflow:clip; }
+#appointment-form { max-width:680px; grid-template-columns: 182px 96px 96px; }
+#appointment-form > label:has([name=appointment_date]) { grid-column:1; }
+#appointment-form .desk-clock { align-self:end; }
+#appointment-form .desk-clock-field { width:96px; }
+#appointment-form .desk-clock input { padding-inline:4px; }
+@media(max-width:740px){
+  .main .tabs { display:grid; grid-template-columns: repeat(4,minmax(0,1fr)); height:auto; gap:0; overflow:visible; }
+  .main .tabs .tab { min-height:34px; font-size:12px; }
+  #appointment-form { grid-template-columns:96px 96px; }
+  #appointment-form > label:has([name=appointment_date]) { grid-column:1 / -1; }
+  #material-grid.material-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap:8px; }
+  .central .facts { grid-template-columns:1fr; }
+}
+
+.central .files-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.central .files-controls .search { width:auto; max-width:100%; }
+#material-search { flex:0 1 240px; }
+html[data-theme="light"] :is(.tiny.neutral,.case .pill,.material-badges .tiny) { background:#e4edf6; color:#283b51; }
+.mail-tools,.mail-tools #case-mail-sync,.mail-tools .inlinebtns { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.mail-tools button { font-size:12px; padding:4px 8px; }
+.mail-tools small { display:none; }
+#appointment-form > label:has([name=appointment_date]) { display:flex; flex-wrap:wrap; gap:4px; }
+#appointment-form > label:has([name=appointment_date]) input { flex-basis:100%; }
+.pa-order-full-review h2,.pa-order-full-review footer p { margin:0; }
+.pa-order-full-review h2 { font-size:16px; }
+.pa-order-full-review footer p { font-size:12px; }
+@media(max-width:480px){
+  .main .casehead .headtitle { font-size:16px; }
+  .central .files-controls #material-search { flex-basis:45%; }
+  .central .file-count { width:100%; }
+}

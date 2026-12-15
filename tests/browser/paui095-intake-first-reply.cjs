@@ -278,6 +278,11 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   assert.equal(await composer.locator('[data-files] li').count(),process.argv.includes('--paui132-history-check')?6:1);
   await composer.getByRole('button',{name:'送信内容を確認'}).click();
   await fullReview.getByRole('button',{name:'確認した内容で送信する'}).waitFor();
+  await emailContent.locator('img').first().waitFor();
+  await emailContent.locator('img').evaluateAll(images=>Promise.all(images.map(image=>image.decode())));
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  const scrollArea=fullReview.locator('[data-review-scroll]');
+  assert(await scrollArea.evaluate(el=>el.scrollHeight<=el.clientHeight+2 && el.scrollWidth<=el.clientWidth+2),'full email fits initially');
   await capture('isolated-mail-send-review',fullReview.getByRole('button',{name:'確認した内容で送信する'}));
   if(process.argv.includes('--paui134-changed-to')){
     assert.match(await fullReview.locator('[data-review-facts]').innerText(),/alternate-customer@example\.invalid/u);
@@ -319,7 +324,12 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
           await page.locator('[data-tab="'+name+'"].active').waitFor();
           if(name==='estimate')await page.getByRole('button',{name:'発行済み確認書を見る',exact:true}).waitFor();
           if(name==='estimate')await page.locator('.pa-order-original canvas').first().waitFor();
+          if(name==='documents'){
+            await page.locator('#material-grid .material-thumb canvas').nth(1).waitFor();
+          }
+          if(name==='conversation')await page.locator('[data-message] .material-thumb canvas').first().waitFor();
           await page.evaluate(()=>document.fonts.ready);
+          assert(await page.locator('.tabs').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'all tabs fit '+width);
           assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),width+' '+theme+' '+name);
           await page.screenshot({path:path.join(output,`${width}-${theme}-${name}.png`)});
         }
@@ -360,9 +370,9 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       await page.locator('[data-appointment-new]').click();
       const schedule=page.locator('#appointment-form');
       await schedule.locator('[name=appointment_date]').fill('2026-12-26');
-      assert.equal(await schedule.locator('#appointment-written-date').textContent(),'2026-12-26（土）');
+      assert.equal(await schedule.locator('#appointment-written-date').textContent(),'（土）');
       await schedule.locator('[name=appointment_date]').fill('2026-12-28');
-      assert.equal(await schedule.locator('#appointment-written-date').textContent(),'2026-12-28（月）');
+      assert.equal(await schedule.locator('#appointment-written-date').textContent(),'（月）');
       await schedule.locator('[name=start_time]').fill('1510');
       await schedule.locator('[name=end_time]').fill('17');
       await schedule.locator('[name=end_time]').press('Tab');
@@ -412,6 +422,20 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       await historyCard.getByRole('button',{name:name+' の拡大プレビュー'}).click();const dialog=page.getByRole('dialog');
       const downloading=page.waitForEvent('download');await dialog.getByRole('link',{name:'原本をダウンロード'}).click();const file=await downloading;
       assert.equal(file.suggestedFilename(),name);assert.deepEqual(fs.readFileSync(await file.path()),expected);await dialog.getByRole('button',{name:'閉じる',exact:true}).click();
+    }
+    if(process.env.PAUI192_EVIDENCE_DIR){
+      const before=sent.length;
+      const [saved]=await rows('select provider_thread_id from pa_commercial_outbox where id=$1',[job.id]);
+      await rows('delete from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[caseId,job.provider_message_id]);
+      await rows('delete from pa_gmail_thread_links where inquiry_id=$1 and gmail_thread_id=$2',[caseId,saved.provider_thread_id]);
+      await page.reload();
+      await page.locator('[data-tab="conversation"]').click();
+      await historyCard.waitFor();
+      await historyCard.locator('canvas').first().waitFor();
+      assert.equal(await historyCard.count(),1);
+      assert.equal((await rows('select 1 from pa_gmail_message_index where inquiry_id=$1 and gmail_message_id=$2',[foreignCase,job.provider_message_id])).length,0);
+      assert.equal(sent.length,before);
+      console.log('Unindexed confirmation read-only recovery: same message once, foreign case zero, no resend');
     }
     console.log('PAUI-132 synthetic formal sent history index and reload card PASS');
   }
@@ -511,7 +535,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     await savedPayments.getByText(/2026-12-01/u).waitFor();
     await page.locator('[data-tab="overview"]').click();
     const recent=page.locator('.group').filter({has:page.getByRole('heading',{name:/最近の動き/u})});
-    await recent.getByText('業務記録').first().waitFor().catch(async error=>{console.error('recent audit state:',await recent.innerText());throw error;});
+    await recent.getByText('案件の対応を完了').first().waitFor().catch(async error=>{console.error('recent audit state:',await recent.innerText());throw error;});
     assert.deepEqual(delayed.payments.snapshot,[],'held response must predate the synthetic payment');
     const lateResponses=['payments','audit'].map(name=>page.waitForResponse(response=>new URL(response.url()).searchParams.get('path')===`/data/case/${caseId}/${name}`));
     const late=[delayed.payments,delayed.audit].map(gate=>gate.completed);
@@ -519,9 +543,10 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     assert.deepEqual((await Promise.all(lateResponses)).map(response=>response.status()),[200,503]);
     await page.waitForLoadState('networkidle');
     assert.equal(await recent.locator('.read-error').count(),0,'late audit failure must not replace newer audit readback');
-    assert(await recent.getByText('業務記録').count()>0,'newer audit readback stays visible');
+    assert(await recent.getByText('案件の対応を完了').count()>0,'newer audit readback stays visible');
     await page.locator('[data-tab="history"]').click();
     const closureAudit=page.locator('article.record').filter({hasText:'paui133_business_closed'});
+    await page.getByText('監査記録・内部通知',{exact:true}).click();
     await closureAudit.locator('summary').click();
     await closureAudit.getByText('paui133_business_closed',{exact:true}).waitFor();
     await page.locator('[data-tab="invoice"]').click();
@@ -1293,6 +1318,10 @@ async function main() {
     })).status(),400);
     await context.route('**/*', route =>
       new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    for(const asset of ['ara-tech-logo-horizontal-white.png','ara-tech-logo-horizontal-black.png','ara-tech-line-official-qr.png']){
+      await context.route('https://ara-tech.cc/img/'+asset,route=>route.fulfill({path:path.join(root,'img',asset),contentType:'image/png'}));
+    }
+    let syntheticAgenda=[];
     await context.route(origin + '/pa-ui/js/integration.mjs', route => route.fulfill({
       contentType: 'text/javascript',
       body: `
@@ -1303,7 +1332,7 @@ async function main() {
         export const workspaceAuth={restore:async()=>signedIn?session:null,current:async()=>signedIn?session:null,
           login:async()=>{signedIn=true;return session;},
           subscribe:handler=>{window.endFixtureSession=()=>{signedIn=false;handler('SIGNED_OUT',null);};}};
-        export const readAppointments=async()=>[];
+        export const readAppointments=async()=>${JSON.stringify(syntheticAgenda)};
         export function readUrl(p){
           if(p==='/data/desk-commercial-summary')return '/api/pa-mail?surface=commercial&view=summary';
           if(p.startsWith('/data/desk-commercial-case/'))return '/api/pa-mail?surface=commercial&view=case&case_id='+p.split('/').at(-1);
@@ -1399,6 +1428,9 @@ async function main() {
     assert.equal(new URL(page.url()).search, '');
     assert.deepEqual(transport.sent.map(message => message.recipient).sort(), [state.mailbox, email].sort());
     const [inquiry] = await rows('select id, email, case_type from pa_inquiries where inquiry_number=$1', [inquiryNumber]);
+    if(process.env.PAUI192_EVIDENCE_DIR)syntheticAgenda=['機材納品','イベント本番','機材回収'].map((title,i)=>({
+      title,id:randomUUID(),inquiry_id:inquiry.id,appointment_date:'2026-12-'+(25+i),start_time:i===1?'15:10':null,end_time:i===1?'17:00':null
+    }));
     assert.equal(inquiry.email, email);
     assert.equal(inquiry.case_type, 'PA_EVENT');
     if(process.argv.includes('--paui114-scheduling')){
@@ -1666,6 +1698,23 @@ async function main() {
       { name: '外す.txt', mimeType: 'text/plain', buffer: Buffer.from('not sent') }
     ]);
     assert.equal(await composer.locator('[data-intake-files] li').count(), 3);
+    const skin = page.locator('#desk-skin');
+    const originalSkin = await skin.inputValue();
+    const draftState = () => composer.evaluate(form => [
+      location.href, document.querySelector('[data-tab].active').dataset.tab,
+      form.querySelector('textarea[name=body]').value,
+      form.querySelector('[data-intake-files]').textContent,
+      window.scrollY, form.scrollTop, form.querySelector('textarea[name=body]').scrollTop
+    ]);
+    const beforeSkin = await draftState();
+    for (const value of ['console', 'light', 'dark', originalSkin]) {
+      await skin.evaluate((select, value) => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }, value);
+      assert.equal(await page.locator('html').getAttribute('data-theme'), value);
+      assert.deepEqual(await draftState(), beforeSkin);
+    }
     await composer.getByRole('button', { name: '外す.txt を外す' }).click();
     assert.equal(await composer.locator('[data-intake-files] li').count(), 2);
     assert.equal(await composer.evaluate(form => form.getBoundingClientRect().right <= innerWidth + 1), true);

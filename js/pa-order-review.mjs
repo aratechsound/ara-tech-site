@@ -75,11 +75,37 @@ export function openArchivedPdf(blob, version, copy) {
   detail.textContent=accepted?'保存済みの成立控えです。':'保存された発行時の条件と見積原本から再生成しました。メールに添付された書類は送信メールで確認できます。';
   save.className='action quiet';save.href=url;save.download=title+'.pdf';save.textContent='PDFを保存';
   close.type='button';close.textContent='閉じる';close.className='action quiet';close.onclick=()=>dialog.close();
-  dialog.append(heading,detail,save,close,pages);
+  dialog.className='pa-order-full-review';
+  const header=document.createElement('header'),footer=document.createElement('footer');
+  header.append(heading,close);pages.dataset.reviewScroll='';pages.dataset.orderReceipt='';
+  const zoom=document.createElement('select');zoom.setAttribute('aria-label','表示倍率');
+  for(const [label,value] of [['全体','fit'],['原寸','1'],['125%','1.25'],['150%','1.5']])zoom.add(new Option(label,value));
+  const prev=document.createElement('button'),next=document.createElement('button'),counter=document.createElement('output');
+  prev.textContent='前頁';next.textContent='次頁';
+  let current=0;
+  function show(delta){
+    const all=[...pages.querySelectorAll('canvas')];
+    if(!all.length)return;
+    current=Math.max(0,Math.min(all.length-1,current+delta));
+    for(const canvas of all){
+      canvas.dataset.fitWidth ||= canvas.style.width;
+      canvas.style.width=zoom.value==='fit'?canvas.dataset.fitWidth:(794*Number(zoom.value))+'px';
+      canvas.style.maxWidth=zoom.value==='fit'?'100%':'none';canvas.style.height='auto';
+    }
+    pages.scrollTop+=all[current].getBoundingClientRect().top-pages.getBoundingClientRect().top;
+    counter.value=(current+1)+' / '+all.length;
+    prev.disabled=current===0;next.disabled=current===all.length-1;
+  }
+  const observer=new MutationObserver(()=>show(0));
+  observer.observe(pages,{childList:true,subtree:true});
+  dialog.addEventListener('close',()=>observer.disconnect(),{once:true});
+  prev.onclick=()=>show(-1);next.onclick=()=>show(1);zoom.onchange=()=>show(0);
+  footer.append(detail,prev,counter,next,zoom,save);
+  dialog.append(header,pages,footer);
   document.body.append(dialog);
   dialog.addEventListener('close',()=>{controller.abort();URL.revokeObjectURL(url);dialog.remove();if(trigger?.isConnected)trigger.focus();},{once:true});
   dialog.showModal();
-  showOrderPdf(pages,blob,title,controller.signal,{confirmation:true});
+  showOrderPdf(pages,blob,title,controller.signal,{confirmation:true,maxHeight:Math.max(150,pages.clientHeight-32)});
 }
 
 export function openOrderDocument(trigger,{model,receipt,signal}) {

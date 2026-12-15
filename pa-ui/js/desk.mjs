@@ -32,7 +32,7 @@ const $=id=>document.getElementById(id),central=$('detail-card');
 const CASE_TABS=new Set(['overview','conversation','schedule','estimate','formal','invoice','documents','history']);
 const tx=value=>escape(privateText(String(value??'未提供')));
 const addresses=v=>Array.isArray(v)?v.join(', '):String(v||'未取得');
-const date=value=>{if(!value||!Number.isFinite(Date.parse(value)))return '未提供';return new Date(value).toLocaleString('ja-JP');};
+const date=value=>{if(!value||!Number.isFinite(Date.parse(value)))return '未提供';return timelineDate(value);};
 const shortDate=value=>{if(!value||!Number.isFinite(Date.parse(value)))return '未定';return new Date(value).toLocaleDateString('ja-JP',{month:'2-digit',day:'2-digit'});};
 const flag=(type,text)=>`<span class="pill ${escape(type)}">${tx(text)}</span>`;
 const button=(text,act,style='',legacy=false)=>legacy&&passiveMail?'':`<button class="action ${style}" ${legacy?'data-legacy title="既存の業務操作画面で確認"':'data-action="'+escape(act)+'"'}>${escape(text)}${legacy?' ↗':''}</button>`;
@@ -356,7 +356,7 @@ function overview(c){
         ${c.first_form_data?'':'<p class="hint">フォーム原本は未取得です。</p>'}
         ${originalInquiryFields(c)}
       </details>
-      <div class="group"><h2 class="sectiontitle">案件の基本情報</h2>${canEditCaseBasics(c)?button('基本情報を編集','case-basics','quiet'):''}${detail.caseBasicsSaved?'<p class="notice" role="status">基本情報を保存しました。</p>':''}<div class="facts">${fact('本番時間',p.confirmed_event_time||c.event_time)}${fact('顧客',c.organization_name||c.customer_name||c.contact_name)}${c.organization_name?fact('お客様・担当者',c.customer_name||c.contact_name):''}${fact('案件種別',c.case_type)}${fact('担当',p.assigned_to||p.owner_name||c.assigned_to)}${fact('連絡先',c.email)}${fact('電話',c.phone)}</div><div class="workflow">${STEPS.map((s,i)=>`<span class="${step===i+1?'current':step>i+1?'done':''}">${i+1} ${escape(s)}</span>`).join('')}</div><div class="stage-info">工程 ${Number.isInteger(step)&&step>0&&step<=14?step+' / 14':'未取得'}${p.is_on_hold?' / 保留':''}</div></div>
+      <div class="group"><h2 class="sectiontitle">案件の基本情報</h2>${canEditCaseBasics(c)?button('基本情報を編集','case-basics','quiet'):''}${detail.caseBasicsSaved?'<p class="notice" role="status">基本情報を保存しました。</p>':''}<div class="facts">${fact('本番時間',p.confirmed_event_time||c.event_time)}${fact('顧客',c.organization_name||c.customer_name||c.contact_name)}${c.organization_name?fact('お客様・担当者',c.customer_name||c.contact_name):''}${fact('案件種別',c.case_type==='PA_EVENT'?'PAイベント':c.case_type)}${fact('担当',p.assigned_to||p.owner_name||c.assigned_to)}${fact('連絡先',c.email)}${fact('電話',c.phone)}</div><details><summary>進行状況の詳細</summary><div class="workflow">${STEPS.map((s,i)=>`<span class="${step===i+1?'current':step>i+1?'done':''}">${i+1} ${escape(s)}</span>`).join('')}</div><div class="stage-info">工程 ${Number.isInteger(step)&&step>0&&step<=14?step+' / 14':'未取得'}${p.is_on_hold?' / 保留':''}</div></details></div>
     </section>
     <aside class="pro-overview-context">
       <div id="overview-next-action" class="brief ${a.needsReview===true?'warn':''}">
@@ -367,7 +367,7 @@ function overview(c){
         <h3 class="sectiontitle">関連予定 ${button('日程へ','schedule','quiet')}</h3>
         ${plans||'<p class="hint">今後の予定はありません</p>'}
       </section>
-      <div class="group"><h2 class="sectiontitle">内部メモ</h2>${canEditCaseBasics(c)?button('内部メモを編集','case-memo','quiet'):''}${detail.caseMemoSaved?'<p class="notice" role="status">内部メモを保存しました。</p>':''}<p class="case-request-summary">${tx(c.internal_memo||'保存済みのメモなし')}</p></div><div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',rows=>rowsHtml(rows.slice(0,4),{title:r=>auditLabel(r.action),time:r=>r.occurred_at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}</aside></div>`;
+      <div class="group"><h2 class="sectiontitle">内部メモ</h2>${canEditCaseBasics(c)?button('内部メモを編集','case-memo','quiet'):''}${detail.caseMemoSaved?'<p class="notice" role="status">内部メモを保存しました。</p>':''}<p class="case-request-summary">${tx(c.internal_memo||'保存済みのメモなし')}</p></div><div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',rows=>rowsHtml(rows.slice(0,4),{title:r=>activityLabel(r.action),time:r=>r.occurred_at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}</aside></div>`;
 }
 function syncStatusHtml(){
   if(passiveMail)return '<strong data-mail-sync-state="readonly">メール閲覧モード：保存済み履歴とGmailの候補・原本を確認できます。</strong>';
@@ -434,9 +434,9 @@ function conversation(c){
   const syncHint=passiveMail?'検索・原本確認は読み取り専用です。':'やり取りを開くと、この案件に関連付け済みのスレッドを取り込みます。同期ではGmailを既読・確認済みにはしません。';
   const markAvailable=!passiveMail&&attention(c).needsReview===true&&Number.isFinite(Date.parse(c.attention?.last_seen_inbound_at||''));
   return `<div class="pro-panel-heading"><h2 class="sectiontitle">やり取り <small>閲覧で既読にしません</small></h2><div class="toolbar">${flag(attention(c).needsReview===true?'red':'blue',attention(c).label)}${markAvailable?`<button class="action quiet" data-action="mark-read" ${detail.markHandled==='pending'?'disabled':''}>${detail.markHandled==='pending'?'保存中…':'確認済みにする'}</button>`:''}${closedFollowup(c)&&!passiveMail?`<button class="action quiet" data-action="resolve-closed-reply" ${detail.closedFollowup==='pending'||c.closedFollowup.dispatch_locked?'disabled':''}>${c.closedFollowup.dispatch_locked?'送信結果を確認してください':detail.closedFollowup==='pending'?'保存中…':'顧客対応を完了・不要にする'}</button>`:''}${detail.closedFollowup==='error'?'<span data-closed-followup-error role="status">顧客対応を更新できませんでした。再取得して確認してください。</span>':''}${detail.markHandled==='error'?'<span role="status">確認状態を保存できませんでした。再取得して確認してください。</span>':''}</div></div>
-    <div role="status" id="case-mail-sync">${syncStatusHtml()}</div>
+    <div class="mail-tools"><div role="status" id="case-mail-sync">${syncStatusHtml()}</div>
     <div class="inlinebtns"><button class="action quiet" data-action="mail-link">${linkLabel}</button>
-      <button class="action quiet" data-action="mail-live" ${live?.state==='loading'?'disabled':''}>取込せず原本を確認</button></div>
+      <button class="action quiet" data-action="mail-live" ${live?.state==='loading'?'disabled':''}>取込せず原本を確認</button></div></div>
     <details id="mail-read-diagnostics" class="hint"${live?' open':''}>
       <summary>Gmailの原本確認と取込状況</summary>
       <p role="status">${escape(status)}</p><p>${syncHint}</p>
@@ -661,7 +661,7 @@ async function refreshIntakeDelivery(id) {
     if(messages.status==='fulfilled'&&Array.isArray(messages.value)&&messages.value.every(message=>message.inquiry_id===id)){
       applyIndexedMail(messages.value);
     }
-    completion.phase = 'ready';
+    completion.phase = 'ready';expireSuccess(completion);
   } catch {
     // Keep the confirmed send separate from history availability.
   } finally {
@@ -699,7 +699,7 @@ async function refreshCommercialDelivery(id){
       return rows;
     },{current:active});
     applyIndexedMail(messages);
-    completion.phase='ready';
+    completion.phase='ready';expireSuccess(completion);
   }catch{
     completion.phase='pending';
   }finally{
@@ -755,7 +755,7 @@ async function loadCommercialMailHistory(id,epoch){
     if(caseLoad?.id===id)await caseLoad.messages;
     if(!active()||!supportsOrder(current()))return;
     const data=await loadDeskCommercial(id,epoch);
-    const missing=savedCommercialDeliveries(data).slice(0,8);
+    const missing=savedCommercialDeliveries(data);
     if(!missing.length)return;
     for(const job of missing){
       if(!active())return;
@@ -765,17 +765,28 @@ async function loadCommercialMailHistory(id,epoch){
   }catch{}
 }
 
+function expireSuccess(entry){
+  const id=selected;
+  setTimeout(()=>{
+    entry.dismissed=true;
+    if(selected!==id)return;
+    if(entry===commercialCompletions.get(id)||entry===intakeCompletions.get(id))
+      central.querySelectorAll('[data-delivery="ready"]').forEach(node=>node.remove());
+  },4000);
+}
 function commercialCompletionNotice(id){
   const completion=commercialCompletions.get(id);
   if(!completion)return '';
-  return '<div class="notice" role="status">'+sentNotice(completion.phase)+
+  if(completion.phase==='ready'&&completion.dismissed)return '';
+  return '<div class="notice" data-delivery="'+completion.phase+'" role="status">'+sentNotice(completion.phase)+
     (completion.phase==='pending'?' <button type="button" class="lightbtn" data-commercial-recheck>履歴を再取得</button>':'')+'</div>';
 }
 
 function intakeCompletionNotice(id) {
   const completion = intakeCompletions.get(id);
   if (!completion) return '';
-  return '<div class="notice" role="status" data-intake-notice>'+sentNotice(completion.phase)+
+  if(completion.phase==='ready'&&completion.dismissed)return '';
+  return '<div class="notice" role="status" data-delivery="' + completion.phase + '" data-intake-notice>'+sentNotice(completion.phase)+
     (completion.phase==='pending'?' <button type="button" class="lightbtn" data-intake-recheck>履歴を再取得</button>':'')+'</div>';
 }
 
@@ -818,7 +829,8 @@ function intakeAttachmentSummary(row) {
 
 function conversationAttachments(entry){
   const items=mailAttachments(entry.message);
-  if(entry.message?.job_id&&!getRows('messages')?.some(row=>row.gmail_message_id===entry.message.gmail_message_id))return [];
+  if(entry.message?.job_id&&!getRows('messages')?.some(row=>row.gmail_message_id===entry.message.gmail_message_id))
+    return items.map(item=>({...item,commercialJob:entry.message.job_id,asset_id:item.asset_id||String(item.index)}));
   const delivery=entry.deliveries.find(row=>row.message_type===followUpType&&row.status==='sent'&&row.attachment_manifest);
   if(!delivery)return items;
   if(delivery.attachment_readback_state!=='verified'||!Array.isArray(delivery.attachment_matches))return [];
@@ -1216,11 +1228,10 @@ function schedule(c){
   const mailActions=(canSendSchedule(c,'request')?button('日程案内を送る','schedule-send-request','blue'):'')+
     (canSendSchedule(c,'confirmed')?button('日程確保を知らせる','schedule-send-confirmed','blue')+
       button('日程確保不可を知らせる','schedule-send-unavailable','quiet'):'');
-  return `<div class="toolbar">${button('‹ 概要に戻る','overview','quiet')}${flag('amber','日程調整')}</div>
+  return `${appointmentSection(c)}<div class="toolbar">${button('‹ 概要に戻る','overview','quiet')}${flag('amber','日程調整')}</div>
     <div class="schedule-hero pro-schedule-state"><strong>${escape(statusText(c))}</strong></div>
     <div class="facts">${fact('確保日',p.confirmed_event_date)}${fact('確保時間',p.confirmed_event_time)}${fact('予約確定',p.booking_confirmed_on)}</div>
     ${detail.eventDateHelp&&!passiveMail?`<div class="inlinebtns">${button('開催日管理を開く','','quiet',true)}</div>`:''}
-    ${appointmentSection(c)}
     <div class="group"><h2 class="sectiontitle">URL・期限・失効状態</h2>${tokens}</div>
     <div class="group"><h2 class="sectiontitle">顧客回答</h2>${answers}</div>
     <div class="group"><h2 class="sectiontitle">日程案内・確定通知</h2>${notices}</div>
@@ -1255,11 +1266,6 @@ function orderArchiveButtons(offer){
 function commercialFacts(){
   return detail.deskCommercial?.state==='ready'?detail.deskCommercial.value:null;
 }
-function archivedDocuments(){
-  const data=commercialFacts();
-  if(!data)return '';
-  return (data.offers||[]).map(orderArchiveButtons).join('');
-}
 async function openArchivedDocument(offer,copy){
   const id=selected,epoch=selectionEpoch;
   try{
@@ -1274,6 +1280,18 @@ async function openArchivedDocument(offer,copy){
     openInfo('第'+offer.version+'版の確認書','<p>'+reason+'</p>');
   }
 }
+function activityLabel(action){
+  const known=auditLabel(action);
+  if(known!=='業務記録')return known;
+  if(action==='paui133_business_closed')return '案件の対応を完了';
+  if(/payment/.test(action))return '入金記録を更新';
+  if(/invoice/.test(action))return '請求書の手続き';
+  if(/estimate|quote/.test(action))return '見積書の手続き';
+  if(/offer|contract|confirmation/.test(action))return '正式受注の手続き';
+  if(/mail|delivery|reply/.test(action))return 'メールの処理';
+  if(/schedule|appointment/.test(action))return '日程を更新';
+  return '案件情報を更新';
+}
 function businessHistory(){
   const data=commercialFacts();
   const events=[];
@@ -1283,12 +1301,12 @@ function businessHistory(){
     const job=sent||jobs[0];
     const outcome=sent?'送信済み':job?.state==='failed'?'送信失敗':job?.state==='unknown'?'送信結果未確定':'発行済み';
     const at=sent?.sent_at||sent?.finished_at||offer.issued_at;
-    events.push({at,title:`担当者が正式受注確認 第${offer.version}版を発行・${outcome}`,html:
+    events.push({kind:'order',at,title:`担当者が正式受注確認 第${offer.version}版を発行・${outcome}`,html:
       (job?.recipient?fact('宛先',job.recipient):'')+orderArchiveButtons(offer)+
       (sent?`<button type="button" class="lightbtn" data-sent-commercial="${escape(sent.id)}">送信メールを開く</button>`:'')});
   }
   for(const estimate of data?.estimates||[]){
-    events.push({at:estimate.issued_at,title:`担当者が見積 第${estimate.revision_number}版を登録`,
+    events.push({kind:'quote',at:estimate.issued_at,title:`担当者が見積 第${estimate.revision_number}版を登録`,
       html:`<button type="button" class="lightbtn" data-action="estimate">見積・正式受注を開く</button>`});
   }
   const mail=conversationEntries(current()).filter(row=>row.kind==='mail'&&!row.deliveries.some(internalNotification));
@@ -1296,7 +1314,7 @@ function businessHistory(){
   for(const item of mail){
     if(commercialIds.has(item.message.gmail_message_id))continue;
     const incoming=item.message.direction==='inbound';
-    events.push({at:item.at,title:(incoming?'顧客から受信':'担当者から送信')+' ／ '+(item.message.subject||'件名なし'),
+    events.push({kind:'mail',at:item.at,title:(incoming?'顧客から受信':'担当者から送信')+' ／ '+(item.message.subject||'件名なし'),
       html:`<button type="button" class="lightbtn" data-action="conversation">やり取りを開く</button>`});
   }
   for(const row of getRows('audit')||[]){
@@ -1304,7 +1322,7 @@ function businessHistory(){
       events.push({at:row.occurred_at,title:auditLabel(row.action),html:''});
   }
   events.sort((a,b)=>(Date.parse(b.at)||0)-(Date.parse(a.at)||0));
-  return events.length?`<div class="rows">${events.map(item=>`<article class="record">
+  return events.length?`<div class="rows">${events.map(item=>`<article class="record" data-activity="${item.kind||'case'}">
     <div class="record-head"><strong>${tx(item.title)}</strong><time class="record-date">${escape(timelineDate(item.at))}</time></div>${item.html}</article>`).join('')}</div>`
     :'<p class="hint">表示できる業務履歴がありません。</p>';
 }
@@ -1325,13 +1343,20 @@ function history(){
       ${row.body?`<details><summary>通知本文</summary><pre class="record-body">${tx(row.body)}</pre></details>`:''}
       </article>`).join('')+'</div>':'<div class="empty-state">保存済み記録なし</div>';
   });
-  return `<div class="group"><h2 class="sectiontitle">業務履歴</h2>${businessHistory()}</div>
+  return `<div class="group"><h2 class="sectiontitle">業務履歴</h2><select aria-label="履歴の種別" id="activity-kind"><option value="">すべて</option><option value="mail">メール</option><option value="quote">見積</option><option value="order">正式受注</option><option value="case">案件</option></select><p hidden id="activity-empty">該当する履歴はありません</p>${businessHistory()}</div>
     <details class="group"><summary>監査記録・内部通知</summary>${records}${internal}</details>`;
 }
 function materialItems(){
   const portal=detail.materials?.state==='ready'?flattenMaterials(detail.materials.value):[];
   const commercial=detail.commercial?.state==='ready'?commercialMaterials(detail.commercial.value):[];
-  const unique=new Map([...portal,...commercial].map(d=>[d.key,d]));return [...unique.values()];
+  const issued=(commercialFacts()?.offers||[]).filter(o=>o.inquiry_id===selected).flatMap(o=>
+    (o.state==='accepted'?['issued','accepted']:['issued']).map(copy=>{
+      const title=(copy==='issued'?(o.snapshot?.terms?.confirmation_title||'正式受注確認書')+'（発行時条件から再生成）':'成立控え')+' 第'+o.version+'版';
+      return {key:'archive:'+o.id+':'+copy,asset_id:o.id,copy,source:'commercial',asset_kind:'archive',
+        title,filename:title+'.pdf',mime_type:'application/pdf',version_label:o.version,updated_at:o.issued_at,
+        change:copy==='issued'?'発行時版':'保存済み',access_scope:'管理画面',versions:[]};
+    }));
+  const unique=new Map([...portal,...commercial,...issued].map(d=>[d.key,d]));return [...unique.values()];
 }
 function materialIndexStatus(){
   return [['materials','資料ポータルの索引','資料索引'],['commercial','商務原本の索引','商務原本の索引']].map(([name,label,loadingLabel])=>{
@@ -1342,7 +1367,7 @@ function materialIndexStatus(){
 }
 function documents(c){
   const management=passiveMail?'':`<a class="action quiet" href="/pa/cases/${encodeURIComponent(c.id)}/portal" target="_blank" rel="noopener noreferrer">資料の登録・版と共有を管理 ↗</a>`;
-  return `<div class="pro-panel-heading"><h2 class="sectiontitle">資料</h2>${management}</div><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="commercial">取引書類</option><option value="other">その他の資料</option><option value="unknown">分類未確認</option></select><span class="file-count" id="file-count"></span></div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div class="group" id="issued-order-materials">${archivedDocuments()}</div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
+  return `<div class="pro-panel-heading"><h2 class="sectiontitle">資料</h2>${management}</div><div class="files-controls"><input id="material-search" class="search" type="search" placeholder="資料名で検索" aria-label="資料名で検索"><select id="material-type" class="search" aria-label="資料の種別"><option value="all">すべての種別</option><option value="commercial">取引書類</option><option value="other">その他の資料</option><option value="unknown">分類未確認</option></select><span class="file-count" id="file-count"></span></div><p class="hint" style="margin:0 0 10px">資料を選んで原本を開きます。原本の閲覧権限は取得時に検証します。</p><div id="material-index-status"></div><div id="material-grid" class="material-grid"></div><p class="hint">未取得・権限拒否・原本未登録を区別。公開区分が未提供の場合は所有者から推定しません。</p>`;
 }
 function renderMailPreviews(){
   const id=selected,epoch=selectionEpoch;
@@ -1364,6 +1389,7 @@ function renderMailPreviews(){
     if(strip){
       const g=createMailAttachmentCarousel({isCurrent:()=>selected===id&&selectionEpoch===epoch&&tab==='conversation',requestBlob:item=>{
         const downloadOnly=!['application/pdf','image/png','image/jpeg','image/webp'].includes(item.mime_type);
+        if(item.commercialJob)return api('/data/sent-commercial/'+id+'/'+item.commercialJob+'/'+item.index,{blob:true});
         const live=item.read_route==='live';
         const route=live?'mail-live-attachment':'mail-attachment';
         const parts=[id,...(live?[item.gmail_thread_id]:[]),item.message_id,item.asset_id].map(encodeURIComponent);
@@ -1373,7 +1399,7 @@ function renderMailPreviews(){
       }});
       mailGalleries.push(g);g.mount(strip,items);
     }
-    bodyView.mount(container,id,row,valid,{fallback:followUpBody(entry)});
+    if(!row.job_id)bodyView.mount(container,id,row,valid,{fallback:followUpBody(entry)});
   }
 }
 function renderGallery(){
@@ -1382,7 +1408,7 @@ function renderGallery(){
   $('material-index-status').innerHTML=materialIndexStatus();
   gallery?.dispose();gallery=createGallery({
     isCurrent:()=>selected===id&&selectionEpoch===epoch&&tab==='documents',
-    requestBlob:item=>api(item.asset_kind==='document'?'/data/document/'+id+'/'+item.asset_id:'/data/material/'+id+'/'+item.asset_kind+'/'+item.asset_id,{blob:true}),
+    requestBlob:item=>api(item.asset_kind==='archive'?'/data/archived-confirmation/'+id+'/'+item.asset_id+'/'+item.version_label+'/'+item.copy:item.asset_kind==='document'?'/data/document/'+id+'/'+item.asset_id:'/data/material/'+id+'/'+item.asset_kind+'/'+item.asset_id,{blob:true}),
     onPreviewClose:item=>{
       if(!detail.materialIndexPending)return;
       renderGallery();
@@ -1397,6 +1423,11 @@ function renderGallery(){
   });
   $('file-count').textContent='取得済み '+filtered.length+'資料'+(detail.materials?.state==='error'||detail.commercial?.state==='error'?' / 一部未取得':'');
   gallery.mount($('material-grid'),filtered);
+  for(const item of filtered.filter(d=>d.asset_kind==='archive')){
+    const button=$('material-grid').querySelector('[data-material-key="'+CSS.escape(item.key)+'"]');
+    button.dataset.archiveOffer=item.asset_id;button.dataset.copy=item.copy;
+    button.onclick=null;
+  }
   if(items.length&&!filtered.length) $('material-grid').innerHTML='<div class="empty-state">条件に一致する資料はありません</div>';
   $('material-search').oninput=()=>{resetPrivacy();renderGallery();};
   $('material-type').onchange=()=>{resetPrivacy();renderGallery();};
@@ -1457,6 +1488,12 @@ function render(){
   const html=({overview,conversation,schedule,estimate,invoice,documents,history}[tab]||overview)(c);
   central.innerHTML='<div id="delivery-warning">'+deliveryWarning(c)+'</div>'+commercialCompletionNotice(c.id)+html;
   mountDateTime(central);
+  if($('activity-kind'))$('activity-kind').onchange=event=>{
+    const value=event.target.value;
+    const records=[...central.querySelectorAll('[data-activity]')];
+    for(const record of records)record.hidden=!!value&&record.dataset.activity!==value;
+    $('activity-empty').hidden=records.some(record=>!record.hidden);
+  };
   if(detail.commercialPanel) ($('commercial-actions-host')||central).append(detail.commercialPanel.panel);
   else if(tab==='estimate'&&$('commercial-actions-host'))void openDeskCommercial();
   if(tab==='estimate'&&previousOrderHistory!==undefined)$('order-history').open=previousOrderHistory;
@@ -1780,6 +1817,10 @@ function setTab(name){
   if(name==='formal')name='estimate';
   if(!CASE_TABS.has(name)||!current())return;
   const changed=tab!==name;
+  if(changed)for(const map of [commercialCompletions,intakeCompletions]){
+    const entry=map.get(selected);
+    if(entry)entry.dismissed=true;
+  }
   if(changed&&tab==='conversation'){detail.intakeComposer?.cancelPreview();replyState.returnToEdit();}
   if(changed){htmlView.close();caseBasicsEditor.close();scheduleLinkEditor.close();detail.scheduleMailController?.abort();}
   if(changed&&detail.commercialPanel){detail.commercialPanel.controller.abort();delete detail.commercialPanel;}
