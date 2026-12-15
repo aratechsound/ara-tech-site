@@ -361,6 +361,11 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       await page.locator('[data-archive-offer="'+job.aggregate_id+'"]').click();
       const archive=page.getByRole('dialog',{name:/発行時条件から再生成した確認書 第1版/u});
       await archive.locator('canvas').nth(3).waitFor();
+      for(let pageNumber=2;pageNumber<=4;pageNumber++){
+        await archive.getByRole('button',{name:'次頁',exact:true}).click();
+        assert.equal(await archive.locator('output').textContent(),pageNumber+' / 4');
+      }
+      for(let i=0;i<3;i++)await archive.getByRole('button',{name:'前頁',exact:true}).click();
       await page.screenshot({path:path.join(process.env.PAUI186_EVIDENCE_DIR,'186-issued-'+width+'.png')});
       await archive.getByRole('button',{name:'閉じる',exact:true}).click();
       await page.locator('[data-tab="history"]').click();
@@ -404,6 +409,9 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
     await page.locator('.tabs [data-tab=conversation]').click();
     const historyCard=page.locator('[data-message="'+job.provider_message_id+'"]');await historyCard.waitFor({timeout:10000});
     assert.match(await historyCard.innerText(),/隔離正式受注/u);
+    const ordered=await historyCard.locator('.attachment-card .material-name').allTextContents();
+    assert.deepEqual(ordered,indexed[0].attachment_metadata.map(file=>file.original_filename));
+    assert(await historyCard.locator('.attachment-strip').evaluate(el=>el.scrollLeft===0));
     await historyCard.getByRole('button',{name:'全文を表示'}).click();await historyCard.getByText(/隔離試験の正式受注内容/u).waitFor();
     assert.match(await historyCard.innerText(),/隔離見積書 日本語.pdf/u);assert.match(await historyCard.innerText(),/追加資料.txt/u);
     await historyCard.getByRole('button',{name:'隔離見積書 日本語.pdf の拡大プレビュー'}).click();
@@ -1309,7 +1317,7 @@ async function main() {
     browser = await chromium.launch({
       headless: true, ...(process.env.PA_CHROME_EXECUTABLE ? { executablePath: process.env.PA_CHROME_EXECUTABLE } : {})
     });
-    const context = await browser.newContext({ viewport: { width: intakeDraftWidth || intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440,
+    const context = await browser.newContext({ locale:'ja-JP', viewport: { width: intakeDraftWidth || intakeFormWidth || intakeHistoryWidth || intakeReplyWidth || 1440,
       height:scale200?450:900 },deviceScaleFactor:scale200?2:1 });
     const summaryRead=origin+'/api/pa-mail?surface=commercial&view=summary';
     assert.equal((await context.request.get(summaryRead)).status(),401);
@@ -1657,7 +1665,9 @@ async function main() {
       await verifyDraft();
       await composer.getByText('再選択が必要',{exact:false}).waitFor();
       assert.equal(await composer.getByRole('button',{name:'プレビュー',exact:true}).isDisabled(),true);
-      await composer.locator('input[type=file]').setInputFiles(testFile);
+      const pick=page.waitForEvent('filechooser');
+      await composer.getByRole('button',{name:'再指定',exact:true}).click();
+      await (await pick).setFiles(testFile);
       await preview();
       assert.equal(await composer.getByRole('checkbox').isChecked(),false);
       await page.locator('[data-tab=overview]').click();

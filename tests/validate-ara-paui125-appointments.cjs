@@ -166,7 +166,8 @@ async function browserTest(){
     await page.locator('#detail-card').click();
     assert.equal(await calendar.locator('.calendar-cases:visible').count(),0);
     await page.getByRole('button',{name:'日程',exact:true}).click();
-    await page.locator('[data-appointment-delete]').first().click();
+    await page.locator('[data-appointment-edit]').first().click();
+    await page.locator('#appointment-form [data-appointment-delete]').click();
     await page.getByRole('button',{name:'この予定を削除する'}).click();
     await page.waitForFunction(()=>!document.querySelector('[data-appointment-delete]'));
     assert.equal(appointments.some(x=>x.inquiry_id===a),false);

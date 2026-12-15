@@ -223,3 +223,22 @@ html[data-theme="light"] :is(.tiny.neutral,.case .pill,.material-badges .tiny) {
   .central .files-controls #material-search { flex-basis:45%; }
   .central .file-count { width:100%; }
 }
+
+.agenda-item {
+  display:grid; grid-template-columns:135px 140px minmax(0,1fr) minmax(0,1fr) auto;
+  gap:12px; padding:14px 12px; align-items:center; border-bottom:1px solid var(--thin);
+  overflow-wrap:anywhere;
+}
+.agenda-memo { grid-column:1/-1; color:var(--muted); white-space:pre-wrap; }
+.mail-attachments { container-type:inline-size; }
+.mail-attachments .attachment-strip { --fit-slots:min(3,var(--attachment-slots)); }
+.attachment-strip > .attachment-card {
+  flex-basis:calc((100% - (var(--fit-slots) - 1)*7px)/var(--fit-slots));
+}
+@container (min-width:665px) { .mail-attachments .attachment-strip { --fit-slots:var(--attachment-slots); } }
+@container (max-width:459px) { .mail-attachments .attachment-strip { --fit-slots:min(2,var(--attachment-slots)); } }
+@container (max-width:295px) { .mail-attachments .attachment-strip { --fit-slots:1; } }
+@media(max-width:760px) {
+  .agenda-item { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:5px; }
+  .agenda-item button { grid-column:3; grid-row:1 / span 2; }
+}

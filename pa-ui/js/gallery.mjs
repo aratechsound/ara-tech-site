@@ -150,6 +150,11 @@ export function createGallery({requestBlob,isCurrent,onPreviewClose,downloadUnsu
     root.innerHTML=items.map(d=>`<article class="material-card ${compact?'attachment-card':''}"><button class="material-thumb" data-material-key="${escape(d.key)}" aria-label="${escape(d.filename)} の拡大プレビュー" ${d.asset_id?'':'disabled'}><span class="thumb-lock">${d.asset_id?'プレビューを準備中…':'原本未登録'}</span></button><div class="material-meta"><div class="material-name">${escape(d.title||d.filename)}</div>${compact?'':`<div class="material-info">${d.filename!==d.title?escape(d.filename)+'<br>':''}更新 ${escape(d.updated_at?new Date(d.updated_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}):'未提供')}<br>版 ${escape(d.version_label)}<br>公開区分 ${escape(d.access_scope||'未確認（閲覧時に権限を確認）')}<br>所有者 ${escape(publicScope(d.owner_kind))}</div>`}<div class="material-badges"><span class="tiny neutral">${escape(fileType(d))}</span>${Number.isFinite(Number(d.size))&&d.size!=null?'<span class="tiny neutral">'+Math.ceil(Number(d.size)/1024)+' KB</span>':''}${compact?'':'<span class="tiny neutral">'+escape(d.change)+'</span>'}</div>${(d.versions||[]).length>1?'<details class="material-info"><summary>版履歴 '+d.versions.length+'件</summary>'+d.versions.map(v=>`<div>版 ${escape(v.version_label||'未提供')} / ${escape(v.created_at||'日付未提供')}</div>`).join('')+'</details>':''}</div></article>`).join('')||'<div class="empty-state">取得済み資料はありません</div>';
     root.querySelectorAll('.material-card').forEach((card,index)=>{
       const item=items[index];card.querySelector('.material-name').title=item.filename;
+      if(item.asset_kind==='archive'){
+        const meta=card.querySelector('.material-info'),details=document.createElement('details');
+        const summary=document.createElement('summary');summary.textContent='ファイルの詳細';
+        meta.replaceWith(details);details.append(summary,meta);
+      }
       if(showSource){
         const source=document.createElement('div');source.className='attachment-source';
         const at=item.source_at&&Number.isFinite(Date.parse(item.source_at))?new Date(item.source_at).toLocaleString('ja-JP'):'日時未提供';

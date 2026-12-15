@@ -367,7 +367,7 @@ function overview(c){
         <h3 class="sectiontitle">関連予定 ${button('日程へ','schedule','quiet')}</h3>
         ${plans||'<p class="hint">今後の予定はありません</p>'}
       </section>
-      <div class="group"><h2 class="sectiontitle">内部メモ</h2>${canEditCaseBasics(c)?button('内部メモを編集','case-memo','quiet'):''}${detail.caseMemoSaved?'<p class="notice" role="status">内部メモを保存しました。</p>':''}<p class="case-request-summary">${tx(c.internal_memo||'保存済みのメモなし')}</p></div><div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',rows=>rowsHtml(rows.slice(0,4),{title:r=>activityLabel(r.action),time:r=>r.occurred_at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}</aside></div>`;
+      <div class="group"><h2 class="sectiontitle">内部メモ</h2>${canEditCaseBasics(c)?button('内部メモを編集','case-memo','quiet'):''}${detail.caseMemoSaved?'<p class="notice" role="status">内部メモを保存しました。</p>':''}<p class="case-request-summary">${tx(c.internal_memo||'保存済みのメモなし')}</p></div><div class="group"><h2 class="sectiontitle">最近の動き <button class="lightbtn" data-action="history">履歴を表示 ›</button></h2>${readBlock('audit','監査履歴',()=>rowsHtml(businessEvents().slice(0,4),{title:r=>r.title,time:r=>r.at}))}</div>${attentionError?errorBlock(attentionError,'新着状態'):''}</aside></div>`;
 }
 function syncStatusHtml(){
   if(passiveMail)return '<strong data-mail-sync-state="readonly">メール閲覧モード：保存済み履歴とGmailの候補・原本を確認できます。</strong>';
@@ -943,7 +943,7 @@ function renderTimelineMail(entry, isNew) {
     cc:r.cc_addresses?.length?addresses(r.cc_addresses):'',subject:r.subject||'件名未提供',
     attachments:evidence?.count||(Array.isArray(r.attachment_metadata)?(r.job_id?r.attachment_metadata.length:atts.length)+'件':'未取得'),
     body:escape(savedExcerpt({body_text:followUpBody(entry)})||savedExcerpt(r)),controls:(r.job_id?`<button type="button" class="lightbtn" data-sent-commercial="${escape(r.job_id)}">送信メールを開く</button>`:dir==='sent'?historyHtmlButton:'')+reply+(evidence?.content||'')});
-  return `<article class="mail-row ${dir} ${atts.length?'has-attachments':'no-attachments'}" data-timeline-key="${escape(entry.key)}" data-message="${escape(r.gmail_message_id)}" style="--attachment-slots:${Math.min(atts.length,4)}"><div class="mail-layout"><div class="mail-text">${content}</div>${atts.length?'<aside class="mail-attachments" aria-label="このメールの添付資料"><div class="mail-attachments-title"><strong>添付 '+atts.length+'件</strong>'+(atts.length>1?'<span class="carousel-arrows"><button type="button" class="carousel-arrow" data-carousel-left aria-label="添付を左へ" title="続きの添付を表示">‹</button><button type="button" class="carousel-arrow" data-carousel-right aria-label="添付を右へ" title="先頭の添付へ戻る">›</button></span>':'')+'</div><div class="attachment-strip" data-attachments="'+escape(r.gmail_message_id)+'"></div></aside>':''}</div>${deliveryAttempts(entry.deliveries)}</article>`;
+  return `<article class="mail-row ${dir} ${atts.length?'has-attachments':'no-attachments'}" data-timeline-key="${escape(entry.key)}" data-message="${escape(r.gmail_message_id)}" style="--attachment-slots:${Math.min(atts.length,4)}"><div class="mail-layout"><div class="mail-text">${content}</div>${atts.length?'<aside class="mail-attachments" aria-label="このメールの添付資料"><div class="mail-attachments-title"><strong>添付資料</strong>'+(atts.length>1?'<span class="carousel-arrows"><button type="button" class="carousel-arrow" data-carousel-left aria-label="添付を左へ" title="続きの添付を表示">‹</button><button type="button" class="carousel-arrow" data-carousel-right aria-label="添付を右へ" title="先頭の添付へ戻る">›</button></span>':'')+'</div><div class="attachment-strip" data-attachments="'+escape(r.gmail_message_id)+'"></div></aside>':''}</div>${deliveryAttempts(entry.deliveries)}</article>`;
 }
 function commercialControls(c,label,{allowPaidCase=false}={}){
   const paidCase=allowPaidCase&&c?.status==='closed';
@@ -1240,11 +1240,15 @@ function schedule(c){
 }
 function appointmentSection(c){
   const records=appointments.filter(row=>row.inquiry_id===c.id);
-  const list=records.map(row=>`<div class="record" style="border-left:4px solid ${caseColor(c.id)}"><strong>${tx(row.title)}</strong><div>${escape(dateWithWeekday(row.appointment_date))} ${escape(appointmentTime(row))}</div>${row.location?`<div>${tx(row.location)}</div>`:''}${row.memo?`<div>${tx(row.memo)}</div>`:''}${passiveMail?'':`<button type="button" class="lightbtn" data-appointment-edit="${escape(row.id)}">編集</button> <button type="button" class="lightbtn" data-appointment-delete="${escape(row.id)}">削除</button>`}</div>`).join('');
+  const list=records.map(row=>`<div class="agenda-item" style="border-left:3px solid ${caseColor(c.id)}">
+    <time>${escape(dateWithWeekday(row.appointment_date))}</time><span>${escape(appointmentTime(row))}</span>
+    <strong>${tx(row.title)}</strong><span>${tx(row.location||'')}</span>
+    ${passiveMail?'':`<button type="button" class="lightbtn" data-appointment-edit="${escape(row.id)}">編集</button>`}
+    ${row.memo?`<div class="agenda-memo">${tx(row.memo)}</div>`:''}</div>`).join('');
   let form='';
   if(appointmentEditor&&!passiveMail){
     const row=appointmentEditor,options=cases.filter(item=>!item.deleted_at).map(item=>`<option value="${escape(item.id)}" ${item.id===(row.case_id||c.id)?'selected':''}>${tx(item.event_name||item.inquiry_number||'案件')}</option>`).join('');
-    form=`<form id="appointment-form"><label class="field">案件 <select name="case_id" ${row.id?'disabled':''}>${options}</select></label><label class="field">予定名 <input name="title" maxlength="200" required value="${escape(row.title||'')}"></label><label class="field">日付 <span id="appointment-written-date"></span><input name="appointment_date" type="date" data-desk-date="appointment-written-date" required value="${escape(row.appointment_date||'')}"></label>${clockField('start_time','開始時間',(row.start_time||'').slice(0,5),escape)}${clockField('end_time','終了時間',(row.end_time||'').slice(0,5),escape)}<label class="field">場所 <input name="location" maxlength="500" value="${escape(row.location||'')}"></label><label class="field">メモ <textarea name="memo" maxlength="4000">${escape(row.memo||'')}</textarea></label><div class="inlinebtns"><button class="action blue" type="submit" ${appointmentBusy||appointmentLocked?'disabled':''}>保存</button><button class="action quiet" type="button" data-appointment-cancel ${appointmentBusy?'disabled':''}>キャンセル</button></div><p id="appointment-status" role="status">${appointmentLocked?'保存結果を更新して確認してください。':''}</p></form>`;
+    form=`<form id="appointment-form"><label class="field">案件 <select name="case_id" ${row.id?'disabled':''}>${options}</select></label><label class="field">予定名 <input name="title" maxlength="200" required value="${escape(row.title||'')}"></label><label class="field">日付 <span id="appointment-written-date"></span><input name="appointment_date" type="date" data-desk-date="appointment-written-date" required value="${escape(row.appointment_date||'')}"></label>${clockField('start_time','開始時間',(row.start_time||'').slice(0,5),escape)}${clockField('end_time','終了時間',(row.end_time||'').slice(0,5),escape)}<label class="field">場所 <input name="location" maxlength="500" value="${escape(row.location||'')}"></label><label class="field">メモ <textarea name="memo" maxlength="4000">${escape(row.memo||'')}</textarea></label><div class="inlinebtns"><button class="action blue" type="submit" ${appointmentBusy||appointmentLocked?'disabled':''}>保存</button><button class="action quiet" type="button" data-appointment-cancel ${appointmentBusy?'disabled':''}>キャンセル</button>${row.id?`<button type="button" class="lightbtn" data-appointment-delete="${escape(row.id)}">削除</button>`:''}</div><p id="appointment-status"  role="status">${appointmentLocked?'保存結果を更新して確認してください。':''}</p></form>`;
   }
   return `<div class="group"><h2 class="sectiontitle">案件関連予定</h2>${appointmentError?'<p role="status">予定を取得できませんでした。更新して再確認してください。</p>':list}${!passiveMail&&!appointmentEditor?'<button type="button" class="action quiet" data-appointment-new>予定を追加</button>':''}${form}</div>`;
 }
@@ -1292,7 +1296,7 @@ function activityLabel(action){
   if(/schedule|appointment/.test(action))return '日程を更新';
   return '案件情報を更新';
 }
-function businessHistory(){
+function businessEvents(){
   const data=commercialFacts();
   const events=[];
   for(const offer of data?.offers||[]){
@@ -1301,7 +1305,7 @@ function businessHistory(){
     const job=sent||jobs[0];
     const outcome=sent?'送信済み':job?.state==='failed'?'送信失敗':job?.state==='unknown'?'送信結果未確定':'発行済み';
     const at=sent?.sent_at||sent?.finished_at||offer.issued_at;
-    events.push({kind:'order',at,title:`担当者が正式受注確認 第${offer.version}版を発行・${outcome}`,html:
+    events.push({kind:'order',at,title:`担当者が${offer.snapshot?.terms?.confirmation_title||'正式受注確認書'} 第${offer.version}版を発行${job?'・'+outcome:''}`,html:
       (job?.recipient?fact('宛先',job.recipient):'')+orderArchiveButtons(offer)+
       (sent?`<button type="button" class="lightbtn" data-sent-commercial="${escape(sent.id)}">送信メールを開く</button>`:'')});
   }
@@ -1318,10 +1322,14 @@ function businessHistory(){
       html:`<button type="button" class="lightbtn" data-action="conversation">やり取りを開く</button>`});
   }
   for(const row of getRows('audit')||[]){
-    if(['inquiry_registered','manual_case_created','case_progress_updated','case_basics_updated','schedule_result_finalized','payment_confirmed_and_closed','payment_confirmed_and_closed_v5','owner_payment_completion_confirmed','case_reopened_v5','case_closed_for_recontact','case_reopened_from_reply'].includes(row.action))
-      events.push({at:row.occurred_at,title:auditLabel(row.action),html:''});
+    if(['inquiry_registered','manual_case_created','case_progress_updated','case_basics_updated','schedule_result_finalized','payment_confirmed_and_closed','payment_confirmed_and_closed_v5','owner_payment_completion_confirmed','case_reopened_v5','case_closed_for_recontact','case_reopened_from_reply','paui133_business_closed'].includes(row.action))
+      events.push({at:row.occurred_at,title:activityLabel(row.action),html:''});
   }
   events.sort((a,b)=>(Date.parse(b.at)||0)-(Date.parse(a.at)||0));
+  return events;
+}
+function businessHistory(){
+  const events=businessEvents();
   return events.length?`<div class="rows">${events.map(item=>`<article class="record" data-activity="${item.kind||'case'}">
     <div class="record-head"><strong>${tx(item.title)}</strong><time class="record-date">${escape(timelineDate(item.at))}</time></div>${item.html}</article>`).join('')}</div>`
     :'<p class="hint">表示できる業務履歴がありません。</p>';
@@ -1987,7 +1995,7 @@ document.addEventListener('click',e=>{
     appointmentBusy=true;appointmentDelete.disabled=true;
     void integration.deleteAppointment({ownerId,stillCurrent,caseId:id,appointment:row}).then(()=>{
       if(session?.user?.id!==ownerId)return;
-      appointmentBusy=false;appointments=appointments.filter(item=>item.id!==row.id);renderList();if(stillCurrent())render();
+      appointmentBusy=false;if(appointmentEditor?.id===row.id)appointmentEditor=null;appointments=appointments.filter(item=>item.id!==row.id);renderList();if(stillCurrent())render();
     }).catch(()=>{appointmentLocked=true;if(stillCurrent())appointmentDelete.textContent='削除結果を更新して確認してください';}).finally(()=>{appointmentBusy=false;});
     return;
   }
