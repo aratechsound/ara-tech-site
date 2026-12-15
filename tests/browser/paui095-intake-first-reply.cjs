@@ -167,6 +167,8 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   }
   assert.equal(await documentDialog.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
   await documentDialog.getByRole('button',{name:'閉じる',exact:true}).click();
+  // Native dialog.close() queues the close event that restores focus.
+  await page.waitForFunction(trigger=>document.activeElement===trigger,await direct.elementHandle());
   assert.equal(await direct.evaluate(node=>document.activeElement===node),true);
   if(process.argv.includes('--paui132-history-check')){
     const blankPdf=await PDFDocument.create();
