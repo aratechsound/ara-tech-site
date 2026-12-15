@@ -1249,6 +1249,7 @@ async function main() {
         await composer.getByRole('button',{name:'見積原本を登録'}).click();await composer.getByText('見積原本を登録しました。メールの編集を続けてください。').waitFor();
         const estimatePreview=await page.evaluate(async({caseId,recipient})=>{const r=await fetch('/api/pa-mail?surface=commercial',{method:'POST',headers:{authorization:'Bearer fixture-admin','content-type':'application/json'},body:JSON.stringify({action:'estimate_draft_preview',case_id:caseId,recipient,subject:'合成見積',body:'合成内容',attachments:[]})});return {status:r.status,body:await r.json()};},{caseId,recipient:email});
         assert.equal(estimatePreview.status,200,JSON.stringify(estimatePreview.body));
+        await page.getByLabel('契約区分').selectOption('PA_EVENT');
         await composer.getByLabel('To',{exact:true}).fill(email);await composer.getByLabel('件名',{exact:true}).fill('合成の確認');
         await composer.getByRole('button',{name:'送信内容を確認'}).click();
         await composer.getByText('正式受注確認には、案件名・開催日・会場・依頼概要・担当者の入力が必要です。案件の基本情報を確認してください。').waitFor();
