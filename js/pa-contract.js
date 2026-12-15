@@ -56,7 +56,7 @@
         byId("accepted-at").textContent = datetime(offer.confirmed_at || snapshot.acceptance.confirmed_at);
         byId("accepted-estimate").textContent = `見積 第${snapshot.estimate.revision_number || "—"}版／${renderer.money(snapshot.estimate.amount_minor, snapshot.estimate.currency)}`;
         byId("accepted-due").textContent = snapshot.terms.payment_due_date ? renderer.date(snapshot.terms.payment_due_date) : snapshot.terms.payment_terms;
-        byId("save-receipt").onclick = () => save("customer_receipt", `正式受注確認書_${snapshot.case.event_name.replace(/[\\/:*?"<>|]/gu, "").replace(/\s+/gu, "")}.pdf`, byId("accepted-download-status"));
+        byId("save-receipt").onclick = () => save("customer_receipt", `${snapshot.terms.confirmation_title||"正式受注確認書"}_${snapshot.case.event_name.replace(/[\\/:*?"<>|]/gu, "").replace(/\s+/gu, "")}.pdf`, byId("accepted-download-status"));
         byId("save-accepted-quote").onclick = () => save("quote", snapshot.estimate.original_filename, byId("accepted-download-status"));
     }
     async function load() {
@@ -75,7 +75,9 @@
         event.preventDefault(); if (byId("submit").disabled) return;
         const root = byId("dialog-facts"), snapshot = offer.snapshot; root.replaceChildren();
         renderer.addPair(root, "イベント", snapshot.case.event_name);
-        renderer.addPair(root, "開催日時", renderer.date(snapshot.case.event_date) + (snapshot.case.event_time ? ` ${snapshot.case.event_time}` : ""));
+        if(snapshot.terms.contract_type==='EQUIPMENT_RENTAL')renderer.addPair(root,'レンタル期間',renderer.date(snapshot.terms.cancellation_basis_date)+'〜'+renderer.date(snapshot.terms.payment_basis_date));
+        else renderer.addPair(root, "開催日時", renderer.date(snapshot.case.event_date) + (snapshot.case.event_time ? ` ${snapshot.case.event_time}` : ""));
+        if(snapshot.terms.terms_title)renderer.addPair(root,'適用条件',snapshot.terms.terms_title);
         renderer.addPair(root, "見積版", `第${snapshot.estimate.revision_number || "—"}版`);
         renderer.addPair(root, "金額", renderer.money(snapshot.estimate.amount_minor, snapshot.estimate.currency));
         renderer.addPair(root, "支払期限", snapshot.terms.payment_due_date ? renderer.date(snapshot.terms.payment_due_date) : snapshot.terms.payment_terms);

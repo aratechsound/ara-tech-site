@@ -30,7 +30,14 @@ export function createMailDraftStore(storage) {
     forCase(ownerId, caseId, mode) {
       const key = prefix + [ownerId, caseId, mode].map(encodeURIComponent).join(':');
       const documentKey = key+':reviewed-document';
+      const profileKey = key+':contract-profile';
       return {
+        contractProfile(){
+          try { return JSON.parse(storage?.getItem(profileKey) || 'null'); } catch { return null; }
+        },
+        saveContractProfile(profile){
+          try { storage?.setItem(profileKey,JSON.stringify(profile)); } catch {}
+        },
         reviewedDocument(){
           try { return draftText(storage?.getItem(documentKey),64); } catch { return ''; }
         },
@@ -72,7 +79,7 @@ export function createMailDraftStore(storage) {
         },
         clear(){
           drafts.delete(key);
-          try { storage?.removeItem(key); storage?.removeItem(documentKey); } catch {}
+          try { storage?.removeItem(key); storage?.removeItem(documentKey); storage?.removeItem(profileKey); } catch {}
         }
       };
     }

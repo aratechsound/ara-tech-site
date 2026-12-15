@@ -10,7 +10,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const EMAIL = /^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\]+\.[^\s@<>(),;:"\[\]\\]+$/u;
 const sha = value => crypto.createHash('sha256').update(value).digest('hex');
 
-function prepareCommercialDraft({ purpose, caseId, estimateId, documentId, estimateSha256, recipient, subject, body, quote, additionalAttachments = [] }) {
+function prepareCommercialDraft({ purpose, caseId, estimateId, documentId, estimateSha256, recipient, subject, body, quote, additionalAttachments = [], contractType }) {
   if (!['confirmation','estimate','invoice'].includes(purpose)) throw Error('invalid_composer_purpose');
   if (![caseId, estimateId, documentId].every(id => UUID.test(String(id || '')))
       || !/^[0-9a-f]{64}$/u.test(String(estimateSha256 || ''))) throw Error('invalid_confirmation_identity');
@@ -21,7 +21,9 @@ function prepareCommercialDraft({ purpose, caseId, estimateId, documentId, estim
   if (input.includes(LINK_MARKER)) throw Error('invalid_confirmation_body');
   // The system-owned section is separate from the editable message, so the
   // owner cannot accidentally remove the link when editing their own text.
-  const bodyTemplate = mail.cleanBody(purpose === 'confirmation' ? `${input}${input ? '\n\n' : ''}正式受注の内容と条件は、次の確認ページからご確認ください。\n確認ページ：${LINK_MARKER}` : input);
+  const rental = contractType === 'EQUIPMENT_RENTAL';
+  const description = rental ? '機材レンタル契約' : '正式受注';
+  const bodyTemplate = mail.cleanBody(purpose === 'confirmation' ? `${input}${input ? '\n\n' : ''}${description}の内容と条件は、次の確認ページからご確認ください。\n${rental?'機材レンタル':''}確認ページ：${LINK_MARKER}` : input);
   if (!Array.isArray(additionalAttachments)) throw Error('invalid_reply_attachment');
   const attachments = mail.normalizeReplyAttachments([quote, ...additionalAttachments]);
   if (attachments[0].mime_type !== 'application/pdf'

@@ -76,7 +76,10 @@ export function openOrderDocument(trigger,{model,receipt,signal}) {
     <div data-order-receipt></div>`;
   const controller=new AbortController();
   const url=URL.createObjectURL(receipt);
-  dialog.querySelector('[data-order-save]').href=url;
+  const title=model.customer_snapshot.terms.confirmation_title||'正式受注確認書';
+  dialog.querySelector('h2').textContent=title+'（確認用）';
+  const save=dialog.querySelector('[data-order-save]');
+  save.download=title+'_確認用.pdf';save.href=url;
   const close=()=>dialog.close();
   dialog.querySelector('[data-close-document]').onclick=close;
   signal?.addEventListener('abort',close,{once:true});
@@ -104,7 +107,7 @@ export function mountOrderReview(root, {model, receipt, signal, kind='email'}) {
     frame.hidden=view!=='customer';
     pages.hidden=view!=='receipt';
     if(view==='receipt'&&!pages.hasChildNodes())
-      showOrderPdf(pages,receipt,'正式受注確認書（確認用）',signal,{confirmation:true});
+      showOrderPdf(pages,receipt,(model.customer_snapshot.terms.confirmation_title||'正式受注確認書')+'（確認用）',signal,{confirmation:true});
   };
   const ready=event=>{
     if(event.origin===location.origin&&event.source===frame.contentWindow&&event.data?.type==='pa-contract-preview-ready')

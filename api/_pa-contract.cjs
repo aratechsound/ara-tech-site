@@ -42,21 +42,26 @@ const normalizeSnapshot=s=>{
  const quoteScope=pdf.boundQuoteScope(s);
  const serviceScope=quoteScope?pdf.BOUND_ESTIMATE_SCOPE:String(event.service_scope);
  const related=Array.isArray(s.related_documents)?s.related_documents.map(publicDocument):[];
+ const profiled=current&&Boolean(terms.contract_type);
+ if(profiled&&(!['PA_EVENT','EQUIPMENT_RENTAL'].includes(terms.contract_type)||!terms.confirmation_title||!terms.terms_title
+  ||pdf.sha(String(terms.terms_text||''))!==terms.terms_sha256))throw Error('invalid_link');
  return {
-  snapshot_schema_version:marker||'legacy',presentation_version:current?5:Number(s.presentation_version)||null,
+  snapshot_schema_version:marker||'legacy',presentation_version:profiled?6:current?5:Number(s.presentation_version)||null,
   confirmation_mode:s.confirmation_mode||'LEGACY',
   ...(quoteScope&&{customer_acknowledgement:{quote_scope:quoteScope}}),
   case:{event_name:String(event.event_name),event_date:String(event.event_date),event_time:event.event_time?String(event.event_time):null,venue:String(event.venue||''),service_scope:serviceScope},
   customer:{organization:String(customer.organization||''),department:customer.department?String(customer.department):null,contact_name:String(customer.contact_name||''),display_name:String(customer.display_name||customer.contact_name)},
   estimate:{revision_number:Number(estimate.revision_number)||null,amount_minor:amount,currency:String(estimate.currency||'JPY'),original_filename:quote.filename,mime_type:quote.mime_type,sha256:quote.sha256,sent_at:estimate.sent_at||null},
-  terms:{terms_version:String(terms.terms_version||''),payment_due_date:terms.payment_due_date||null,payment_summary:String(terms.payment_summary||''),payment_terms:String(terms.payment_terms),banking_day_treatment:String(terms.banking_day_treatment||''),transfer_fee_terms:String(terms.transfer_fee_terms||''),cancellation_terms:String(terms.cancellation_terms),cancellation_bands:Array.isArray(terms.cancellation_bands)?terms.cancellation_bands:[],weather_change_terms:String(terms.weather_change_terms||''),invoice_terms:String(terms.invoice_terms||''),payment_consult_terms:String(terms.payment_consult_terms||''),business_terms:String(terms.business_terms||''),other_terms_sections:Array.isArray(terms.other_terms_sections)?terms.other_terms_sections.map(section=>({title:String(section?.title||''),text:String(section?.text||'')})):[],terms_text:String(terms.terms_text||'')},
+  terms:{...(profiled&&{contract_type:terms.contract_type,confirmation_title:terms.confirmation_title,terms_title:terms.terms_title,
+   terms_sha256:terms.terms_sha256,cancellation_basis_date:terms.cancellation_basis_date,payment_basis_date:terms.payment_basis_date,
+   payment_nominal_due_date:terms.payment_nominal_due_date}),terms_version:String(terms.terms_version||''),payment_due_date:terms.payment_due_date||null,payment_summary:String(terms.payment_summary||''),payment_terms:String(terms.payment_terms),banking_day_treatment:String(terms.banking_day_treatment||''),transfer_fee_terms:String(terms.transfer_fee_terms||''),cancellation_terms:String(terms.cancellation_terms),cancellation_bands:Array.isArray(terms.cancellation_bands)?terms.cancellation_bands:[],weather_change_terms:String(terms.weather_change_terms||''),invoice_terms:String(terms.invoice_terms||''),payment_consult_terms:String(terms.payment_consult_terms||''),business_terms:String(terms.business_terms||''),other_terms_sections:Array.isArray(terms.other_terms_sections)?terms.other_terms_sections.map(section=>({title:String(section?.title||''),text:String(section?.text||'')})):[],terms_text:String(terms.terms_text||'')},
   issuance:{issued_at:issuance.issued_at||null,expires_at:issuance.expires_at||null},
   acceptance:{confirmer_name:String(acceptance.confirmer_name||''),confirmed_at:acceptance.confirmed_at||null,agreed:acceptance.agreed===true},
   event_name:String(event.event_name),event_date:String(event.event_date),customer_name:String(customer.display_name||customer.contact_name),confirmer_name:String(acceptance.confirmer_name||customer.contact_name||''),amount,currency:String(estimate.currency||'JPY'),estimate_revision_number:Number(estimate.revision_number)||null,issued_at:issuance.issued_at||null,order_scope:{performance_time:event.event_time?String(event.event_time):'',venue:String(event.venue||''),services:serviceScope},request_summary:serviceScope,terms_version:String(terms.terms_version||''),payment_due_date:terms.payment_due_date||null,payment_summary:String(terms.payment_summary||''),payment_terms:String(terms.payment_terms),cancellation_terms:String(terms.cancellation_terms),cancellation_bands:Array.isArray(terms.cancellation_bands)?terms.cancellation_bands:[],business_terms:String(terms.business_terms||''),other_terms_sections:Array.isArray(terms.other_terms_sections)?terms.other_terms_sections:[],terms_text:String(terms.terms_text||''),quote,related_documents:related
  };
 };
 const publicSnapshot=s=>normalizeSnapshot(s);
-const receiptFilename=s=>`正式受注確認書_${String(normalizeSnapshot(s).case.event_name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'').replace(/\s+/gu,'').slice(0,80)||'ARA-TECH'}.pdf`;
+const receiptFilename=s=>`${s.terms?.confirmation_title||"正式受注確認書"}_${String(normalizeSnapshot(s).case.event_name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'').replace(/\s+/gu,'').slice(0,80)||'ARA-TECH'}.pdf`;
 function createService({fetchImpl=fetch,createReceipt=pdf.createReceipt,mergeReceipt}={}) {
  if(mergeReceipt)createReceipt=mergeReceipt;
  const db=async(path,options={})=>{

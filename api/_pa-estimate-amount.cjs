@@ -191,4 +191,34 @@ const estimateRentalPeriod = (lines) => {
     return periods.size === 1 ? periods.values().next().value : null;
 };
 
-module.exports = { estimateRentalPeriod, LABELS, EXCLUDED_LABELS, candidatesFromLines, extractEstimateAmount, extractEstimateAmountFromText, parseYen, pdfTextLines, labelPattern, hasExcludedLabel };
+// Rental dates are taken only from the selected quote's explicit period row.
+// A year absent from the quote must be supplied from a confirmed source.
+function estimateRentalDates(lines, years = {}) {
+    const datePart = /(?:(\d{4})\s*(?:年|[/.-])\s*)?(\d{1,2})\s*(?:月|[/.-])\s*(\d{1,2})\s*日?/u.source;
+    const range = new RegExp('^'+datePart+/\s*[~〜–—-]\s*/u.source+datePart+'$', 'u');
+    const rows = new Map();
+    for (const line of lines) {
+        const explicit = /^レンタル期間\s*:\s*(.*)$/u.exec(line.normalize('NFKC').trim());
+        if (!explicit) continue;
+        const parsed = range.exec(explicit[1].split(/\s{3,}/u)[0].trim());
+        if (!parsed) return {status:'unreadable'};
+        const dates = [parsed.slice(1,4), parsed.slice(4,7)].map(([year, month, day])=>({year:year?Number(year):null, month:Number(month), day:Number(day)}));
+        rows.set(JSON.stringify(dates),dates);
+    }
+    if (rows.size !== 1) return {status:rows.size?'ambiguous':'unreadable'};
+    const [start,end] = rows.values().next().value;
+    for (const [index, part] of [start,end].entries()) {
+        const specified = index===0?years.start:years.end;
+        if (specified!=null && (!/^[1-9]\d{3}$/u.test(String(specified)) || (part.year&&part.year!==Number(specified)))) return {status:'year_mismatch'};
+        part.year = part.year ?? (specified==null?null:Number(specified));
+        const checkYear = part.year ?? 2000;
+        const check = new Date(Date.UTC(checkYear,part.month-1,part.day));
+        if (check.getUTCFullYear()!==checkYear || check.getUTCMonth()!==part.month-1 || check.getUTCDate()!==part.day) return {status:'unreadable'};
+    }
+    if (start.year===null || end.year===null) return {status:'year_required',start,end};
+    const iso = ({year,month,day})=>[year,String(month).padStart(2,'0'),String(day).padStart(2,'0')].join('-');
+    const first=iso(start), last=iso(end);
+    return first<=last?{status:'ready',start:first,end:last}:{status:'date_order_invalid'};
+}
+
+module.exports = { estimateRentalDates, estimateRentalPeriod, LABELS, EXCLUDED_LABELS, candidatesFromLines, extractEstimateAmount, extractEstimateAmountFromText, parseYen, pdfTextLines, labelPattern, hasExcludedLabel };

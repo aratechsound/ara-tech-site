@@ -192,7 +192,10 @@ async function buildConfirmationReceipt(snapshot,quote) {
 
 async function mergeReceipt(snapshot,quote) {
  const original=await validatePdf(quote,snapshot.quote.sha256);
- const receiptTerms=postAcceptanceTerms(snapshot,await bankFromQuote(quote));
+ const terms=snapshot.terms;
+ const profiled=Boolean(terms?.contract_type);
+ if(profiled&&(!terms.confirmation_title||!terms.terms_text||sha(terms.terms_text)!==terms.terms_sha256))throw Error('contract_terms_identity_mismatch');
+ const receiptTerms=profiled?terms.terms_text.trimEnd():postAcceptanceTerms(snapshot,await bankFromQuote(quote));
  const doc=await PDFDocument.create();doc.registerFontkit(fontkit);
  const font=await doc.embedFont(fs.readFileSync(path.join(__dirname,'contract-fonts','NotoSansJP.ttf')),{subset:true});
  const logo=await doc.embedPng(fs.readFileSync(path.join(__dirname,'../img/ara-tech-logo-horizontal-white.png')));
@@ -203,18 +206,37 @@ async function mergeReceipt(snapshot,quote) {
   if(keepTogether){let count=0;for(const raw of String(value).split('\n')){let line='';count++;for(const char of raw){if(font.widthOfTextAtSize(line+char,size)>width){count++;line='';}line+=char;}}const height=count*lineHeight;if(height<=680&&y-height<60)newPage();}
   for(const raw of String(value).split('\n')){let line='';const put=()=>{if(y<60)newPage();page.drawText(line,{x:margin,y,font,size});y-=lineHeight;line='';};for(const char of raw){if(font.widthOfTextAtSize(line+char,size)>width)put();line+=char;}put();} y-=7;
  };
- paragraph('正式受注内容確認書',18);
- paragraph(`イベント：${snapshot.event_name}\n開催日：${japaneseDate(snapshot.event_date)}${snapshot.order_scope?`\n本番時間：${snapshot.order_scope.performance_time}\n会場：${snapshot.order_scope.venue}`:''}\n顧客：${honorific(snapshot.customer_name)}\nご依頼金額：${amount(snapshot.amount)}\n確認者氏名：${snapshot.confirmer_name}\n確認日時（JST）：${snapshot.confirmed_at_jst}\n契約番号：${snapshot.contract_id}`);
- paragraph('ご依頼内容',13);paragraph(snapshot.order_scope?.services||snapshot.request_summary);
- for(const block of receiptTerms.split('\n\n'))paragraph(block,10,true);
+ paragraph(profiled?terms.confirmation_title:'正式受注内容確認書',18);
+ if(profiled){
+  const rental=terms.contract_type==='EQUIPMENT_RENTAL';
+  const heading=rental?'レンタル期間':'開催日';
+  const period=rental?japaneseDate(terms.cancellation_basis_date)+'〜'+japaneseDate(terms.payment_basis_date):japaneseDate(snapshot.event_date);
+  const acceptance=snapshot.acceptance||{};
+  paragraph([snapshot.event_name,heading+'：'+period,'顧客：'+honorific(snapshot.customer_name),
+   '対象見積：第'+snapshot.estimate.revision_number+'版／'+snapshot.quote.filename,
+   'ご依頼金額：'+amount(snapshot.amount),'キャンセル基準日：'+japaneseDate(terms.cancellation_basis_date),
+   'お支払期限：'+japaneseDate(terms.payment_due_date),
+   ...(terms.payment_approval?.text?['個別支払条件：'+terms.payment_approval.text]:[]),
+   ...(acceptance.agreed?['確認者氏名：'+acceptance.confirmer_name,'確認日時：'+acceptance.confirmed_at]:['確認者・成立日時はお客様の同意時に記録されます。'])].join('\n'));
+ }else paragraph(`イベント：${snapshot.event_name}\n開催日：${japaneseDate(snapshot.event_date)}${snapshot.order_scope?`\n本番時間：${snapshot.order_scope.performance_time}\n会場：${snapshot.order_scope.venue}`:''}\n顧客：${honorific(snapshot.customer_name)}\nご依頼金額：${amount(snapshot.amount)}\n確認者氏名：${snapshot.confirmer_name}\n確認日時（JST）：${snapshot.confirmed_at_jst}\n契約番号：${snapshot.contract_id}`);
+ paragraph('ご依頼内容',13);paragraph(profiled?BOUND_ESTIMATE_SCOPE:snapshot.order_scope?.services||snapshot.request_summary);
+ const blocks=receiptTerms.split('\n\n');
+ for(let index=0;index<blocks.length;index++){
+  const block=blocks[index];
+  if(profiled&&/^第\d+条｜/u.test(block)&&index+1<blocks.length){
+   paragraph(block+'\n'+blocks[++index],10,true);
+  }else paragraph(block,10,true);
+ }
  for(const d of snapshot.related_documents||[])paragraph(`関連資料：${d.filename}\n（契約金額の根拠となる最終見積書とは別の資料です。）`,9);
  paragraph(`最終見積書：${snapshot.quote.filename}`,9);paragraph('以下に、お客様へ提示した最終見積PDFの原本ページを結合しています。',9);
  const coverPages=doc.getPageCount();for(const [i,p] of doc.getPages().entries())p.drawText(`条件ページ ${i+1} / ${coverPages}`,{x:margin,y:30,font,size:8});
  const pages=await doc.copyPages(original,original.getPageIndices());pages.forEach(p=>doc.addPage(p));
  await doc.attach(quote,'final-estimate-original.pdf',{mimeType:'application/pdf',description:'最終見積書の原本'});
- doc.setTitle('ARA-TECH 契約控え');doc.setAuthor('ARA-TECH');doc.setCreationDate(new Date(snapshot.confirmed_at));doc.setModificationDate(new Date(snapshot.confirmed_at));
+ doc.setTitle(profiled?terms.confirmation_title:'ARA-TECH 契約控え');doc.setAuthor('ARA-TECH');
+ const fixed=new Date(snapshot.acceptance?.confirmed_at||snapshot.confirmed_at||snapshot.issuance?.issued_at||'2000-01-01T00:00:00Z');
+ if(Number.isFinite(+fixed)){doc.setCreationDate(fixed);doc.setModificationDate(fixed);}
  const bytes=Buffer.from(await doc.save());if(bytes.length>3*1024*1024)throw Error('receipt_too_large');
  return {bytes,sha256:sha(bytes),cover_pages:coverPages,quote_pages:pages.length};
 }
-const createReceipt=(snapshot,quote)=>snapshot?.snapshot_schema_version==='PA-FORMAL-V5-20260914-1'?buildConfirmationReceipt(snapshot,quote):mergeReceipt(snapshot,quote);
+const createReceipt=(snapshot,quote)=>snapshot?.snapshot_schema_version==='PA-FORMAL-V5-20260914-1'&&!snapshot.terms?.contract_type?buildConfirmationReceipt(snapshot,quote):mergeReceipt(snapshot,quote);
 module.exports={sha,validatePdf,boundQuoteScope,BOUND_ESTIMATE_SCOPE,mergeReceipt,createReceipt,customerServiceSummary,normalizeDisplayText,MAX_QUOTE_BYTES,RECEIPT_V41_TEMPLATE_SHA};

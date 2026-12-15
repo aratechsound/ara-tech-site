@@ -16,6 +16,13 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   if (context.signal?.aborted || context.getCurrentCase()?.id !== caseId) return null;
   const draft=order?.previewOnly?null:formal?context.confirmationDraft:invoice?context.invoiceDraft:context.estimateDraft;
   const draftKey=`${purpose}:${caseId}`;
+  const defaultsFor=type=>{
+    const rental=type==='EQUIPMENT_RENTAL';
+    const title=rental?'機材レンタル契約確認':'正式受注確認';
+    return {subject:('【ARA-TECH】'+title+'｜'+(context.case.event_name||'')).slice(0,240),
+      body:'お世話になっております。\n見積書と'+(rental?'機材レンタル契約':'正式受注')+'の内容をご確認ください。'};
+  };
+  let activeProfile=order?.profileFields?.().contract_type||'';
   const saved=draft?.read() || (!order?.previewOnly&&drafts.get(draftKey)) || {recipient:order?.previewOnly?'preview@example.invalid':context.case.email || '',subject:`【ARA-TECH】${formal?'正式受注確認':invoice?'請求書':'お見積り'}｜${context.case.event_name || ''}`.slice(0,240),body:formal?'お世話になっております。\n見積書と正式受注の内容をご確認ください。':`お世話になっております。\n${invoice?'請求書':'見積書'}をご確認ください。`,attachments:[]};
   const dialog=document.createElement(order?'section':'dialog');
   dialog.className=order?'pa-order-editor':'pa-commercial-dialog';
@@ -54,7 +61,11 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   let currentEstimate=estimate || null, quoteUrl=null, registeredHere=false, refreshOnClose=false, pendingRefresh=null;
   let documentFingerprint=draft?.reviewedDocument?.()||saved.documentFingerprint||'', quoteGeneration=0, extraction=null, reviewController;
   let confirmedAmountFingerprint='';
-  field.recipient.value=saved.recipient;field.subject.value=saved.subject;field.body.value=saved.body;
+  const paDefaults=defaultsFor('PA_EVENT'), rentalDefaults=defaultsFor('EQUIPMENT_RENTAL');
+  const suggested=defaultsFor(activeProfile);
+  field.recipient.value=saved.recipient;
+  field.subject.value=order&&[paDefaults.subject,rentalDefaults.subject].includes(saved.subject)?suggested.subject:saved.subject;
+  field.body.value=order&&[paDefaults.body,rentalDefaults.body].includes(saved.body)?suggested.body:saved.body;
   if(order?.previewOnly){
     for(const fieldToRead of [field.recipient,field.subject,field.body])fieldToRead.readOnly=true;
     field.files.disabled=true;
@@ -71,6 +82,14 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
     text(hint,missing.length?'添付情報だけが復元されました。ファイルを再選択するか、一覧から外してください。':persisted===false?'下書きを保存できません。タブを閉じると内容が失われます。':'');hint.hidden=!hint.textContent;
   };
   const invalidate=()=>{revision++;snapshot=null;reviewController?.abort();dialog.querySelector('[data-order-review]')?.replaceChildren();field.confirmed.checked=false;sendButton.disabled=true;review.hidden=true;editor.hidden=false;message('');store();};
+  dialog.addEventListener('order-profile-change',()=>{
+    const old=defaultsFor(activeProfile);
+    activeProfile=order?.profileFields?.().contract_type||'';
+    const next=defaultsFor(activeProfile);
+    if(field.subject.value===old.subject)field.subject.value=next.subject;
+    if(field.body.value===old.body)field.body.value=next.body;
+    documentFingerprint='';confirmedAmountFingerprint='';draft?.rememberDocument?.('');invalidate();
+  });
   const renderFiles=()=>{
     const list=dialog.querySelector('[data-files]');list.replaceChildren();
     files.forEach((file,index)=>{const li=document.createElement('li'),remove=document.createElement('button');
@@ -166,14 +185,16 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   const showReview=async(documentOnly=false,replaceDocument=false)=>{
     if(busy||locked||!documentOnly&&(missing.length||!form.reportValidity()))return;
     if(!currentEstimate){message('先にこの画面で見積原本と金額を確認・登録してください。');return;}
+    if(order?.profileFields&&!order.profileFields().contract_type){message('先に契約区分を選択してください。');return;}
     const version=++revision;busy=true;previewButton.disabled=true;message(documentOnly?'確認用の書類を準備しています…':'送信内容を確認しています…');
-    const payload={recipient:field.recipient.value,subject:field.subject.value,body:field.body.value,attachments:[...files]};
+    const payload={recipient:field.recipient.value,subject:field.subject.value,body:field.body.value,attachments:[...files],...order?.profileFields?.()};
     try{
       if(!documentOnly&&new TextEncoder().encode(JSON.stringify(payload)).length>4_350_000)throw Error('request_too_large');
       let result,receipt;
       if(order){
         const contract=await order.document();
         if(version!==revision||context.signal?.aborted)return;
+        if(contract.rental_year_required){order.needsRentalYear?.(contract.rental_year_required);message('見積原本のレンタル期間に年を指定してください。');return;}
         documentFingerprint=draft?.reviewedDocument?.()||documentFingerprint;
         const changed=documentFingerprint&&documentFingerprint!==contract.fingerprint;
         if(changed&&!replaceDocument){

@@ -6,6 +6,7 @@ const estimateAmount = require('./_pa-estimate-amount.cjs');
 const { issuanceTermsV4 } = require('./_pa-contract-terms.cjs');
 const { canonicalAssetKey } = require('./_pa-portal-candidates.cjs');
 const { requirePaCase } = require('./_ara-case.cjs');
+const { allowsOrderConfirmation, confirmationTerms } = require('./_pa-contract-paui164.cjs');
 const { prepareCommercialDraft, prepareConfirmationDraft } = require('./_pa-confirmation-draft.cjs');
 
 const FORMAL_SNAPSHOT_VERSION = 'PA-FORMAL-V5-20260914-1';
@@ -119,7 +120,8 @@ const SAFE = new Set([
   'change_proposal_not_sent', 'change_after_billing_not_allowed', 'unresolved_change_orders', 'settlement_amount_mismatch',
   'commercial_history_immutable'
   ,'invalid_payment_basis','payment_basis_changed','confirmation_carry_not_allowed','invalid_payment_confirmation','payment_confirmation_review_required','confirmation_cancel_reason_required','payment_confirmation_not_found','invalid_business_completion','case_attention_unresolved','business_completion_required'
-  ,'stale_confirmation_preview', 'invalid_production_e2e_test', 'production_e2e_test_not_found',
+  ,'stale_confirmation_preview', 'contract_type_required', 'contract_dates_incomplete', 'contract_terms_identity_mismatch',
+  'rental_year_required', 'rental_dates_unreadable', 'rental_dates_mismatch', 'invalid_production_e2e_test', 'production_e2e_test_not_found',
   'production_e2e_test_already_archived', 'production_e2e_failpoint_already_used',
   'production_e2e_delivery_not_found', 'production_e2e_duplicate_delivery',
   'production_e2e_delivery_mismatch', 'production_e2e_recovery_blocked'
@@ -771,10 +773,40 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   }
   // Draft rendering is read-only and cannot authorize issue or dispatch. The
   // selected quote is loaded by case/revision, never accepted from the client.
+  async function profiledAgreement(input, inquiry, estimate, original) {
+    const type=input.contract_type;
+    const approved=estimate.conditions_snapshot?.payment_approval;
+    if(type==='PA_EVENT'){
+      const start=text(inquiry.event_date,10);
+      const dates={start,end:estimate.conditions_snapshot?.event_end_date||start};
+      return confirmationTerms(type,dates,approved);
+    }
+    if(type!=='EQUIPMENT_RENTAL')throw Error('contract_type_required');
+    const digest=pdf.sha(original.bytes);
+    const quoteBinding={case_id:inquiry.id,estimate_id:estimate.id,sha256:digest};
+    let lines;
+    try{lines=await estimateAmount.pdfTextLines(original.bytes);}catch{throw Error('rental_dates_unreadable');}
+    const saved=estimate.conditions_snapshot?.rental_dates;
+    const isBound=saved&&saved.case_id===inquiry.id&&saved.estimate_id===estimate.id&&saved.sha256===digest;
+    const quote=estimateAmount.estimateRentalDates(lines);
+    const years=isBound?{start:String(saved.start).slice(0,4),end:String(saved.end).slice(0,4)}
+      :{start:input.rental_start_year||null,end:input.rental_end_year||null};
+    if(!isBound&&quote.status==='year_required'&&(years.start||years.end)&&input.rental_quote_sha256!==digest)throw Error('stale_confirmation_preview');
+    const dates=estimateAmount.estimateRentalDates(lines,years);
+    if(dates.status==='year_required')return {rental_year_required:{start:dates.start,end:dates.end,estimate_id:estimate.id,sha256:digest}};
+    if(dates.status!=='ready')throw Error(['year_mismatch','date_order_invalid'].includes(dates.status)?'rental_dates_mismatch':'rental_dates_unreadable');
+    if(isBound&&(saved.start!==dates.start||saved.end!==dates.end))throw Error('rental_dates_mismatch');
+    return {...confirmationTerms(type,dates,approved),rental_dates:{...quoteBinding,start:dates.start,end:dates.end,
+      source:quote.status==='ready'?'quote':isBound?'confirmed_estimate':'operator_confirmed',
+      ...(isBound&&{confirmed_by:saved.confirmed_by||null,confirmed_at:saved.confirmed_at||null})}};
+  }
+
   async function readConfirmationDraft(input, purpose='confirmation') {
     const caseId = uuid(input.case_id);
     const [current, inquiry] = await Promise.all([snapshot(caseId), mail.getInquiry(caseId, fetchImpl)]);
-    requirePaCase(inquiry);
+    const profiled=purpose==='confirmation'&&(input.profiled===true||input.contract_type!=null);
+    if(!allowsOrderConfirmation(inquiry))throw Error('pa_only_operation');
+    if(!profiled&&purpose==='confirmation')requirePaCase(inquiry);
     if(purpose==='confirmation'&&([inquiry.event_name,inquiry.event_date,inquiry.venue,inquiry.request_summary].some(value=>!String(value||'').trim())
       ||![inquiry.contact_name,inquiry.customer_name].some(value=>String(value||'').trim())))
       throw Error('case_details_incomplete');
@@ -788,7 +820,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const original = await document(caseId, estimate.document_id);
     if (original.mime_type !== 'application/pdf') throw Error('document_identity_mismatch');
     await pdf.validatePdf(original.bytes, pdf.sha(original.bytes));
-    const agreement = purpose==='confirmation'?termsForIssue(text(inquiry.event_date,10)):null;
+    const agreement = profiled?await profiledAgreement(input,inquiry,estimate,original):purpose==='confirmation'?termsForIssue(text(inquiry.event_date,10)):null;
+    if(agreement?.rental_year_required)return {pendingRentalYear:agreement.rental_year_required};
     const customerSnapshot = agreement ? await draftCustomerSnapshot(inquiry,estimate,{
       id:estimate.document_id,original_filename:original.filename,mime_type:original.mime_type,sha256:pdf.sha(original.bytes)
     },original.bytes,agreement,DIRECT_CONFIRM_WITH_ESTIMATE,null,true) : null;
@@ -813,18 +846,20 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
   });
   async function confirmationDraftDocument(input) {
     const draft=await readConfirmationDraft(input);
+    if(draft.pendingRentalYear)return {rental_year_required:draft.pendingRentalYear};
     const amount=await estimateAmount.extractEstimateAmount(draft.original.bytes);
     return {fingerprint:draft.documentFingerprint, customer_snapshot:customerOrderPreview(draft.customerSnapshot),
       estimate:draft.customerSnapshot.estimate,amount_extraction:amount};
   }
   async function confirmationDraftReceipt(input) {
     const draft=await readConfirmationDraft(input);
+    if(draft.pendingRentalYear)throw Error('rental_year_required');
     if(draft.documentFingerprint!==input.document_fingerprint)throw Error('stale_confirmation_preview');
     const file=await createReceipt(draft.customerSnapshot,draft.original.bytes);
-    return {bytes:file.bytes,filename:'正式受注確認書_確認用.pdf',mime_type:'application/pdf'};
+    return {bytes:file.bytes,filename:(draft.agreement.confirmation_title||'正式受注確認書')+'_確認用.pdf',mime_type:'application/pdf'};
   }
   async function estimateAmountPreview(input) {
-    requirePaCase(await mail.getInquiry(uuid(input.case_id),fetchImpl));
+    if(!allowsOrderConfirmation(await mail.getInquiry(uuid(input.case_id),fetchImpl)))throw Error('pa_only_operation');
     const bytes=Buffer.from(text(input.content_base64,2100000),'base64');
     if(bytes.length>1500000)throw Error('invalid_estimate');
     await pdf.validatePdf(bytes,text(input.sha256,64));
@@ -833,12 +868,16 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
 
   async function confirmationDraftAuthority(input, purpose='confirmation', audit=false) {
     const authority=await readConfirmationDraft(input,purpose);
+    if(authority.pendingRentalYear)throw Error('rental_year_required');
     const {caseId,current,inquiry,estimate,original,agreement,customerSnapshot,documentFingerprint}=authority;
     if(input.document_fingerprint!=null&&input.document_fingerprint!==documentFingerprint)throw Error('stale_confirmation_preview');
     if(purpose==='confirmation'&&input.document_fingerprint&&!audit)await verifyDraftAmount(authority,input.amount_confirmed);
-    if(audit)input={...input,recipient:'preview@example.invalid',subject:`【ARA-TECH】正式受注確認｜${inquiry.event_name||''}`.slice(0,240),
-      body:'お世話になっております。\n見積書と正式受注の内容をご確認ください。',attachments:[]};
-    const draft = prepareCommercialDraft({ purpose, caseId, estimateId: estimate.id, documentId: estimate.document_id,
+    if(audit){
+      const title=agreement?.confirmation_title||'正式受注確認';
+      input={...input,recipient:'preview@example.invalid',subject:('【ARA-TECH】'+title+'｜'+(inquiry.event_name||'')).slice(0,240),
+        body:'お世話になっております。\n見積書と'+title+'の内容をご確認ください。',attachments:[]};
+    }
+    const draft = prepareCommercialDraft({ purpose, contractType:agreement?.contract_type, caseId, estimateId: estimate.id, documentId: estimate.document_id,
       estimateSha256: pdf.sha(original.bytes), recipient: input.recipient, subject: input.subject, body: input.body,
       quote: { filename: original.filename, mime_type: original.mime_type, data: original.bytes.toString('base64url') },
       additionalAttachments: input.attachments });
@@ -955,7 +994,9 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         || priorJob.reply_binding?.delivery_mode !== 'new_message'
         || offer.snapshot?.customer_acknowledgement?.preview_fingerprint !== input.preview_fingerprint) throw Error('idempotency_payload_mismatch');
       const original = await document(caseId, offer.snapshot.estimate.document_id);
-      const candidate = prepareConfirmationDraft({ caseId, estimateId: offer.estimate_revision_id,
+      const originalType=offer.snapshot?.terms?.contract_type;
+      if(originalType&&input.contract_type!==originalType)throw Error('idempotency_payload_mismatch');
+      const candidate = prepareConfirmationDraft({ caseId, contractType:originalType, estimateId: offer.estimate_revision_id,
         documentId: offer.snapshot.estimate.document_id, estimateSha256: offer.quote_sha256,
         recipient: input.recipient, subject: input.subject, body: input.body,
         quote: {filename:original.filename,mime_type:original.mime_type,data:original.bytes.toString('base64url')},
@@ -971,18 +1012,24 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const confirmationUrl = origin + '/pa-contract.html#' + token;
     const manifest = draft.manifest.slice(1).map(({role, ...file}) => file);
     const files = draft.attachments.slice(1).map((file, index) => ({ ...manifest[index], data: Buffer.from(file.data, 'base64url').toString('base64') }));
-    const result = await rpc('paui132_issue_confirmation', {
+    const profiled=Boolean(agreement.contract_type);
+    const rentalDates=agreement.rental_dates;
+    const issuanceTerms=rentalDates?.source==='operator_confirmed'
+      ? {...agreement,rental_dates:{...rentalDates,confirmed_by:actor.id,confirmed_at:new Date().toISOString()}}
+      : agreement;
+    const result = await rpc(profiled?'paui164_issue_confirmation':'paui132_issue_confirmation', {
       p_actor:actor.id,p_case:caseId,p_expected_revision:current.state.revision,p_estimate:estimate.id,
       p_offer:crypto.randomUUID(),p_operation:operationId,p_token_hash:pdf.sha(token),p_secret_envelope:encryptSecret(confirmationUrl),
       p_snapshot:{snapshot_schema_version:FORMAL_SNAPSHOT_VERSION,confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,
-        preview_binding:{case_updated_at:inquiry.updated_at,estimate_id:estimate.id,revision_number:Number(estimate.revision_number),
+        preview_binding:{case_updated_at:inquiry.updated_at,...(profiled&&{case_type:inquiry.case_type}),estimate_id:estimate.id,revision_number:Number(estimate.revision_number),
           amount_minor:Number(estimate.amount_minor),document_id:estimate.document_id,filename:original.filename,sha256:draft.manifest[0].sha256},
         customer_acknowledgement:{estimate_revision_id:estimate.id,amount_minor:Number(estimate.amount_minor),source:'owner_pre_issue_preview',preview_fingerprint:prepared.preview.fingerprint,
           quote_scope:prepared.preview.customer_snapshot.customer_acknowledgement.quote_scope},
-        conditions:estimate.conditions_snapshot,...agreement},
+        conditions:estimate.conditions_snapshot,...issuanceTerms},
       p_recipient:draft.recipient,p_subject:draft.subject,p_body:draft.bodyTemplate,
       p_reply_binding:{confirmation_mode:DIRECT_CONFIRM_WITH_ESTIMATE,delivery_mode:'new_message',thread_id:null,
-        paui132_draft_fingerprint:draft.fingerprint,formal_offer_ids:formalOfferIds,paui132_reference_attachments:manifest},p_files:files
+        paui132_draft_fingerprint:draft.fingerprint,formal_offer_ids:formalOfferIds,paui132_reference_attachments:manifest,
+        ...(profiled&&{order_contract_type:agreement.contract_type,order_terms_sha256:agreement.terms_sha256})},p_files:files
     });
     return {...result,secret_url_returned_once:result.already_committed ? null : confirmationUrl};
   }
@@ -1011,7 +1058,14 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     const differs = canonical(issuedDocument.customer_acknowledgement?.quote_scope)!==canonical(reviewedDocument.customer_acknowledgement?.quote_scope) ||
       input.document_fingerprint && (
       documentFields.some(key=>canonical(issuedDocument[key])!==canonical(reviewedDocument[key])) ||
-      Object.entries(issuedDocument.terms).some(([key,value])=>canonical(value)!==canonical(reviewedDocument.terms[key]))
+      Object.entries(issuedDocument.terms).some(([key,value])=>{
+        const reviewedTerms=reviewedDocument.terms;
+        if(reviewedTerms.contract_type&&key==='rental_dates'&&value?.source==='operator_confirmed'){
+          const {confirmed_by,confirmed_at,...period}=value;
+          return confirmed_by!==actor.id||!Number.isFinite(Date.parse(confirmed_at))||canonical(period)!==canonical(reviewedTerms.rental_dates);
+        }
+        return canonical(value??null)!==canonical(reviewedTerms[key]??null);
+      })
     );
     if (ready.email.recipient !== reviewed.preview.recipient || ready.email.subject !== reviewed.preview.subject
       || ready.email.body !== reviewed.preview.body || canonical(ready.authority.attachments) !== canonical(reviewed.draft.manifest.slice(1).map(({role,...item})=>item))
@@ -1702,6 +1756,20 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     p_operation:uuid(input.operation_id),p_fee_minor:integer(input.fee_minor,0,9999999999),p_evidence:object(input.evidence)
   });
 
+  async function orderMailAuthority(job) {
+    if(job.job_kind==='estimate')return true;
+    if(!['confirmation','accept_receipt'].includes(job.job_kind))return false;
+    const binding=job.reply_binding||{};
+    if(job.job_kind==='confirmation'&&!binding.order_contract_type)return false;
+    const table=job.job_kind==='confirmation'?'pa_contract_offers':'pa_contracts';
+    const order=await one(table,{id:'eq.'+job.aggregate_id,inquiry_id:'eq.'+job.inquiry_id,select:'snapshot'});
+    const terms=order?.snapshot?.terms;
+    if(!terms?.contract_type)return false;
+    if(pdf.sha(String(terms.terms_text||''))!==terms.terms_sha256||order.snapshot.recipient!==job.recipient
+       ||(job.job_kind==='confirmation'&&(binding.order_contract_type!==terms.contract_type||binding.order_terms_sha256!==terms.terms_sha256)))throw Error('invalid_contract');
+    return true;
+  }
+
   const defaultTransport = async (job, attachments, deliveryTrace, internal = {}) => {
     deliveryTrace.phase = 'adapter_validation';
     const adapter = String(process.env.PA_MAIL_ADAPTER || '').trim();
@@ -1716,7 +1784,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     if (['confirmation','estimate','invoice'].includes(job.job_kind) && job.reply_binding?.delivery_mode === 'new_message') {
       return gmail.sendNewCommercial({inquiryId:job.inquiry_id,actorId:job.actor_id,recipient:job.recipient,
         subject:job.subject,body,attachments,jobId:job.id,deliveryTrace,
-        allowCancelledInvoice:job.job_kind==='invoice'&&job.reply_binding?.purpose==='invoice'},fetchImpl);
+        allowCancelledInvoice:job.job_kind==='invoice'&&job.reply_binding?.purpose==='invoice',allowOrderCase:await orderMailAuthority(job)},fetchImpl);
     }
     if (job.job_kind === 'confirmation' && job.reply_binding?.delivery_mode === 'standalone_production_e2e') {
       deliveryTrace.phase = 'production_e2e_guard';
@@ -1747,7 +1815,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
         if (!contract || !source || contract.snapshot?.recipient !== job.recipient || source.recipient !== job.recipient
           || source.reply_binding?.delivery_mode !== 'new_message') throw Error('recipient_changed');
         return gmail.sendNewCommercial({inquiryId:job.inquiry_id,actorId:job.actor_id,recipient:job.recipient,
-          subject:job.subject,body,attachments,jobId:job.id,deliveryTrace},fetchImpl);
+          subject:job.subject,body,attachments,jobId:job.id,deliveryTrace,allowOrderCase:await orderMailAuthority(job)},fetchImpl);
       }
       const options={inquiryId:job.inquiry_id,actorId:job.actor_id,body,attachments,mode:'normal',ccAddresses:binding.cc_addresses||[],subjectOverride:job.subject,deliveryTrace,
         ...(binding.reply_source_explicit?{replySourceMessageId:binding.reply_source_message_id,replySourceThreadId:binding.reply_source_thread_id}:{})};
@@ -1796,7 +1864,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       }
       const body = job.secret_envelope ? job.body_text.replace('{{CONFIRMATION_URL}}',decryptSecret(job.secret_envelope)) : job.body_text;
       return await gmail.projectNewCommercialDelivery({inquiryId:job.inquiry_id,actorId:actor.id,recipient:job.recipient,
-        subject:job.subject,body,attachments:docs,jobId:job.id,messageId:job.provider_message_id,threadId:job.provider_thread_id},fetchImpl);
+        subject:job.subject,body,attachments:docs,jobId:job.id,messageId:job.provider_message_id,threadId:job.provider_thread_id,
+        allowOrderCase:await orderMailAuthority(job)},fetchImpl);
     } catch { return {readback_pending:true}; }
   }
 

@@ -1,5 +1,6 @@
 const crypto = require("node:crypto");
 const { isPaCase, requirePaCase } = require("./_ara-case.cjs");
+const {allowsOrderConfirmation}=require("./_pa-contract-paui164.cjs");
 const {
     OFFICIAL_EMAIL,
     buildRawMessage,
@@ -1362,10 +1363,10 @@ const sendStandalone = async ({ inquiryId, actorId, body, attachments = [], atta
 
 // New commercial threads use the separately approved outbox as their authority.
 // The caller must claim and revalidate that outbox before invoking this helper.
-const sendNewCommercial = async ({ inquiryId, actorId, recipient, subject, body, attachments, jobId, deliveryTrace, allowCancelledInvoice = false }, fetchImpl = fetch) => {
+const sendNewCommercial = async ({ inquiryId, actorId, recipient, subject, body, attachments, jobId, deliveryTrace, allowCancelledInvoice = false, allowOrderCase = false }, fetchImpl = fetch) => {
     if (!isUuid(inquiryId) || !isUuid(actorId) || !isUuid(jobId)) throw new Error('invalid_confirmation');
     const inquiry = await getInquiry(inquiryId, fetchImpl);
-    requirePaCase(inquiry);
+    if(!allowOrderCase||!allowsOrderConfirmation(inquiry))requirePaCase(inquiry);
     if (inquiry.id !== inquiryId || (replyCaseEnded(inquiry) && !(allowCancelledInvoice && inquiry.status==='cancelled' && !inquiry.deleted_at))) throw new Error('reply_case_closed');
     const normalizedAttachments = normalizeReplyAttachments(attachments);
     const config = mailConfig();
@@ -1388,10 +1389,10 @@ const sendNewCommercial = async ({ inquiryId, actorId, recipient, subject, body,
 
 // This projection is retryable and never calls Gmail's send endpoint. The
 // caller must first persist the provider receipt in the sent outbox row.
-const projectNewCommercialDelivery = async ({inquiryId,actorId,recipient,subject,body,attachments,jobId,messageId,threadId}, fetchImpl = fetch) => {
+const projectNewCommercialDelivery = async ({inquiryId,actorId,recipient,subject,body,attachments,jobId,messageId,threadId,allowOrderCase=false}, fetchImpl = fetch) => {
     if (![inquiryId,actorId,jobId].every(isUuid) || !validGmailId(messageId) || !validGmailId(threadId)) throw Error('invalid_confirmation');
     const inquiry = await getInquiry(inquiryId,fetchImpl);
-    requirePaCase(inquiry);
+    if(!allowOrderCase||!allowsOrderConfirmation(inquiry))requirePaCase(inquiry);
     const raw = await gmailMessage(messageId,fetchImpl), message = normalizeMessage(raw);
     const expectedRfc = `<pa-once-${crypto.createHash('sha256').update(`paui132:${jobId}`).digest('hex')}@ara-tech.cc>`;
     const expectedAttachments = normalizeReplyAttachments(attachments);

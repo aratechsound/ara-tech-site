@@ -668,7 +668,7 @@ export const openConfirmationPreviewForCurrentCase = () => openConfirmationPrevi
 
 const readOrder = async (context,view,fields={},binary=false) => {
     const {caseId,token}=await caseAccess(context);
-    const query=new URLSearchParams({surface:'commercial',view,case_id:caseId,...fields});
+    const query=new URLSearchParams({surface:'commercial',view,case_id:caseId,...(context.contractFields?.()||{}),...fields});
     const response=await fetch('/api/pa-mail?'+query,{headers:{Authorization:`Bearer ${token}`},
         cache:'no-store',signal:context.signal});
     if(binary&&response.ok)return response.blob();
@@ -699,11 +699,11 @@ const openFormalComposer = (context,data,current,host,onRegistered,registerOnly=
         if(result.outbox_id)throw Error('unexpected_estimate_delivery');
         return {...result,amount_minor:amount,currency:'JPY'};
     },
-    order:host?{host,...orderReads(context),previewOnly:context.readOnly,extract:async file=>api(context,'estimate_amount_preview',await filePayload(file)),
+    order:host?{host,...orderReads(context),profileFields:context.contractFields,needsRentalYear:context.needsRentalYear,previewOnly:context.readOnly,extract:async file=>api(context,'estimate_amount_preview',await filePayload(file)),
         materials:(data.related_materials||[]).filter(item=>item.mime_type==='application/pdf'&&item.open_capability),
         material:item=>materialBlob(context,item),
         onRegistered,registerOnly}:null,
-    preview:payload=>context.readOnly?orderReads(context).audit(payload.document_fingerprint):api(context,'confirmation_draft_preview',payload),
+    preview:payload=>context.readOnly?orderReads(context).audit(payload.document_fingerprint):api(context,'confirmation_draft_preview',{...payload,...context.contractFields?.(),profiled:Boolean(context.contractFields)}),
     send:context.readOnly?null:payload=>api(context,'issue_draft_confirmation_and_send',payload)
 });
 
@@ -816,13 +816,59 @@ export async function renderDeskConfirmationActions(root, context) {
         };
         if(current)showOriginal(current,data.documents.find(row=>row.id===current.document_id)?.original_filename);
         const draftEstimate=data.state.estimate_change_state==='ready'?current:null;
+        const currentDigest=()=>data.documents.find(row=>row.id===current?.document_id)?.sha256||'';
+        const profiles=new Set(['PA_EVENT','EQUIPMENT_RENTAL']);
+        const saved=context.confirmationDraft?.contractProfile();
+        let selected=profiles.has(saved?.type)?saved.type:'';
+        let yearInputs=saved?.sha256===currentDigest()?saved.years:null;
+        let selectedGeneration=0;
+        const choices=tools?element('div','inlinebtns pa-order-profile'):null;
+        const years=tools?element('div','pa-order-rental-years'):null;
+        const select=tools?element('select',''):null;
+        const refreshProfile=()=>{
+            selectedGeneration++;
+            if(!context.readOnly)context.confirmationDraft?.saveContractProfile({type:selected,sha256:currentDigest(),years:yearInputs});
+            inlineHost?.firstElementChild?.dispatchEvent(new CustomEvent('order-profile-change'));
+        };
+        const contractFields=()=>({contract_type:selected,...(selected==='EQUIPMENT_RENTAL'&&yearInputs?yearInputs:{})});
+        const needsRentalYear=pending=>{
+            if(!years||selected!=='EQUIPMENT_RENTAL'||pending.sha256!==currentDigest())return;
+            years.replaceChildren();
+            const start=pending.start,end=pending.end;
+            const monthDay=part=>part.month+'月'+part.day+'日';
+            const crossYear=start.month*32+start.day>end.month*32+end.day;
+            const heading=element('p','hint','レンタル期間の年を指定（原本 '+monthDay(start)+'〜'+monthDay(end)+'）');
+            years.append(heading);
+            const makeYear=(title,value)=>{
+                const label=element('label','field',title), input=element('input','');
+                input.type='number';input.min='1000';input.max='9999';input.step='1';input.required=true;
+                if(value){input.value=value;input.readOnly=true;}
+                label.append(input);years.append(label);return input;
+            };
+            const startYear=makeYear(crossYear||start.year||end.year?'開始年':'契約対象年',start.year);
+            const endYear=crossYear||start.year||end.year?makeYear('終了年',end.year):startYear;
+            const apply=button('指定した年で確認',()=>{
+                if(!startYear.reportValidity()||!endYear.reportValidity())return;
+                yearInputs={rental_start_year:startYear.value,rental_end_year:endYear.value,rental_quote_sha256:pending.sha256};
+                refreshProfile();
+                heading.textContent='原本の期間 '+startYear.value+'年'+monthDay(start)+'〜'+endYear.value+'年'+monthDay(end)+'。確認書を開いて内容を確認してください。';
+            },'action quiet');
+            years.append(apply);
+        };
+        if(choices&&!active&&!accepted){
+            const label=element('label','field','契約区分');
+            select.append(new Option('選択してください',''),new Option('PA・現場技術業務','PA_EVENT'),new Option('機材レンタル','EQUIPMENT_RENTAL'));
+            select.value=selected;label.append(select);choices.append(label);overview.insertBefore(choices,tools);overview.insertBefore(years,tools);
+            select.onchange=()=>{selected=select.value;yearInputs=null;years.replaceChildren();refreshProfile();};
+        }
+        const orderContext=tools?{...context,contractFields,needsRentalYear}:context;
         const editOrder=(registerOnly=false)=>{
             if(inlineHost?.firstElementChild){
                 inlineHost.querySelector('[name=recipient]:not([disabled])')?.focus({preventScroll:true});
                 inlineHost.scrollIntoView({block:'nearest'});
                 return;
             }
-            openFormalComposer(context,data,registerOnly?null:draftEstimate,inlineHost,async(estimate,file)=>{
+            openFormalComposer(orderContext,data,registerOnly?null:draftEstimate,inlineHost,async(estimate,file)=>{
                 showOriginal(estimate,file.name,file);
                 status.textContent='見積原本登録済み';
                 if(!context.signal.aborted&&!tools.querySelector('[data-direct-order-document]'))addDocumentEntry();
@@ -837,10 +883,14 @@ export async function renderDeskConfirmationActions(root, context) {
                 open.disabled=true;
                 documentStatus.textContent='確認用の書類を準備しています…';
                 try{
-                    const reads=orderReads(context);
+                    if(!selected){documentStatus.textContent='先に契約区分を選択してください。';select?.focus();return;}
+                    const generation=selectedGeneration;
+                    const reads=orderReads(orderContext);
                     const model=await reads.document();
+                    if(context.signal.aborted||generation!==selectedGeneration)return;
+                    if(model.rental_year_required){needsRentalYear(model.rental_year_required);documentStatus.textContent='見積原本のレンタル期間に年を指定してください。';return;}
                     const receipt=await reads.receipt(model.fingerprint);
-                    if(context.signal.aborted)return;
+                    if(context.signal.aborted||generation!==selectedGeneration)return;
                     documentStatus.textContent='';
                     openOrderDocument(open,{model,receipt,signal:context.signal});
                     if(!context.readOnly)context.confirmationDraft?.rememberDocument(model.fingerprint);
@@ -935,13 +985,7 @@ export async function renderDeskConfirmationActions(root, context) {
         if (current.delivery?.state === "sent") status.textContent += " / 見積書送信済み";
         if (!active) {
             action(tools?(draftEstimate?'正式受注メールを作成':'改訂見積を選ぶ'):'正式受注確認へ進む',()=>editOrder());
-            if (current.delivery?.state === "sent") {
-                if(context.inlineOrder){
-                    const recovery=element('details','group'),label=element('summary','','発行済み・旧手順の確認');
-                    recovery.append(label,button('正式受注確認を発行準備',()=>openConfirmationPreview(context),'action quiet'));
-                    root.append(recovery);
-                }else action("正式受注確認を発行準備", () => openConfirmationPreview(context));
-            }
+            if (current.delivery?.state === "sent"&&!context.inlineOrder) action("正式受注確認を発行準備", () => openConfirmationPreview(context));
         } else if (active.estimate_revision_id === current.id) {
             if (delivery?.state === "queued" && Date.parse(active.expires_at) > Date.now()) {
                 action("正式受注確認を送る", () => openConfirmationPreview(context, {
@@ -949,9 +993,16 @@ export async function renderDeskConfirmationActions(root, context) {
                 }));
             }
             if (!data.production_e2e_test) {
-                action("この確認を失効して再発行準備", () => openConfirmationPreview(context, null, {
-                    offer_id: active.id, version: active.version
-                }));
+                if(tools)action('この確認だけを失効',async()=>{
+                    const values=await formDialog('発行済みの確認を失効',[{name:'reason',label:'失効理由',type:'textarea',required:true,maxLength:2000}],
+                        '確認を失効する',context);
+                    if(!values)return;
+                    try{
+                        await api(context,'revoke_confirmation',{offer_id:active.id,operation_id:crypto.randomUUID(),reason:values.reason});
+                        await context.refreshCommercial();
+                    }catch{if(!context.signal.aborted)status.textContent='失効できません。配送状況と現在の確認状態を確認してください。';}
+                });
+                else action('この確認を失効して再発行準備',()=>openConfirmationPreview(context,null,{offer_id:active.id,version:active.version}));
                 action("確認を失効して見積を改訂", async () => {
                     const values=await formDialog("正式受注確認の失効と見積改訂",[
                         {name:"reason",label:"改訂理由",type:"textarea",required:true,maxLength:2000,

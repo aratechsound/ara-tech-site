@@ -124,6 +124,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
   const destination=process.argv.includes('--paui134-changed-to')?'alternate-customer@example.invalid':email;
   const quote=Buffer.from(await pdf.save()),before=sent.length;
   await page.getByRole('button',{name:'見積・正式受注',exact:true}).click();
+  await page.getByLabel('契約区分').selectOption('PA_EVENT');
   await page.getByRole('button',{name:'見積を選ぶ',exact:true}).click();
   const composer=page.locator('.pa-order-editor');
   await composer.getByLabel('見積PDF原本').setInputFiles({name:'隔離見積書 日本語.pdf',mimeType:'application/pdf',buffer:quote});
@@ -193,6 +194,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       readOnly.on('request',request=>{if(request.method()==='POST'&&request.url().includes('/api/'))commercialWrites.push(request.url());});
       await readOnly.goto(origin+'/pa-admin.html?case='+caseId+'&tab=formal&mail-view=readonly&order-review=1');
       await readOnly.getByRole('button',{name:'正式受注確認書を確認',exact:true}).waitFor();
+      await readOnly.getByLabel('契約区分').selectOption('PA_EVENT');
       const originalCard=readOnly.locator('.pa-order-original');
       await originalCard.locator('canvas').waitFor();
       assert(!/110,000|税込/u.test(await originalCard.innerText()));
@@ -210,7 +212,7 @@ async function runCommerce133({page,browser,origin,inquiry,rows,sent,separateInv
       const audit=readOnly.locator('.pa-order-editor');
       await audit.getByRole('button',{name:'送信内容を確認'}).click();
       await audit.frameLocator('[data-order-email]').locator('a[href="#formal-order-customer-preview"]').waitFor();
-      assert.match(await audit.frameLocator('[data-order-email]').locator('body').innerText(),/見積書と正式受注の内容をご確認ください。/u);
+      assert.match(await audit.frameLocator('[data-order-email]').locator('body').innerText(),/見積書と正式受注確認書の内容をご確認ください。/u);
       assert.equal(await audit.getByRole('button',{name:'確認した内容で送信する'}).isVisible(),false);
       assert.deepEqual(commercialWrites,[]);
     }finally{await readOnly.close();}
@@ -1142,7 +1144,7 @@ async function main() {
     // The isolated REST adapter represents the server's service role.
     await installCommercialMigrations(db);
     if(!process.argv.includes('--paui133'))await db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261210191538_paui133_payment_basis.sql'),'utf8'));
-    if(process.argv.includes('--paui133'))for(const name of ['20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql','20261211100000_paui132_signed_changes.sql','20261211114000_paui132_estimate_composer_outbox.sql'])
+    if(process.argv.includes('--paui133'))for(const name of ['20261210191538_paui133_payment_basis.sql','20261210195309_paui133_invoice_mail.sql','20261210230214_paui134_invoice_payment_dates.sql','20261211090000_paui132_confirmation_attachments.sql','20261211091000_paui132_issue_confirmation.sql','20261211092000_paui132_claim_confirmation.sql','20261211100000_paui132_signed_changes.sql','20261211114000_paui132_estimate_composer_outbox.sql','20261215030000_paui164_issue_confirmation.sql','20261215031000_paui164_contract_accept.sql'])
       await db.exec(fs.readFileSync(path.join(root,'supabase/migrations',name),'utf8'));
     await db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261213100000_paui139_closed_reply_action.sql'),'utf8'));
     await db.exec(fs.readFileSync(path.join(root,'supabase/migrations/20261213121000_paui143_reply_completion_guard.sql'),'utf8'));

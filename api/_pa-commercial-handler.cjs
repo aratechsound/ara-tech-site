@@ -38,24 +38,25 @@ function createHandler({ service = createService(), admin = verifyAdmin, rate = 
         const view=query.get('view');
         const caseId=query.get('case_id');
         const documentFingerprint=query.get('document_fingerprint');
+        const profileFields=['contract_type','rental_start_year','rental_end_year','rental_quote_sha256'];
+        const profiled=profileFields.some(key=>query.has(key));
+        const draftInput={case_id:caseId,document_fingerprint:documentFingerprint,
+          ...(profiled&&{profiled:true,...Object.fromEntries(profileFields.map(key=>[key,query.get(key)]))})};
         const draftDocument=view==='draft-document'&&query.getAll('case_id').length===1&&!query.has('document_fingerprint');
         const draftBound=['draft-receipt','draft-email-audit'].includes(view)&&query.getAll('case_id').length===1
           &&query.getAll('document_fingerprint').length===1&&/^[a-f0-9]{64}$/u.test(documentFingerprint);
         if(req.headers['sec-fetch-site']==='cross-site'||query.getAll('surface').length!==1||query.get('surface')!=='commercial'
-          ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id','document_fingerprint'].includes(key))
+          ||query.getAll('view').length!==1||![...query.keys()].every(key=>['surface','view','case_id','document_fingerprint',...profileFields].includes(key)&&query.getAll(key).length===1)
+          ||(profiled&&!draftDocument&&!draftBound)
           ||!(draftDocument||draftBound||!query.has('document_fingerprint')
              &&(view==='summary'&&!query.has('case_id')||view==='case'&&query.getAll('case_id').length===1))){
           throw Error('invalid_commercial_request');
         }
         const authStart=performance.now();
         const actor=await admin(bearer);
-        if(draftDocument)return json(200,{ok:true,result:await service.confirmationDraftDocument({case_id:caseId})});
-        if(draftBound&&view==='draft-email-audit')return json(200,{ok:true,result:await service.confirmationDraftAuditPreview({
-          case_id:caseId,document_fingerprint:documentFingerprint
-        })});
-        if(draftBound)return streamAttachmentResponse(res,await service.confirmationDraftReceipt({
-          case_id:caseId,document_fingerprint:documentFingerprint
-        }));
+        if(draftDocument)return json(200,{ok:true,result:await service.confirmationDraftDocument(draftInput)});
+        if(draftBound&&view==='draft-email-audit')return json(200,{ok:true,result:await service.confirmationDraftAuditPreview(draftInput)});
+        if(draftBound)return streamAttachmentResponse(res,await service.confirmationDraftReceipt(draftInput));
         const dataStart=performance.now();
         const result=view==='case'?{...await service.deskCase(query.get('case_id')),can_reopen_paid_case:canReopenPaidCase(actor.id)}
           :await service.deskSummaries();

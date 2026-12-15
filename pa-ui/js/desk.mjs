@@ -815,8 +815,9 @@ function commercialControls(c,label,{allowPaidCase=false}={}){
   if(passiveMail||c?.case_type!=='PA_EVENT'||isClosedCase(c)&&!paidCase&&!cancellationCase||c.status==='on_hold'||c.progress?.is_on_hold)return '';
   return `<div class="inlinebtns">${button(label,'commercial-actions','quiet')}</div><div id="commercial-actions-host"></div>`;
 }
+const supportsOrder = c => ['PA_EVENT','EQUIPMENT_RENTAL'].includes(c?.case_type);
 function estimateCommercial(c, section='estimate'){
-  if(c.case_type!=='PA_EVENT')return '';
+  if(!supportsOrder(c))return '';
   return readBlock('deskCommercial','商務・原本',s=>{
     const {summary,estimates,offers}=s;
     const labels={sent:'送信済み',reconciled_sent:'照合済み送信',queued:'送信待ち',processing:'送信処理中',
@@ -847,7 +848,7 @@ function sentEstimateHistory(){
 }
 function estimate(c){
   return `<h2 class="sectiontitle">見積・正式受注</h2>
-    ${c.case_type==='PA_EVENT'?'<div id="commercial-actions-host"></div>':''}
+    ${supportsOrder(c)?'<div id="commercial-actions-host"></div>':''}
     <details class="group" id="order-history"><summary>見積・正式受注の履歴</summary>
     <div id="estimate-commercial">${estimateCommercial(c)}</div><div id="formal-commercial">${estimateCommercial(c,'formal')}</div>
     <div id="estimate-original-grid" class="material-grid"></div>
@@ -1449,7 +1450,7 @@ async function selectCase(id,{restoreTab=false}={}){
   persistCaseView();const epoch=selectionEpoch;
   renderList();render();
   if(tab==='estimate')showMobileOrderWorkspace();
-  if(current().case_type==='PA_EVENT'&&['estimate','formal','invoice'].includes(tab)){
+  if((supportsOrder(current())&&['estimate','formal'].includes(tab))||(current().case_type==='PA_EVENT'&&tab==='invoice')){
     void loadDeskCommercial(id,epoch).catch(()=>{});
   }
   // Read delivery and thread evidence before recovering or syncing the restored conversation.
@@ -1576,7 +1577,7 @@ function setTab(name){
   if(changed&&tab==='conversation'){detail.intakeComposer?.cancelPreview();replyState.returnToEdit();}
   if(changed){htmlView.close();caseBasicsEditor.close();scheduleLinkEditor.close();detail.scheduleMailController?.abort();}
   if(changed&&detail.commercialPanel){detail.commercialPanel.controller.abort();delete detail.commercialPanel;}
-  const loadCommercial=changed&&current().case_type==='PA_EVENT'&&['estimate','invoice'].includes(name);
+  const loadCommercial=changed&&(name==='estimate'&&supportsOrder(current())||name==='invoice'&&current().case_type==='PA_EVENT');
   if(loadCommercial&&detail.deskCommercial?.state!=='loading')delete detail.deskCommercial;
   resetPrivacy();tab=name;persistCaseView();render();central.scrollTop=0;
   if(changed&&name==='estimate')showMobileOrderWorkspace();
