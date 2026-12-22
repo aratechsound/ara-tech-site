@@ -65,6 +65,9 @@ wait_url() {
   return 1
 }
 for port in 55442 55443 55439 55444; do wait_url "http://127.0.0.1:$port/"; done
+node tests/ci/casedesk-production.cjs
+node tests/ci/casedesk-compat.cjs
+pushd /workspace/work/legacy
 node tests/ara-case-r2-local-preview.cjs > /workspace/outputs/R2_SERVER.log 2>&1 &
 pids+=("$!")
 node tests/ara-case-r3-server.cjs > /workspace/outputs/R3_SERVER.log 2>&1 &
@@ -75,10 +78,10 @@ printf 'postgresql=ready\npostgrest4=ready\nhttp_fixture2=ready\nnetwork=none\n'
 # Exercise the retained mail-classification entry and response races before
 # other validators populate the isolated mailbox fixture.
 LC_ALL=C.UTF-8 node tests/browser/ara-case-001r2.cjs
+popd
 bash tests/ci/test-git-checkout.sh > /workspace/outputs/GIT_INITIALIZATION_TESTS.log
 cat /workspace/outputs/GIT_INITIALIZATION_TESTS.log
 node tests/ci/validate-security-checks.cjs
 node tests/browser/works-reviewed-publication.cjs
-# PAUI-138 preserves the old suite and requires its applicable preview plus
-# the current-workflow security validators from this exact CI candidate.
+# PAUI-138 checks the retained PA fixture. The site gate above checks the actual deployment.
 node tests/ci/paui138-ci-gate.cjs

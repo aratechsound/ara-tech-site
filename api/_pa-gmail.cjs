@@ -1252,7 +1252,8 @@ const buildReplyPreview = async ({ inquiryId, actorId, body, attachments = [], m
         : uniqueAddresses((Array.isArray(ccAddresses) ? ccAddresses : String(ccAddresses).split(",")).map(safeAddress).filter(Boolean));
     if (requestedCc.length > 30 || requestedCc.some((address) => !EMAIL.test(address)
         || !allowedCc.some((allowed) => sameAddress(allowed, address)))) throw new Error("invalid_reply_cc");
-    const subject = subjectOverride==null ? replySubject(source.subject) : cleanHeader(subjectOverride,240);
+    const orderMail = mode === 'confirmation' && String(body).split('\n').some(line=>line.startsWith('正式発注のお手続きはこちら：'));
+    const subject = subjectOverride==null ? (orderMail ? cleanHeader(require('./_pa-confirmation-draft.cjs').orderSubject(inquiry.event_name),240) : replySubject(source.subject)) : cleanHeader(subjectOverride,240);
     const normalizedBody = normalizeCustomerBody(cleanBody(body));
     const normalizedAttachments = normalizeReplyAttachments(attachments);
     const normalizedMode = replyMode(mode);

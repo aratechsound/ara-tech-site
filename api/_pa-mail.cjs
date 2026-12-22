@@ -170,7 +170,8 @@ const buildCustomerHtml = (body) => {
         : LINE_GUIDE_WITHOUT_REFERENCE;
     const content = stripTrailingBlock(normalized, footerText);
     const formatLine = (line) => {
-        const match = /^(機材レンタル)?確認ページ：(.+)$/u.exec(line);
+        const order = /^正式発注のお手続きはこちら：(.+)$/u.exec(line);
+        const match = order ? [line, '', order[1]] : /^(機材レンタル)?確認ページ：(.+)$/u.exec(line);
         const marker = match?.[2];
         if (!marker) return linkifyHtmlLine(line);
         let href;
@@ -184,7 +185,7 @@ const buildCustomerHtml = (body) => {
             } catch { /* Keep the existing text presentation for any other URL. */ }
         }
         if (!href) return linkifyHtmlLine(line);
-        return `<a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 18px;border-radius:8px;background:#006fd6;color:#fff;font-weight:700;text-decoration:none;">${match[1]?'機材レンタル契約の内容を確認する':'正式受注の内容を確認する'}</a>`;
+        return `<a href="${escapeHtml(href)}" style="display:inline-block;padding:12px 18px;border-radius:8px;background:#006fd6;color:#fff;font-weight:700;text-decoration:none;">${order?'正式発注のお手続きはこちら':match[1]?'機材レンタル契約の内容を確認する':'正式受注の内容を確認する'}</a>`;
     };
     const contentHtml = content
         .split(/\n{2,}/gu)

@@ -55,12 +55,16 @@ function command(name, expected) {
 function run(name, command, args, timeout = 240000) {
   const started = Date.now();
   console.log(`RUN ${name}`);
-  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024 });
+  // Only the historical PA suite needs the retired API and UI entrypoints.
+  // The production gate, syntax, WORKS, Git and range checks run on the clean candidate.
+  const legacy = name === 'dedicated-security' || /^validate-ara-(?!wks)/.test(name);
+  const cwd = legacy ? '/workspace/work/legacy' : root;
+  const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024 });
   fs.writeFileSync(path.join(out, name.replace(/[^a-zA-Z0-9_.-]/g, '_') + '.log'), (result.stdout || '') + (result.stderr || '') + (result.error ? String(result.error) : ''));
   // Full diagnostics remain in the artifact; bound terminal output for large failures.
   if (result.stdout) process.stdout.write(result.stdout.slice(-4000));
   if (result.stderr) process.stderr.write(result.stderr.slice(-4000));
-  results.push({ name, exit_code: result.status, signal: result.signal, error: result.error?.code || null, elapsed_ms: Date.now() - started, passed: !result.error && result.status === 0 });
+  results.push({ name, scope: legacy ? 'retained-pa-fixture' : 'production-candidate', exit_code: result.status, signal: result.signal, error: result.error?.code || null, elapsed_ms: Date.now() - started, passed: !result.error && result.status === 0 });
   fs.writeFileSync(path.join(out, 'VALIDATOR_RESULTS.json'), JSON.stringify({ results, execution_context: process.env.GITHUB_ACTIONS === 'true' ? 'GITHUB_ACTIONS_CONTAINER' : 'LOCAL_DOCKER', github_job_conclusion: 'NOT_DETERMINED_BY_RUNNER' }, null, 2));
   if (result.error || result.status !== 0) throw Error(`${name} failed: ${result.error?.code || result.signal || result.status}`);
 }

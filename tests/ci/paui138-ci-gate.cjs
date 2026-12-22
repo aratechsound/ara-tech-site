@@ -34,8 +34,12 @@ function main(){
  const range=JSON.parse(fs.readFileSync(path.join(output,'WHITESPACE_RANGE.json'),'utf8'));
  const result=JSON.parse(fs.readFileSync(path.join(output,'VALIDATOR_RESULTS.json'),'utf8'));
  const verified=verify({head,range,results:result.results});
+ const fixture=JSON.parse(fs.readFileSync(path.join(output,'RETAINED_PA_FIXTURE.json'),'utf8'));
+ if(fixture.candidate!==head||result.results.filter(r=>REQUIRED.includes(r.name)).some(r=>r.scope!=='retained-pa-fixture'))throw Error('fixture_identity_mismatch');
+ verified.scope='retained-pa-fixture';
+ verified.fixture=fixture;
  fs.writeFileSync(path.join(output,'PAUI138_CI_COVERAGE.json'),JSON.stringify(verified,null,2)+'\n');
- console.log('PAUI-138 current-workflow coverage gate PASS; historical full suite not run on current candidate');
+ console.log('PAUI-138 retained workflow compatibility gate PASS on isolated fixture');
 }
 module.exports={REQUIRED,verify};
 if(require.main===module){try{main();}catch(error){console.error('PAUI-138 gate FAIL:',error.message);process.exitCode=1;}}

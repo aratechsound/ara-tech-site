@@ -8,7 +8,7 @@ const { issuanceTermsV4 } = require('./_pa-contract-terms.cjs');
 const { canonicalAssetKey } = require('./_pa-portal-candidates.cjs');
 const { requirePaCase } = require('./_ara-case.cjs');
 const { allowsOrderConfirmation, confirmationTerms } = require('./_pa-contract-paui164.cjs');
-const { prepareCommercialDraft, prepareConfirmationDraft } = require('./_pa-confirmation-draft.cjs');
+const { prepareCommercialDraft, prepareConfirmationDraft, orderSubject, orderNotice } = require('./_pa-confirmation-draft.cjs');
 
 const FORMAL_SNAPSHOT_VERSION = 'PA-FORMAL-V5-20260914-1';
 const PRE_ISSUE_PREVIEW_VERSION = 'PA-EST-006-PREVIEW-1';
@@ -900,8 +900,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     if(purpose==='confirmation'&&input.document_fingerprint&&!audit)await verifyDraftAmount(authority,input.amount_confirmed);
     if(audit){
       const title=agreement?.confirmation_title||'正式受注確認';
-      input={...input,recipient:'preview@example.invalid',subject:('【ARA-TECH】'+title+'｜'+(inquiry.event_name||'')).slice(0,240),
-        body:'お世話になっております。\n見積書と'+title+'の内容をご確認ください。',attachments:[]};
+      input={...input,recipient:'preview@example.invalid',subject:orderSubject(inquiry.event_name),
+        body:'お世話になっております。\n\nどうぞよろしくお願いいたします。',attachments:[]};
     }
     const draft = prepareCommercialDraft({ purpose, contractType:agreement?.contract_type, caseId, estimateId: estimate.id, documentId: estimate.document_id,
       estimateSha256: pdf.sha(original.bytes), recipient: input.recipient, subject: input.subject, body: input.body,
@@ -1026,7 +1026,7 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
       const originalType=offer.snapshot?.terms?.contract_type;
       if((offer.snapshot.customer_acknowledgement.special_notes||'')!==specialNotes(input))throw Error('idempotency_payload_mismatch');
       if(originalType&&input.contract_type!==originalType)throw Error('idempotency_payload_mismatch');
-      const candidate = prepareConfirmationDraft({ caseId, contractType:originalType, estimateId: offer.estimate_revision_id,
+      const candidate = prepareConfirmationDraft({ originalFormat:!String(priorJob.body_text||'').includes('正式発注のお手続きはこちら：{{CONFIRMATION_URL}}'), caseId, contractType:originalType, estimateId: offer.estimate_revision_id,
         documentId: offer.snapshot.estimate.document_id, estimateSha256: offer.quote_sha256,
         recipient: input.recipient, subject: input.subject, body: input.body,
         quote: {filename:original.filename,mime_type:original.mime_type,data:original.bytes.toString('base64url')},
@@ -1183,7 +1183,8 @@ function createService({ fetchImpl = fetch, sendTransport, termsForIssue = issua
     if (documentRow.mime_type !== 'application/pdf' || pdf.sha(quoteBytes) !== documentRow.sha256) throw Error('document_identity_mismatch');
     await pdf.validatePdf(quoteBytes, documentRow.sha256);
     const agreement = termsForIssue(text(inquiry.event_date, 10));
-    const bodyTemplate = confirmationBodyTemplate(inquiry, mode);
+    const contact = String(inquiry.contact_name || inquiry.customer_name || 'ご担当者').trim().replace(/\s*様\s*$/u, '');
+    const bodyTemplate = orderNotice(contact+' 様\n\nお世話になっております。\n「'+String(inquiry.event_name||'').trim()+'」のお見積書をお送りします。\n\nどうぞよろしくお願いいたします。');
     const previewBody = bodyTemplate.replace('{{CONFIRMATION_URL}}', CONFIRMATION_URL_PLACEHOLDER);
     const confirmationAttachment = [{ filename: documentRow.original_filename, mime_type: documentRow.mime_type, data: quoteBytes.toString('base64url') }];
     const email = await confirmationMailPreview({ caseId: safeCaseId, actor, body: previewBody, attachments: confirmationAttachment, contentOnly: true });
