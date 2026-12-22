@@ -57,7 +57,7 @@ function run(name, command, args, timeout = 240000) {
   console.log(`RUN ${name}`);
   // Only the historical PA suite needs the retired API and UI entrypoints.
   // The production gate, syntax, WORKS, Git and range checks run on the clean candidate.
-  const legacy = name === 'dedicated-security' || /^validate-ara-(?!wks)/.test(name);
+  const legacy = name === 'dedicated-security' || /^validate-ara-(?!wks|20260810-)/.test(name);
   const cwd = legacy ? '/workspace/work/legacy' : root;
   const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024 });
   fs.writeFileSync(path.join(out, name.replace(/[^a-zA-Z0-9_.-]/g, '_') + '.log'), (result.stdout || '') + (result.stderr || '') + (result.error ? String(result.error) : ''));
