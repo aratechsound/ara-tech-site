@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+// Keep the Dec 20 preview in its intended upcoming state, independent of the CI date.
+require('node:test').mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T00:00:00Z') });
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');

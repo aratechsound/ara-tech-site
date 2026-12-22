@@ -18,13 +18,11 @@ export function openCommercialComposer({context, estimate, registerEstimate, pre
   const draft=order?.previewOnly?null:formal?context.confirmationDraft:invoice?context.invoiceDraft:context.estimateDraft;
   const draftKey=`${purpose}:${caseId}`;
   const defaultsFor=type=>{
-    const rental=type==='EQUIPMENT_RENTAL';
-    const title=rental?'機材レンタル契約確認':'正式受注確認';
-    return {subject:('【ARA-TECH】'+title+'｜'+(context.case.event_name||'')).slice(0,240),
-      body:'お世話になっております。\n見積書と'+(rental?'機材レンタル契約':'正式受注')+'の内容をご確認ください。'};
+    return {subject:'【ARA-TECH】'+String(context.case.event_name||'ご依頼分').trim().replace(/[\r\n]+/g,' ').slice(0,192)+' 正式発注のお手続きのお願い',
+      body:'お世話になっております。\n\nどうぞよろしくお願いいたします。'};
   };
   let activeProfile=order?.profileFields?.().contract_type||'';
-  const saved=draft?.read() || (!order?.previewOnly&&drafts.get(draftKey)) || {recipient:order?.previewOnly?'preview@example.invalid':context.case.email || '',subject:`【ARA-TECH】${formal?'正式受注確認':invoice?'請求書':'お見積り'}｜${context.case.event_name || ''}`.slice(0,240),body:formal?'お世話になっております。\n見積書と正式受注の内容をご確認ください。':`お世話になっております。\n${invoice?'請求書':'見積書'}をご確認ください。`,attachments:[]};
+  const saved=draft?.read() || (!order?.previewOnly&&drafts.get(draftKey)) || {recipient:order?.previewOnly?'preview@example.invalid':context.case.email || '',subject:formal?defaultsFor(activeProfile).subject:`【ARA-TECH】${invoice?'請求書':'お見積り'}｜${context.case.event_name || ''}`.slice(0,240),body:formal?defaultsFor(activeProfile).body:`お世話になっております。\n${invoice?'請求書':'見積書'}をご確認ください。`,attachments:[]};
   const dialog=document.createElement(order?'section':'dialog');
   dialog.className=order?'pa-order-editor':'pa-commercial-dialog';
   const heading=order?.registerOnly?'見積原本を登録':formal?'正式受注メールを作成':invoice?'請求書メールを作成':'見積メールを作成';

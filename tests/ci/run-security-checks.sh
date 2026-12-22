@@ -59,3 +59,6 @@ docker run --name "$container" --network none --init --ipc=private --shm-size=1g
   --mount "type=bind,src=$audit/source.bundle,dst=/ci-source.bundle,readonly" \
   --mount "type=bind,src=$audit,dst=/workspace/outputs" \
   "$image" bash /source/tests/ci/container-checks.sh
+
+# Fixed public probes from the runner. No tokens, redirects, credentials or customer data.
+node tests/ci/casedesk-public.cjs

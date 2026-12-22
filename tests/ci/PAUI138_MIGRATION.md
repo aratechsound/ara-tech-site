@@ -1,3 +1,9 @@
+# Current production checks
+
+The active gate checks the candidate commit, shared request controls, signed intake, four customer URL formats, retired routes, WORKS and Git integrity. The runner separately reads the dedicated public entry points and retired records endpoint. The exact historical validators listed in retired-validators.json remain in Git for reference only. New validators run by default.
+
+## Historical record before the dedicated release
+
 # PAUI-138 historical browser suite migration
 
 The unflagged `tests/browser/pa-est-006-preview.cjs` and historical failures remain intact. Its full result on the old baseline does not establish a current-candidate pass. PAUI-133 replaces the old payment accumulation and combined payment/closure workflow; PAUI-137 keeps existing refund storage unknown. The mandatory validators in `paui138-ci-gate.cjs` run in the same security-check invocation and must all pass for the exact checked-out commit.

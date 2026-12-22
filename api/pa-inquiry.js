@@ -381,38 +381,10 @@ module.exports = async (request, response) => {
     try {
         const input = parseBody(request);
         const general = input.form_kind === 'general';
-        const record = general ? null : normalizeInquiry(input);
-        const rate = await checkRateLimit({
-            request,
-            policyName: RATE_LIMIT_POLICY
-        });
-        if (!rate.allowed) {
-            response.setHeader("Retry-After", String(Math.max(1, rate.retryAfter)));
-            return sendJson(response, 429, { ok: false, code: "rate_limited" });
-        }
-        if (general) {
-            const result = await require('./_ara-intake.cjs').accept(input);
-            return sendJson(response, 200, { ok: true, ...result });
-        }
-        const result = await registerInquiry(record);
-        let customerReceiptStatus = "unchanged";
-        let internalNotificationStatus = "unchanged";
-        if (!result.duplicate) {
-            const deliveries = await sendAutomaticInquiryEmails({
-                ...record,
-                ...result
-            }).catch(() => []);
-            customerReceiptStatus = deliveries.find((item) => item.message_type === "customer_receipt")?.status || "failed";
-            internalNotificationStatus = deliveries.find((item) => item.message_type === "internal_new_inquiry")?.status || "failed";
-        }
-        return sendJson(response, 200, {
-            ok: true,
-            inquiry_number: result.inquiry_number,
-            received_at: result.received_at,
-            duplicate: result.duplicate,
-            customer_receipt_status: customerReceiptStatus,
-            internal_notification_status: internalNotificationStatus
-        });
+        if(!general) normalizeInquiry(input);
+        const [status, body] = await require('./_case-intake60.cjs')(request,input);
+        if(status===429)response.setHeader("Retry-After","600");
+        return sendJson(response,status,body);
     } catch (error) {
         if (['CONFIG_REQUIRED','general_intake_disabled','spam_verification_failed','invalid_input'].includes(error?.message)) return sendJson(response, error.message === 'invalid_input' ? 400 : 503, { ok: false, code: error.message });
         if (error?.message === 'supabase_400' || error?.message === 'supabase_409') return sendJson(response, error.safeDatabaseReason === 'submission_content_conflict' ? 409 : 400, { ok: false, code: error.safeDatabaseReason || 'intake_database_rejected', phase: 'intake_commit', database_code: error.databaseCode });

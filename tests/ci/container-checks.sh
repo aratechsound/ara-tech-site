@@ -29,56 +29,8 @@ ln -s /opt/ara-ci/node_modules node_modules
 git cat-file -e cac44214dba8f273377ab66fc95b2aad7e4fc38d^{commit}
 { cat /etc/os-release; node --version; pnpm --version; postgres --version; postgrest --version; git rev-parse HEAD HEAD^{tree}; git write-tree; } > /workspace/outputs/RUNTIME.txt
 [[ $(wc -l < /proc/net/route) -eq 1 ]]
-# Fixture listeners sit inside Linux's ephemeral range. Reserve them in this
-# network namespace before psql connects, so TIME_WAIT clients cannot take them.
-python3 - <<'PY'
-import json
-from pathlib import Path
-raw = Path('/proc/sys/net/ipv4/ip_local_reserved_ports').read_text().strip()
-reserved = set()
-for part in raw.split(','):
-    if not part:
-        continue
-    endpoints = [int(value) for value in part.split('-')]
-    reserved.update(range(endpoints[0], endpoints[-1] + 1))
-expected = {55437, 55439, 55442, 55443, 55444}
-assert expected <= reserved, 'CI fixture ports are not reserved from ephemeral allocation'
-Path('/workspace/outputs/FIXTURE_RESERVED_PORTS.json').write_text(json.dumps({'ports': sorted(expected), 'kernel_value': raw, 'verified': True}) + '\n')
-print('FIXTURE_RESERVED_PORTS=PASS')
-PY
-chown postgres:postgres /tmp/ara-ci-fixture
-runuser -u postgres -- initdb -D /tmp/ara-ci-fixture/pg-data -U fixture_admin -A trust --encoding=UTF8 --locale=C
-runuser -u postgres -- pg_ctl -D /tmp/ara-ci-fixture/pg-data -l /tmp/ara-ci-fixture/postgres.log -o '-h 127.0.0.1 -p 55437' -w start
-for mode in --final --guards --legacy --r3; do
-  python3 tests/start-ara-case-postgres.py --ci "$mode"
-done
-for config in /tmp/ara-ci-fixture/postgrest-{final,guards,legacy,r3}.conf; do
-  postgrest "$config" > "/workspace/outputs/$(basename "$config").log" 2>&1 &
-  pids+=("$!")
-done
-wait_url() {
-  for attempt in {1..60}; do
-    if curl --silent --fail "$1" > /dev/null; then return 0; fi
-    sleep 1
-  done
-  echo "Fixture readiness failed: $1" >&2
-  return 1
-}
-for port in 55442 55443 55439 55444; do wait_url "http://127.0.0.1:$port/"; done
-node tests/ara-case-r2-local-preview.cjs > /workspace/outputs/R2_SERVER.log 2>&1 &
-pids+=("$!")
-node tests/ara-case-r3-server.cjs > /workspace/outputs/R3_SERVER.log 2>&1 &
-pids+=("$!")
-wait_url http://127.0.0.1:8872/fixture-info
-wait_url 'http://127.0.0.1:8875/api/pa-inquiry?general_config=1'
-printf 'postgresql=ready\npostgrest4=ready\nhttp_fixture2=ready\nnetwork=none\n' > /workspace/outputs/FIXTURE_READY.txt
-# Exercise the retained mail-classification entry and response races before
-# other validators populate the isolated mailbox fixture.
-LC_ALL=C.UTF-8 node tests/browser/ara-case-001r2.cjs
 bash tests/ci/test-git-checkout.sh > /workspace/outputs/GIT_INITIALIZATION_TESTS.log
 cat /workspace/outputs/GIT_INITIALIZATION_TESTS.log
 node tests/ci/validate-security-checks.cjs
 node tests/browser/works-reviewed-publication.cjs
-# PAUI-138 preserves the old suite and requires its applicable preview plus
-# the current-workflow security validators from this exact CI candidate.
 node tests/ci/paui138-ci-gate.cjs

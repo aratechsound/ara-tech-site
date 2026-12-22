@@ -372,7 +372,7 @@ const renderWorkPage = (post, {
     ${preview ? '<aside class="admin-preview-banner" role="status"><strong>公開待ちプレビュー</strong><span>一般公開されていない管理画面内の確認表示です。</span></aside>' : ''}
     <nav class="navbar navbar-expand-lg navbar-dark">
         <div class="container">
-            <a class="navbar-brand" href="/"><img src="/img/ARA-TECH ロゴ横 白.png" alt="ARA-TECH" width="2919" height="422" decoding="async"></a>
+            <a class="navbar-brand" href="/"><img src="/img/ara-tech-logo-horizontal-white.png" alt="ARA-TECH" width="2919" height="422" decoding="async"></a>
             <button class="navbar-toggler" type="button" aria-controls="navbarNav" aria-expanded="false" aria-label="メニューを開く"><span class="navbar-toggler-icon"></span></button>
             <div class="collapse navbar-collapse" id="navbarNav"><div class="navbar-nav ms-auto text-center">
                 <a class="nav-link" href="/">HOME</a><a class="nav-link" href="/pa-rental.html">PA RENTAL</a><a class="nav-link" href="/stage-production.html">STAGE</a><a class="nav-link" href="/tour-pa.html">TOUR PA</a><a class="nav-link" href="/installation.html">INSTALLATION</a><a class="nav-link" href="/works.html" aria-current="page">WORKS</a><a class="nav-link" href="/contact.html">CONTACT</a>

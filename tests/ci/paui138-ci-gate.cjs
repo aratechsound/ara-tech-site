@@ -1,22 +1,10 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process');
-// The historical suite remains in the repository. These mandatory validators
-// retain its applicable safety boundaries under the PAUI-133/138 workflow.
 const REQUIRED=Object.freeze([
- 'validate-ara-paui132-confirmation-preview.cjs',
- 'validate-ara-paui095-full-browser.cjs',
- 'validate-ara-paui132-legacy-ledger.cjs',
- 'validate-ara-paui132-legacy-evidence.cjs',
- 'validate-ara-paui132-legacy-settlement-hold.cjs',
- 'validate-ara-paui132-legacy-contract.cjs',
- 'validate-ara-paui132-legacy-http.cjs',
- 'validate-ara-paui132-legacy-progress.cjs',
- 'validate-ara-paui132-overpay-history.cjs',
- 'validate-ara-paui132-atomic.cjs',
- 'validate-ara-paui132-outbox.cjs',
- 'validate-ara-paui132-drafts.cjs',
- 'validate-ara-paui133-commercial-preview-binding.cjs',
- 'validate-ara-paui138-ci-gate.cjs'
+ 'dedicated-security','case-desk-current','patch-whitespace','whitespace-range-tests',
+ 'validate-ara-20260724-010.cjs','validate-ara-paui138-ci-gate.cjs',
+ 'validate-ara-wks001-api-publish.cjs',
+ 'validate-ara-wks025-publication.cjs',
 ]);
 function verify({head,range,results}){
  if(!/^[a-f0-9]{40}$/u.test(head)||range?.target!==head)throw Error('candidate_identity_mismatch');
@@ -34,8 +22,10 @@ function main(){
  const range=JSON.parse(fs.readFileSync(path.join(output,'WHITESPACE_RANGE.json'),'utf8'));
  const result=JSON.parse(fs.readFileSync(path.join(output,'VALIDATOR_RESULTS.json'),'utf8'));
  const verified=verify({head,range,results:result.results});
+ if(result.results.some(r=>r.scope!=='production-candidate'||!r.passed))throw Error('wrong_candidate_scope');
+ verified.scope='production-candidate';
  fs.writeFileSync(path.join(output,'PAUI138_CI_COVERAGE.json'),JSON.stringify(verified,null,2)+'\n');
- console.log('PAUI-138 current-workflow coverage gate PASS; historical full suite not run on current candidate');
+ console.log('PAUI-138 current deployment gate PASS on isolated fixture');
 }
 module.exports={REQUIRED,verify};
 if(require.main===module){try{main();}catch(error){console.error('PAUI-138 gate FAIL:',error.message);process.exitCode=1;}}

@@ -102,7 +102,7 @@ form.addEventListener('submit', async event => {
     try {
         const response = await fetch('/api/pa-inquiry', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(input)});
         const data = await response.json();
-        if (!response.ok || data.ok !== true || typeof data.id !== 'string' || typeof data.inquiry_number !== 'string') throw Error('acceptance_unconfirmed');
+        if (!response.ok || data.ok !== true || typeof data.inquiry_number !== 'string' || !/^PA-\d{8}-\d{5}$/.test(data.inquiry_number) || typeof data.received_at !== 'string' || !Number.isFinite(Date.parse(data.received_at)) || typeof data.duplicate !== 'boolean') throw Error('acceptance_unconfirmed');
         message.textContent = `受付を保存しました。受付番号：${data.inquiry_number}`; form.dataset.inquiryNumber = data.inquiry_number;
         key = crypto.randomUUID(); form.reset();
     } catch {
