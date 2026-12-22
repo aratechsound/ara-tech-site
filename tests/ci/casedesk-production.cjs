@@ -20,6 +20,15 @@ async function verify(){
  }
  for(const path of ['/event-portal','/staff-portal','/pa-schedule-confirm.html','/pa-contract.html']){
   assert.match(read((dest(path)||path).slice(1)),/customer-entry60\.js/)
+  const surface=['organizer','staff','schedule','contract'][['/event-portal','/staff-portal','/pa-schedule-confirm.html','/pa-contract.html'].indexOf(path)]
+  assert(read((dest(path)||path).slice(1)).includes('data-surface="'+surface+'"'))
+  for(const valid of [true,false]){
+   const code=valid?'a'.repeat(64):'invalid',actions=[],schedule=surface==='schedule'
+   const location={pathname:path,search:schedule?'?token='+code:'',hash:schedule?'':'#'+code,replace:x=>actions.push(x)}
+   const document={currentScript:{dataset:{surface}},createElement:()=>({setAttribute(){}}),body:{replaceChildren(){}}}
+   require('node:vm').runInNewContext(read('js/customer-entry60.js'),{document,location,URLSearchParams,history:{replaceState:(_a,_b,p)=>actions.push(p)}})
+   assert.deepEqual(actions,valid?[path,'https://casedesk.ara-tech.cc/access.html#'+surface+'/'+code]:[path])
+  }
   const headers=cfg.headers.find(r=>r.source===path)?.headers||[]
   assert(headers.some(h=>h.key.toLowerCase()==='referrer-policy'&&h.value==='no-referrer'))
   assert(headers.some(h=>h.key.toLowerCase()==='cache-control'&&h.value.includes('no-store')))
@@ -44,6 +53,8 @@ async function verify(){
  const general={form_kind:'general',captcha_token:'fixture',submission_key:randomUUID(),customer_name:'架空相談',email:'one@example.invalid',case_type:'OTHER',subject:'一般の相談',body:'相談本文'}
  for(const input of [{submission_key:randomUUID()},general]){
   const [status,body]=await forward(req,input,mock)
+  assert.equal((await forward(req,input,async()=>new Response('',{status:429})))[0],429)
+  await assert.rejects(forward(req,input,async()=>new Response('',{status:503})))
   assert.equal(status,200);assert.equal(body.duplicate,false)
   await assert.rejects(forward({headers:{host:'example.invalid'}},input,mock))
  }

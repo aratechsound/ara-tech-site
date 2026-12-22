@@ -44,7 +44,7 @@ for (const requiredField of [
     assert.match(general, requiredField);
 }
 const generalModule = read('js/ara-general-inquiry.js');
-assert.match(general, /<script\b[^>]*type="module"[^>]*src="js\/ara-general-inquiry\.js"[^>]*><\/script>/);
+assert.match(general, /<script\b[^>]*type="module"[^>]*src="js\/ara-general-inquiry\.js\?v=cdqa060e"[^>]*><\/script>/);
 assert.match(generalModule, /document\.getElementById\('contact-form'\)/);
 assert.match(generalModule, /window\.formspree\('initForm', \{formElement: '#contact-form', formId: 'mojqjwnr', onSuccess: \(\) => location\.assign\('thanks\.html\?sent=1'\)\}\)/);
 assert.match(generalModule, /await loadScript\('https:\/\/unpkg\.com\/@formspree\/ajax@1'\)/);

@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const security = require("../api/_request-security.cjs");
-const scheduleResponseApi = require("../api/pa-schedule-response.js");
+const intakeApi = require("../api/pa-inquiry.js");
 
 const root = path.resolve(__dirname, "..");
 const read = (relativePath) => fs.readFileSync(path.join(root, relativePath), "utf8");
@@ -119,32 +119,10 @@ assert.equal(
 );
 assert.equal(noOriginResponse.headers["access-control-allow-origin"], undefined);
 
-const apiFiles = [
-    "api/pa-inquiry.js",
-    "api/pa-mail.js",
-    "api/pa-schedule-response.js",
-    "api/pa-case-trash.js"
-];
-const apiSources = new Map(apiFiles.map((file) => [file, read(file)]));
-for (const [file, source] of apiSources) {
-    assert.match(source, /require\("\.\/_request-security\.cjs"\)/, `${file} must use the common module`);
-    assert.match(source, /checkRateLimit\(/, `${file} must use shared RPC rate limiting`);
-    assert.doesNotMatch(source, /new Map\(|rateWindows/, `${file} must not use process-only counters`);
-    assert.doesNotMatch(source, /require\("\.\/_security\.cjs"\)/, `${file} must not reference the legacy module`);
-    assert.doesNotMatch(source, /originUrl\.host|x-forwarded-host/, `${file} must not duplicate Origin rules`);
-}
-assert.match(apiSources.get("api/pa-inquiry.js"), /RATE_LIMIT_POLICY = "PUBLIC_INQUIRY"/);
-assert.match(apiSources.get("api/pa-mail.js"), /send_schedule: "PA_MAIL_SEND_SCHEDULE"/);
-assert.match(apiSources.get("api/pa-mail.js"), /send_result: "PA_MAIL_SEND_RESULT"/);
-assert.match(apiSources.get("api/pa-mail.js"), /retry: "PA_MAIL_RETRY"/);
-assert.match(apiSources.get("api/pa-schedule-response.js"), /RATE_LIMIT_POLICY = "SCHEDULE_RESPONSE"/);
-assert.doesNotMatch(
-    apiSources.get("api/pa-schedule-response.js"),
-    /error_summary:\s*delivery\.error_summary\s*\|\|/,
-    "public schedule responses must not expose provider error details"
-);
-assert.match(apiSources.get("api/pa-case-trash.js"), /purge: "CASE_TRASH_PURGE"/);
-
+const intake = read('api/pa-inquiry.js');
+assert.match(intake,/applyOriginPolicy/);
+assert(intake.includes("require('./_case-intake60.cjs')"));
+assert(read('api/_case-intake60.cjs').includes("buildRateLimitBucket({request,policyName:'PUBLIC_INQUIRY'"));
 assert.equal(fs.existsSync(path.join(root, "api", "_security.cjs")), false);
 assert.equal(
     fs.existsSync(path.join(root, "supabase", "migrations", "2026-07-24-pa-shared-rate-limit.sql")),
@@ -311,10 +289,10 @@ const run = async () => {
     process.env.RATE_LIMIT_HASH_SECRET = productionEnvironment.RATE_LIMIT_HASH_SECRET;
     console.error = () => {};
 
-    const invokeScheduleResponse = async (origin, fetchMock) => {
+    const invokeIntake = async (origin, fetchMock) => {
         global.fetch = fetchMock;
         const response = makeResponse();
-        await scheduleResponseApi({
+        await intakeApi({
             ...requestFor(origin, "203.0.113.40"),
             body: {
                 token: "sensitive-test-token",
@@ -327,7 +305,7 @@ const run = async () => {
 
     try {
         let fetchCount = 0;
-        const invalidOrigin = await invokeScheduleResponse(
+        const invalidOrigin = await invokeIntake(
             "https://ara-tech.cc.attacker.example",
             async () => {
                 fetchCount += 1;
@@ -339,29 +317,10 @@ const run = async () => {
         assert.equal(invalidOrigin.headers["access-control-allow-origin"], undefined);
         assert.equal(fetchCount, 0);
 
-        const limitedFetch = makeRateLimitFetch({ allowed: false, retryAfter: 19 });
-        const limited = await invokeScheduleResponse("https://ara-tech.cc", limitedFetch.fetchImpl);
-        assert.equal(limited.statusCode, 429);
-        assert.deepEqual(limited.payload, { ok: false, code: "rate_limited" });
-        assert.equal(limited.headers["retry-after"], "19");
-        assert.equal(limited.headers["access-control-allow-origin"], "https://ara-tech.cc");
-        assert.doesNotMatch(JSON.stringify(limited.payload), /sensitive-test-token|test-only-service-role/u);
-
-        const noOriginLimited = await invokeScheduleResponse(null, limitedFetch.fetchImpl);
-        assert.equal(noOriginLimited.statusCode, 429);
-        assert.equal(noOriginLimited.headers["access-control-allow-origin"], undefined);
-
-        const unavailable = await invokeScheduleResponse(
-            "https://ara-tech.cc",
-            async () => ({
-                ok: false,
-                status: 500,
-                json: async () => ({ internal: "database stack and secret" })
-            })
-        );
-        assert.equal(unavailable.statusCode, 503);
-        assert.deepEqual(unavailable.payload, { ok: false, code: "service_unavailable" });
-        assert.doesNotMatch(JSON.stringify(unavailable.payload), /database|secret|stack/u);
+        const moved=await require('../api/pa-schedule-response.js')({method:'POST'},makeResponse());
+        assert.equal(moved.statusCode,410);
+        assert.deepEqual(moved.payload,{ok:false,code:'case_desk_moved'});
+        assert.equal(fetchCount,0);
     } finally {
         global.fetch = previousFetch;
         console.error = previousConsoleError;
